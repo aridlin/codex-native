@@ -1,0 +1,7 @@
+/target/
+/codex-native
+/codex-native.new
+*.tar.gz
+*.sha256
+.env
+.env.*

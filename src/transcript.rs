@@ -1,0 +1,663 @@
+#[path = "media.rs"]
+mod media;
+use crate::{Event, Sender, emit};
+use gtk::{glib, prelude::*};
+use serde_json::Value;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+
+pub fn string(v: &Value) -> &str {
+    v.as_str().unwrap_or_default()
+}
+pub fn items(v: &Value) -> &[Value] {
+    v.as_array().map(Vec::as_slice).unwrap_or_default()
+}
+pub fn title(v: &Value) -> String {
+    let name = string(&v["name"]).trim();
+    let text = if name.is_empty() {
+        string(&v["preview"])
+    } else {
+        name
+    };
+    text.trim()
+        .lines()
+        .next()
+        .unwrap_or("New chat")
+        .chars()
+        .take(110)
+        .collect()
+}
+
+// The one-line running status is deliberately short. The expandable transcript
+// keeps the exact command, including the shell and all arguments.
+fn command_preview(raw: &str) -> &str {
+    let mut command = raw.trim();
+    if let Some((program, args)) = command.split_once(' ')
+        && matches!(
+            program.rsplit('/').next(),
+            Some("zsh" | "bash" | "sh" | "fish")
+        )
+        && let Some(body) = args
+            .strip_prefix("-lc ")
+            .or_else(|| args.strip_prefix("-c "))
+    {
+        command = body;
+        for delimiter in ['\'', '"'] {
+            if let Some(quoted) = body
+                .strip_prefix(delimiter)
+                .and_then(|s| s.strip_suffix(delimiter))
+            {
+                command = quoted;
+                break;
+            }
+        }
+    }
+    command.lines().next().unwrap_or_default()
+}
+
+pub fn activity(i: &Value) -> String {
+    let text = match string(&i["type"]) {
+        "commandExecution" => format!("Running  {}", command_preview(string(&i["command"]))),
+        "fileChange" => format!(
+            "Updating  {}",
+            items(&i["changes"])
+                .iter()
+                .map(|c| string(&c["path"]))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        "mcpToolCall" => format!("{}  /  {}", string(&i["server"]), string(&i["tool"])),
+        "dynamicToolCall" => format!("Using  {}", string(&i["tool"])),
+        "webSearch" => format!("Searching  {}", string(&i["query"])),
+        "imageGeneration" => "Generating image…".to_owned(),
+        "imageView" => "Viewing image…".to_owned(),
+        _ => return String::new(),
+    };
+    let mut line: String = text.chars().take(72).collect();
+    if line.len() < text.len() {
+        line.push('…');
+    }
+    line.replace(['\n', '\r', '\0'], " ")
+}
+
+fn selectable(class: &str) -> gtk::Label {
+    let label = gtk::Label::builder()
+        .xalign(0.0)
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .selectable(true)
+        .build();
+    label.add_css_class(class);
+    label
+}
+
+// Paint a compact paper cut with a small registration stripe at its right edge.
+// The overlay measures its content, so long text reflows as the window resizes.
+fn bubble(text: &str, files: &[String]) -> gtk::Overlay {
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
+    content.add_css_class("user-content");
+    if !files.is_empty() {
+        let names = selectable("user-files");
+        names.set_max_width_chars(66);
+        names.set_text(&files.join("   ·   ").replace('\0', "�"));
+        content.append(&names);
+    }
+    if !text.is_empty() {
+        let prompt = selectable("user-body");
+        prompt.set_max_width_chars(72);
+        prompt.set_text(&text.replace('\0', "�"));
+        content.append(&prompt);
+    }
+    let background = gtk::DrawingArea::new();
+    background.set_can_target(false);
+    background.set_draw_func(|_, c, width, height| {
+        let (w, h) = (width as f64, height as f64);
+        c.set_antialias(gtk::cairo::Antialias::None);
+        c.move_to(0.5, 0.5);
+        c.line_to(w - 9., 0.5);
+        c.line_to(w - 0.5, 9.);
+        c.line_to(w - 0.5, h - 0.5);
+        c.line_to(9., h - 0.5);
+        c.line_to(0.5, h - 9.);
+        c.close_path();
+        c.set_source_rgb(0.063, 0.259, 0.157);
+        let _ = c.fill_preserve();
+        c.set_source_rgb(0.161, 0.471, 0.271);
+        c.set_line_width(1.);
+        let _ = c.stroke();
+        c.set_source_rgb(0.525, 0.933, 0.463);
+        c.rectangle(w - 3., h - 15., 3., 15.);
+        let _ = c.fill();
+        for n in 0..6 {
+            for j in 0..4 {
+                if (n + j) % 2 == 0 {
+                    c.rectangle(w - 12. - (n * 3) as f64, 1. + j as f64, 1., 1.);
+                }
+            }
+        }
+        let _ = c.fill();
+    });
+    let shell = gtk::Overlay::new();
+    shell.set_halign(gtk::Align::End);
+    shell.set_margin_start(32);
+    shell.set_child(Some(&background));
+    shell.add_overlay(&content);
+    shell.set_measure_overlay(&content, true);
+    shell
+}
+
+#[derive(Default)]
+struct Activity {
+    counts: [usize; 4],
+    failures: usize,
+    details: String,
+}
+impl Activity {
+    fn push(&mut self, item: &Value) {
+        let status = string(&item["status"]);
+        let failed =
+            matches!(status, "failed" | "declined" | "cancelled") || item["success"] == false;
+        let (index, mut line) = match string(&item["type"]) {
+            "commandExecution" => (0, string(&item["command"]).to_owned()),
+            "fileChange" => (
+                1,
+                items(&item["changes"])
+                    .iter()
+                    .map(|f| format!("{}  {}", string(&f["kind"]["type"]), string(&f["path"])))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+            ),
+            "webSearch" => (2, format!("Search  {}", string(&item["query"]))),
+            _ => (3, activity(item)),
+        };
+        if !self.details.is_empty() {
+            self.details.push_str("\n\n");
+        }
+        if failed {
+            self.failures += 1;
+            line = format!(
+                "[{}]  {line}",
+                if status.is_empty() { "failed" } else { status }
+            );
+        }
+        self.details.push_str(&line.replace('\0', "�"));
+        self.counts[index] += 1;
+    }
+    fn summary(&self) -> String {
+        let mut parts = Vec::new();
+        for (n, (one, many)) in self.counts.into_iter().zip([
+            ("command", "commands"),
+            ("file update", "file updates"),
+            ("search", "searches"),
+            ("tool call", "tool calls"),
+        ]) {
+            if n > 0 {
+                parts.push(format!("{n} {}", if n == 1 { one } else { many }));
+            }
+        }
+        if self.failures > 0 {
+            parts.push(format!("{} unsuccessful", self.failures));
+        }
+        parts.join("  ·  ")
+    }
+}
+
+// One disclosure per run of consecutive activity. Retain the details as plain
+// data while folded, avoiding off-screen text layout for long tool histories.
+struct ToolGroup {
+    log: Rc<RefCell<Activity>>,
+    expander: gtk::Expander,
+    summary: gtk::Label,
+    detail: gtk::Label,
+}
+impl ToolGroup {
+    fn new(rows: &gtk::Box) -> Self {
+        let log = Rc::new(RefCell::new(Activity::default()));
+        let summary = gtk::Label::new(None);
+        summary.set_xalign(0.0);
+        summary.set_wrap(true);
+        summary.add_css_class("task-summary");
+        let detail = selectable("task-detail");
+        let expander = gtk::Expander::new(None);
+        expander.add_css_class("task-log");
+        expander.set_label_widget(Some(&summary));
+        expander.set_child(Some(&detail));
+        let state = log.clone();
+        let body = detail.clone();
+        expander.connect_expanded_notify(move |widget| {
+            if widget.is_expanded() {
+                body.set_text(&state.borrow().details);
+            } else {
+                body.set_text("");
+            }
+        });
+        rows.append(&expander);
+        Self {
+            log,
+            expander,
+            summary,
+            detail,
+        }
+    }
+    fn push(&self, i: &Value) {
+        let mut log = self.log.borrow_mut();
+        log.push(i);
+        self.summary.set_text(&log.summary());
+        if log.failures > 0 {
+            self.summary.add_css_class("failed");
+        }
+        if self.expander.is_expanded() {
+            self.detail.set_text(&log.details);
+        }
+    }
+}
+
+fn escaped(s: &str) -> glib::GString {
+    glib::markup_escape_text(&s.replace('\0', "�"))
+}
+fn formatted(text: &str) -> String {
+    const CODE: &str = "<span foreground=\"#b7fda2\" background=\"#103c25\">";
+    let mut output = String::new();
+    let mut fence = false;
+    for line in text.split_inclusive('\n') {
+        if line.trim_start().starts_with("```") {
+            fence = !fence;
+            continue;
+        }
+        if fence {
+            output.push_str(CODE);
+            output.push_str(&escaped(line));
+            output.push_str("</span>");
+            continue;
+        }
+        if let Some(h) = line
+            .strip_prefix("### ")
+            .or_else(|| line.strip_prefix("## "))
+            .or_else(|| line.strip_prefix("# "))
+        {
+            output.push_str("<b>");
+            output.push_str(&escaped(h));
+            output.push_str("</b>");
+            continue;
+        }
+        let mut rest = line;
+        while !rest.is_empty() {
+            let Some(pos) = [rest.find('`'), rest.find("**")]
+                .into_iter()
+                .flatten()
+                .min()
+            else {
+                output.push_str(&escaped(rest));
+                break;
+            };
+            let (marker, start, end) = if rest[pos..].starts_with('`') {
+                ("`", CODE, "</span>")
+            } else {
+                ("**", "<b>", "</b>")
+            };
+            output.push_str(&escaped(&rest[..pos]));
+            let tail = &rest[pos + marker.len()..];
+            if let Some((part, next)) = tail.split_once(marker) {
+                output.push_str(start);
+                output.push_str(&escaped(part));
+                output.push_str(end);
+                rest = next;
+            } else {
+                output.push_str(marker);
+                rest = tail;
+            }
+        }
+    }
+    output
+}
+
+#[derive(Debug, PartialEq)]
+enum Block<'a> {
+    Text(&'a str),
+    Code(&'a str, &'a str),
+}
+fn blocks(text: &str) -> Vec<Block<'_>> {
+    let mut result = Vec::new();
+    let mut start = 0;
+    let mut offset = 0;
+    let mut opened: Option<(&str, &str)> = None;
+    for line in text.split_inclusive('\n') {
+        let trimmed = line.trim();
+        let end = offset + line.len();
+        if let Some((marker, language)) = opened {
+            if trimmed.starts_with(marker) && trimmed.bytes().all(|c| c == marker.as_bytes()[0]) {
+                result.push(Block::Code(language, &text[start..offset]));
+                opened = None;
+                start = end;
+            }
+        } else if let Some(c @ (b'`' | b'~')) = trimmed.bytes().next() {
+            let width = trimmed.bytes().take_while(|b| *b == c).count();
+            if width >= 3 {
+                if offset > start {
+                    result.push(Block::Text(&text[start..offset]));
+                }
+                let info = trimmed[width..].split_whitespace().next().unwrap_or("");
+                opened = Some((&trimmed[..width], info));
+                start = end;
+            }
+        }
+        offset = end;
+    }
+    if let Some((_, language)) = opened {
+        result.push(Block::Code(language, &text[start..]));
+    } else if start < text.len() {
+        result.push(Block::Text(&text[start..]));
+    }
+    result
+}
+
+fn canvas_button(tx: &Sender, language: &str, text: &str) -> gtk::Button {
+    let button = gtk::Button::with_label("Canvas  ↗");
+    button.add_css_class("code-action");
+    button.set_tooltip_text(Some("Open in Canvas"));
+    let (tx, language, text) = (tx.clone(), language.to_owned(), text.to_owned());
+    button.connect_clicked(move |_| emit(&tx, Event::Canvas(language.clone(), text.clone())));
+    button
+}
+fn code(rows: &gtk::Box, language: &str, text: &str, tx: Option<&Sender>) {
+    let frame = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    frame.add_css_class("code-block");
+    let header = gtk::Box::new(gtk::Orientation::Horizontal, 5);
+    header.add_css_class("code-toolbar");
+    let title = gtk::Label::new(Some(&if language.is_empty() {
+        "CODE".into()
+    } else {
+        language.to_uppercase()
+    }));
+    title.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    title.set_hexpand(true);
+    title.set_xalign(0.);
+    title.add_css_class("code-language");
+    header.append(&title);
+    let copy = gtk::Button::with_label("Copy");
+    copy.add_css_class("code-action");
+    let raw = text.to_owned();
+    copy.connect_clicked(move |b| {
+        b.clipboard().set_text(&raw);
+        b.set_label("Copied");
+        let weak = b.downgrade();
+        glib::timeout_add_local_once(std::time::Duration::from_millis(1300), move || {
+            if let Some(button) = weak.upgrade() {
+                button.set_label("Copy");
+            }
+        });
+    });
+    header.append(&copy);
+    if let Some(tx) = tx {
+        header.append(&canvas_button(tx, language, text));
+    }
+    frame.append(&header);
+    let view = gtk::TextView::builder()
+        .editable(false)
+        .cursor_visible(false)
+        .monospace(true)
+        .accepts_tab(false)
+        .wrap_mode(gtk::WrapMode::None)
+        .left_margin(12)
+        .right_margin(12)
+        .top_margin(8)
+        .bottom_margin(8)
+        .build();
+    view.add_css_class("code-body");
+    view.buffer()
+        .set_text(text.strip_suffix('\n').unwrap_or(text));
+    crate::syntax::apply(&view.buffer(), language);
+    let scroll = gtk::ScrolledWindow::builder()
+        .child(&view)
+        .hscrollbar_policy(gtk::PolicyType::Automatic)
+        .vscrollbar_policy(gtk::PolicyType::Automatic)
+        .min_content_height((text.lines().take(16).count().max(1) as i32) * 19 + 24)
+        .build();
+    frame.append(&scroll);
+    rows.append(&frame);
+}
+
+#[derive(Default)]
+struct Pending {
+    text: RefCell<String>,
+    scheduled: Cell<bool>,
+}
+struct Reply {
+    body: gtk::Box,
+    label: gtk::Label,
+    pending: Rc<Pending>,
+}
+impl Reply {
+    fn new(rows: &gtk::Box) -> Self {
+        let label = selectable("reply");
+        let body = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        body.append(&label);
+        rows.append(&body);
+        Self {
+            label,
+            body,
+            pending: Rc::default(),
+        }
+    }
+    fn delta(&self, s: &str) {
+        self.pending.text.borrow_mut().push_str(s);
+        if self.pending.scheduled.replace(true) {
+            return;
+        }
+        // Coalesce all text deltas into one label update per frame. A pending
+        // draw must never overwrite the final formatted reply or a new chat.
+        let weak = Rc::downgrade(&self.pending);
+        self.label.add_tick_callback(move |label, _| {
+            if let Some(state) = weak.upgrade() {
+                state.scheduled.set(false);
+                label.set_text(&state.text.borrow().replace('\0', "�"));
+            }
+            glib::ControlFlow::Break
+        });
+    }
+    fn complete(self, text: &str, media: &media::Context) {
+        let final_text = if text.is_empty() {
+            self.pending.text.borrow().clone()
+        } else {
+            text.to_owned()
+        };
+        let safe = final_text.replace('\0', "�");
+        self.body.remove(&self.label);
+        let mut has_code = false;
+        for block in blocks(&safe) {
+            match block {
+                Block::Text(body) => media.prose(&self.body, body),
+                Block::Code(language, source) => {
+                    has_code = true;
+                    code(&self.body, language, source, media.tx.as_ref());
+                }
+            }
+        }
+        if !has_code
+            && safe.len() >= 640
+            && let Some(tx) = &media.tx
+        {
+            let button = canvas_button(tx, "markdown", &safe);
+            button.set_halign(gtk::Align::Start);
+            self.body.append(&button);
+        }
+    }
+}
+
+pub struct Transcript {
+    rows: gtk::Box,
+    media: media::Context,
+    live: HashMap<String, Reply>,
+    tools: Option<ToolGroup>,
+}
+impl Transcript {
+    pub fn new(rows: gtk::Box) -> Self {
+        let css = gtk::CssProvider::new();
+        css.load_from_string(include_str!("transcript.css"));
+        gtk::style_context_add_provider_for_display(
+            &rows.display(),
+            &css,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
+        );
+        rows.add_css_class("transcript");
+        rows.set_spacing(8);
+        rows.set_margin_top(8);
+        rows.set_margin_bottom(8);
+        rows.set_margin_start(6);
+        rows.set_margin_end(28);
+        Self::page(rows)
+    }
+    fn page(rows: gtk::Box) -> Self {
+        Self {
+            rows,
+            media: media::Context::default(),
+            live: HashMap::new(),
+            tools: None,
+        }
+    }
+    pub fn context(&mut self, cwd: Option<&str>, tx: &Sender) {
+        self.media.cwd = cwd
+            .filter(|p| std::path::Path::new(p).is_absolute())
+            .map(Into::into);
+        self.media.tx = Some(tx.clone());
+    }
+    pub fn turn(&mut self, turn: &str) {
+        self.media.turn = turn.to_owned();
+    }
+    pub fn image(&self, token: u64, result: &Value) {
+        self.media.image(token, result);
+    }
+    pub fn attached(&self, paths: Vec<String>, pasted: Vec<String>) {
+        self.media.attached(&self.rows, paths, pasted);
+    }
+    pub fn prepend(&mut self, turns: &[Value]) {
+        let mut older = Self::page(gtk::Box::new(gtk::Orientation::Vertical, 0));
+        older.media = self.media.clone();
+        for turn in turns.iter().rev() {
+            older.turn(string(&turn["id"]));
+            for i in items(&turn["items"]) {
+                older.item(i);
+            }
+        }
+        while let Some(row) = older.rows.last_child() {
+            older.rows.remove(&row);
+            self.rows.prepend(&row);
+        }
+    }
+    pub fn reset(&mut self) {
+        self.media.clear();
+        self.live.clear();
+        self.tools = None;
+        while let Some(row) = self.rows.first_child() {
+            self.rows.remove(&row);
+        }
+    }
+    pub fn user(&mut self, s: &str) {
+        self.user_with_files(s, &[]);
+    }
+    pub fn user_with_files(&mut self, s: &str, files: &[String]) {
+        self.tools = None;
+        self.live.clear();
+        let row = bubble(s, files);
+        if self.rows.last_child().is_some() {
+            row.set_margin_top(6);
+        }
+        self.rows.append(&row);
+    }
+    pub fn delta(&mut self, id: &str, s: &str) {
+        self.tools = None;
+        self.live
+            .entry(id.into())
+            .or_insert_with(|| Reply::new(&self.rows))
+            .delta(s);
+    }
+    pub fn item(&mut self, i: &Value) {
+        match string(&i["type"]) {
+            "userMessage" | "steeringUserMessage" => {
+                let (text, files) = crate::attachments::history(&i["content"]);
+                if files.is_empty() {
+                    self.user(&text);
+                } else {
+                    self.user_with_files(&text, &files);
+                }
+                self.media.history(&self.rows, i);
+            }
+            "imageGeneration" | "imageView" => {
+                self.tools = None;
+                self.media.generated(&self.rows, i);
+            }
+            "agentMessage" | "plan" => {
+                self.tools = None;
+                let text = string(&i["text"]);
+                if let Some(reply) = self.live.remove(string(&i["id"])) {
+                    reply.complete(text, &self.media);
+                } else if !text.is_empty() {
+                    Reply::new(&self.rows).complete(text, &self.media);
+                }
+            }
+            _ if !activity(i).is_empty() => {
+                self.tools
+                    .get_or_insert_with(|| ToolGroup::new(&self.rows))
+                    .push(i);
+            }
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn fenced_blocks_preserve_whitespace_and_nested_delimiters() {
+        let text = "intro\n````rust\n  let value = \"```\";\n```\n````\nafter";
+        assert_eq!(
+            blocks(text),
+            vec![
+                Block::Text("intro\n"),
+                Block::Code("rust", "  let value = \"```\";\n```\n"),
+                Block::Text("after")
+            ]
+        );
+        assert_eq!(blocks("~~~py\n\tpass"), vec![Block::Code("py", "\tpass")]);
+    }
+    #[test]
+    fn title_falls_back_to_first_line() {
+        assert_eq!(
+            title(&json!({"name":null,"preview":"first\nsecond"})),
+            "first"
+        );
+    }
+    #[test]
+    fn tool_group_counts_failures_without_hiding_details() {
+        let mut log = Activity::default();
+        for status in ["completed", "failed"] {
+            log.push(&json!({"type":"commandExecution","status":status,"command":"cargo test"}));
+        }
+        log.push(&json!({"type":"webSearch","query":"GTK"}));
+        assert_eq!(log.summary(), "2 commands  ·  1 search  ·  1 unsuccessful");
+        assert_eq!(
+            log.details,
+            "cargo test\n\n[failed]  cargo test\n\nSearch  GTK"
+        );
+    }
+    #[test]
+    fn shell_wrapper_is_hidden_in_running_status() {
+        assert_eq!(
+            command_preview("/usr/bin/zsh -lc 'cargo test'"),
+            "cargo test"
+        );
+        assert_eq!(command_preview("cargo test"), "cargo test");
+    }
+    #[test]
+    fn markup_is_safe_and_preserves_code() {
+        let raw = "**Summary**\n`a < b` & <b>literal</b>\n```rust\nlet x = 1;\n```";
+        let (_, plain, _) = gtk::pango::parse_markup(&formatted(raw), '\0').unwrap();
+        assert_eq!(
+            plain.as_str(),
+            "Summary\na < b & <b>literal</b>\nlet x = 1;\n"
+        );
+    }
+}

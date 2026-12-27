@@ -1,0 +1,76 @@
+/* Message widths are negotiated by GTK, including during sidebar toggles. */
+.transcript label.reply,
+.transcript label.user-body {
+    font-size: 15px;
+    color: #f4f1d9;
+}
+.transcript label.reply {
+    margin: 3px 0;
+}
+.transcript .user-content {
+    margin: 9px 16px 9px 13px;
+}
+.transcript .user-files {
+    color: #c4f6b8;
+    font-size: 12px;
+    font-weight: 700;
+}
+.transcript label.task-summary,
+.transcript .task-log title arrow {
+    font-weight: 700;
+    color: #abcbab;
+    font-size: 12px;
+}
+.transcript .task-log title {
+    padding: 3px 0;
+}
+.transcript .task-log title:hover label,
+.transcript .task-log:focus-visible label.task-summary {
+    color: #86ee76;
+}
+.transcript label.task-summary.failed {
+    color: #ffb09f;
+}
+.transcript label.task-detail {
+    margin: 5px 0 4px 7px;
+    border-left: 1px solid #216c41;
+    padding-left: 12px;
+    font-size: 13px;
+    color: #abcbab;
+}
+
+/* Insets retain square edges and the bright registration stripe. */
+.transcript .code-block,
+.transcript .asset {
+    background: #041d12;
+    border: 1px solid #236241;
+    border-left: 3px solid #50b967;
+    margin: 3px 1px;
+}
+.transcript .code-toolbar {
+    background: #103c25;
+    padding: 2px 6px 2px 12px;
+}
+.transcript .code-language,
+.transcript button.code-action label,
+.transcript button.asset-link label {
+    font-size: 13px;
+    font-weight: 700;
+}
+.transcript .code-language,
+.transcript button.asset-link {
+    color: #b7fda2;
+}
+.transcript button.code-action,
+.transcript button.asset-link {
+    padding: 3px 8px;
+    min-height: 21px;
+}
+.transcript .code-body,
+.transcript .code-body text {
+    font-family: "IBM Plex Mono", monospace;
+    font-size: 14px;
+    color: #e5f5da;
+    background: #041d12;
+}
+.transcript .asset video { background: #02120b; }

@@ -1,0 +1,104 @@
+window, popover contents {background:#031c10;color:#f4f1d9;border-radius:0;}
+window, button, entry, dropdown, textview, label {font-family:"IBM Plex Mono",monospace;font-size:14px;}
+windowhandle {background:#031c10;box-shadow:none;padding:0;border:0;}
+.masthead {margin:1px 14px 9px 70px;min-height:33px;}
+.brand,.display,.project-name {font-family:"Archivo Black",sans-serif;font-weight:400;}
+.brand {font-size:18px;letter-spacing:-0.9px;color:#f4f1d9;}
+.title {font-size:14px;font-weight:700;color:#f4f1d9;}
+.workspace {margin:7px 20px 7px;}
+.footer {min-height:26px;margin:0 21px;color:#86ee76;}
+.hints {color:#abcbab;font-size:12px;}
+.account,.section {color:#86ee76;font-weight:700;font-size:13px;}
+.hero {margin:4px 0 16px;min-height:120px;}
+.display {font-size:73px;letter-spacing:-3.3px;}
+.deck {font-size:16px;font-weight:700;color:#abcbab;}
+button, dropdown > button, entry, .sidebar list, .sidebar row, .prompt, .prompt text, .transcript, .transcript text {background:transparent;box-shadow:none;outline:none;border:0;border-radius:0;color:#f4f1d9;}
+button {padding:5px 8px;min-height:22px;}
+button:hover,button:focus-visible {background:#155835;color:#86ee76;}
+button:active {background:#f4f1d9;color:#031c10;}
+button.press-key,button.press-key:hover,button.press-key:focus-visible,button.press-key:active {padding:0;background:transparent;min-height:34px;box-shadow:none;}
+button.press-key:hover {color:#f4f1d9;}
+button.press-key:focus,button.press-key:active,button.primary,button.primary:hover,.project,.project image,.project label {color:#031c10;}
+button.press-key:disabled {color:#799d82;opacity:1;}
+button.press-key:disabled label,button.press-key:disabled image {opacity:1;}
+.key-inner {margin:0 20px 0 12px;min-height:39px;font-weight:700;}
+.key-inner label {font-size:16px;font-weight:700;}
+.action {font-weight:700;font-size:14px; margin:0 20px 0 12px;}
+.project {margin:0 9px 0 21px;min-height:34px;}
+.project-name {font-size:16px;letter-spacing:-0.7px;}
+.sidebar {background:transparent;border:none;}
+.sidebar entry {padding:5px 11px;min-height:26px;}
+.sidebar entry placeholder,.sidebar entry image,.placeholder {color:#abcbab;}
+.sidebar entry text {color:#f4f1d9;}
+.sidebar row {margin:0 4px;padding:9px 5px;border-bottom:1px solid #15472d;}
+.sidebar row label {font-size:13px;}
+.sidebar row:hover {background:#155835;}
+.sidebar row:selected,dropdown row:selected {background:#86ee76;color:#031c10;font-weight:700;}
+.sidebar row:selected .muted {color:#092c1a;}
+.minor,.muted {color:#abcbab;font-size:12px;}
+.composer {margin:7px 10px 8px;}
+.composer dropdown > button,dropdown > button {padding:4px 11px;font-size:13px;min-height:26px;background:transparent;color:#f4f1d9;}
+dropdown label {font-size:12px;font-weight:700;}
+dropdown > button:hover {color:#86ee76;}
+dropdown popover contents {background:#092c1a;border:1px solid #86ee76;}
+dropdown listview,dropdown list {background:#092c1a;color:#f4f1d9;}
+dropdown row:hover {background:#155835;color:#f4f1d9;}
+.prompt,.prompt text,.placeholder,.transcript,.transcript text {font-size:15px;caret-color:#86ee76;}
+selection {background:#216c41;color:#f4f1d9;}
+scrollbar,scrollbar trough {background:#031c10;border:0;}
+scrollbar slider {border-radius:0;background:#216c41;min-width:5px;}
+scrollbar slider:hover {background:#86ee76;}
+.error,button.danger {color:#ff9281;}
+.sheet {border:2px solid #ff9281;}
+.sheet .title {color:#ff9281;font-family:"Archivo Black";font-size:20px;}
+
+.project label,.project image,button:disabled .project label,button:disabled .project image {opacity:1;color:#031c10;}
+button.press-key:disabled .project {opacity:1;}
+button.primary:disabled .action, button.primary:disabled:hover .action {color:#799d82;}
+.sidebar entry placeholder {opacity:1;}
+.hints {font-weight:700;}
+tooltip,tooltip.background {background:#092c1a;border:1px solid #216c41;color:#f4f1d9;border-radius:0;}
+tooltip label {font-size:12px;}
+
+.sidebar.drawer {background:#031c10; border-right:1px solid #216c41; padding-right:10px;}
+button.jump {background:#86ee76; color:#031c10; border:1px solid #092c1a;}
+button.jump:hover {background:#f4f1d9;}
+.footer .minor,.footer .error {font-size:12px;}
+.transcript {background:transparent;}
+button.attach-button:checked {background:#86ee76; color:#031c10;}
+
+.reviews {background:#0b2d1d; border-left:3px solid #86ee76; padding:6px 9px;}
+.reviews .title {color:#86ee76;}
+.review-detail {font-size:13px;}
+
+.hero {margin:1px 0 8px;min-height:123px;}
+.display {font-size:64px;}
+.switcher {border:1px solid #489756;background:#082918;margin:2px 0;}
+.switcher button {padding:5px 12px;color:#c5dfbf;}
+.switcher button:checked {background:#86ee76;color:#031c10;}
+.switcher label {font-size:14px;font-weight:700;}
+.switcher button:hover label {text-decoration-line: underline;}
+.dots button {padding:2px 4px;color:#86ee76;}
+.dots label {font-size:12px;letter-spacing:1px;}
+.sources {margin:9px;min-width:218px;}
+.sources button {border:1px solid #216c41;}
+.sources button label {font-size:13px;}
+.web-bar {padding:0 6px 0 12px;background:#0b2d1d;border-left:3px solid #86ee76;}
+.web-bar button label,.web-note {font-size:13px;}
+.web-bar button {color:#86ee76;}
+.web-bar button:hover {background:#216c41;color:#f4f1d9;}
+.sidebar .product-icon {color:#86ee76;}
+.sidebar row:selected .product-icon {color:#031c10;}
+paned > separator {background:#216c41;min-width:3px;}
+.questions {background:#0b2d1d; border-left:3px solid #86ee76; padding:7px 10px;}
+.questions entry {background:#031c10; border:1px solid #489756; padding:4px 8px; min-height:21px;}
+.questions entry:focus-within {border-color:#86ee76;}
+.questions entry placeholder {color:#abcbab;}
+button.answer-option {padding:3px 8px;background:#103922; border-left:2px solid #489756;}
+.answer-option .answer-name {font-weight:700;color:#86ee76;}
+button.answer-option:hover,button.answer-option:focus-visible {background:#17512f;}
+button.answer-option.picked,button.attach-button:checked {background:#86ee76;color:#031c10;}
+button.answer-option.picked label {color:#031c10;}
+button.attach-button:checked label,button.attach-button:hover label,button.attach-button:focus-visible label,
+button.attach-button:checked:disabled label,.sidebar row:selected:disabled label,.sidebar row:selected label:disabled {color:#031c10;opacity:1;}
+button.attach-button:checked:disabled {opacity:1;}

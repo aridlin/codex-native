@@ -1,0 +1,6 @@
+button.attach-button {min-width:24px;padding:4px 6px;border:1px solid #216c41;color:#86ee76;}
+button.attach-button:hover,button.attach-button:focus-visible {background:#86ee76;color:#031c10;}
+button.file-chip {min-height:22px;padding:3px 8px;background:#031c10;border:1px solid #216c41;color:#abcbab;}
+button.file-chip label {font-size:12px;}
+button.file-error {border-color:#ff9281;color:#ff9281;}
+button.file-chip:hover,button.file-chip:focus-visible {background:#216c41;color:#f4f1d9;}

@@ -1,0 +1,197 @@
+use crate::Event;
+use futures_channel::mpsc::UnboundedSender;
+use serde_json::{Value, json};
+use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
+use std::thread;
+
+const DESKTOP: &str = "/usr/lib/chatgpt/resources/codex";
+
+pub struct Server {
+    child: Child,
+    out: mpsc::Sender<Value>,
+}
+
+impl Server {
+    pub fn spawn(events: UnboundedSender<Event>) -> std::io::Result<Self> {
+        let bin = std::env::var_os("CODEX_NATIVE_BIN").unwrap_or_else(|| {
+            if Path::new(DESKTOP).is_file() {
+                DESKTOP.into()
+            } else {
+                "codex".into()
+            }
+        });
+        let mut child = Command::new(bin)
+            .args(["app-server", "--stdio"])
+            // Never inherit another desktop client’s persistent remote-host preference.
+            .env("CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let mut stdin = child.stdin.take().unwrap();
+        let stdout = child.stdout.take().unwrap();
+        let (out, rx) = mpsc::channel::<Value>();
+        thread::spawn(move || {
+            for msg in rx {
+                if writeln!(stdin, "{msg}")
+                    .and_then(|_| stdin.flush())
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+        thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if let Ok(msg) = serde_json::from_str::<Value>(&line)
+                    && events.unbounded_send(Event::Rpc(msg)).is_err()
+                {
+                    return;
+                }
+            }
+            let _ = events.unbounded_send(Event::Offline);
+        });
+        Ok(Self { child, out })
+    }
+    pub fn send(&self, msg: Value) {
+        let _ = self.out.send(msg);
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+pub fn hello() -> Value {
+    json!({"clientInfo":{"name":"codex_native","title":"Codex Native","version":env!("CARGO_PKG_VERSION")},
+        "capabilities":{"experimentalApi":true,"requiredHumanApproval":true}})
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Reviewer {
+    Automatic,
+    Manual,
+}
+
+impl Reviewer {
+    pub fn wire(self) -> &'static str {
+        match self {
+            Self::Automatic => "auto_review",
+            Self::Manual => "user",
+        }
+    }
+}
+
+pub fn start(cwd: &str, thread: Option<&str>, write: bool, reviewer: Reviewer) -> Value {
+    let mut args = json!({"cwd":cwd,"config":{"features.default_mode_request_user_input":true},"sandbox":if write {"workspace-write"} else {"read-only"},
+        "approvalPolicy":"on-request","approvalsReviewer":reviewer.wire()});
+    if let Some(id) = thread {
+        args["threadId"] = json!(id);
+        args["excludeTurns"] = json!(true);
+    }
+    args
+}
+
+pub fn steer(thread: &str, turn: &str, text: &str) -> Value {
+    json!({"threadId":thread,"expectedTurnId":turn,"input":[{"type":"text","text":text,"text_elements":[]}]})
+}
+
+pub fn turn(
+    id: &str,
+    prompt: &str,
+    model: Option<&str>,
+    effort: Option<&str>,
+    reviewer: Reviewer,
+) -> Value {
+    let mut args = json!({"threadId":id,"approvalPolicy":"on-request","approvalsReviewer":reviewer.wire(),"input":[{"type":"text","text":prompt,"text_elements":[]}]});
+    if let Some(m) = model {
+        args["model"] = json!(m);
+    }
+    if let Some(e) = effort {
+        args["effort"] = json!(e);
+    }
+    args
+}
+
+pub fn history(id: &str, cursor: &Value) -> Value {
+    json!({"threadId":id,"cursor":cursor,"sortDirection":"desc","limit":10,"itemsView":"full"})
+}
+
+// Resuming a thread may return an already-loaded configuration. Check it
+// before sending user text so the mode displayed in GTK remains truthful.
+pub fn check_session(r: &Value, write: bool, reviewer: Reviewer) -> Result<(), &'static str> {
+    let expected = if write { "workspaceWrite" } else { "readOnly" };
+    if r["sandbox"]["type"] != expected {
+        return Err("Codex returned a different sandbox. Message kept in the editor.");
+    }
+    if r["approvalPolicy"] != "on-request" || r["approvalsReviewer"] != reviewer.wire() {
+        return Err(match reviewer {
+            Reviewer::Automatic => {
+                "Codex did not confirm auto review. Select Ask me to send with manual approvals."
+            }
+            Reviewer::Manual => {
+                "Codex did not confirm manual approvals. Message kept in the editor."
+            }
+        });
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn preserves_project_instructions_and_limits_permissions() {
+        let args = start("/project", None, false, Reviewer::Manual);
+        assert!(
+            args.get("developerInstructions").is_none() && args.get("baseInstructions").is_none()
+        );
+        assert_eq!(args["sandbox"], "read-only");
+        assert_eq!(args["approvalsReviewer"], "user");
+        assert_eq!(args["approvalPolicy"], "on-request");
+        assert_eq!(
+            start("/project", Some("t"), true, Reviewer::Manual)["excludeTurns"],
+            true
+        );
+    }
+    #[test]
+    fn rejects_different_session_permissions() {
+        let mut v = json!({"sandbox":{"type":"readOnly"},"approvalPolicy":"on-request","approvalsReviewer":"user"});
+        assert!(check_session(&v, false, Reviewer::Manual).is_ok());
+        assert!(check_session(&v, true, Reviewer::Manual).is_err());
+        v["sandbox"]["type"] = json!("dangerFullAccess");
+        assert!(check_session(&v, false, Reviewer::Manual).is_err());
+    }
+    #[test]
+    fn auto_review_routes_but_does_not_grant_permissions() {
+        for id in [Some("thread"), None] {
+            let args = start("/project", id, false, Reviewer::Automatic);
+            assert_eq!(args["approvalPolicy"], "on-request");
+            assert_eq!(args["approvalsReviewer"], "auto_review");
+            assert_eq!(args["sandbox"], "read-only");
+        }
+        let v = json!({"sandbox":{"type":"readOnly"},"approvalPolicy":"on-request","approvalsReviewer":"auto_review"});
+        assert!(check_session(&v, false, Reviewer::Automatic).is_ok());
+        assert!(check_session(&v, false, Reviewer::Manual).is_err());
+        assert_eq!(
+            turn("t", "question", None, None, Reviewer::Manual)["approvalsReviewer"],
+            "user"
+        );
+        assert_eq!(
+            turn("t", "question", None, None, Reviewer::Automatic)["approvalsReviewer"],
+            "auto_review"
+        );
+    }
+    #[test]
+    fn user_text_round_trips_verbatim() {
+        let msg = turn("t", "zażółć\n\n`rust`", None, None, Reviewer::Automatic);
+        assert_eq!(msg["input"][0]["text"], "zażółć\n\n`rust`");
+        assert!(msg.get("model").is_none());
+    }
+}

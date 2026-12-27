@@ -1,0 +1,451 @@
+use crate::{
+    Client, Event, Phase, Request,
+    chat::{Action, Input},
+    emit, inbox,
+    transcript::{items, string, title},
+    ui,
+};
+use gtk::{gio, glib, prelude::*};
+use serde_json::{Value, json};
+use std::time::Duration;
+
+impl Client {
+    pub fn render_list(&mut self) {
+        let rows = self.inbox.merge();
+        while let Some(row) = self.ui.list.first_child() {
+            self.ui.list.remove(&row);
+        }
+        let now = glib::DateTime::now_local()
+            .map(|t| t.to_unix())
+            .unwrap_or_default();
+        for (index, row) in rows.iter().enumerate() {
+            let web = inbox::web(row);
+            let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            let name = title(row);
+            let source = if web { "ChatGPT" } else { "Codex" };
+            let tip = if web {
+                format!("{source}  ·  {name}")
+            } else {
+                format!("{source}  ·  {name}\n{}", string(&row["cwd"]))
+            };
+            line.set_tooltip_text(Some(&tip));
+            line.update_property(&[gtk::accessible::Property::Label(&tip)]);
+            line.append(&ui::product_icon(web));
+            line.append(&ui::short(&name));
+            let age = now.saturating_sub(inbox::when(row));
+            let when = match age {
+                _ if inbox::when(row) <= 0 => String::new(),
+                ..60 => "now".into(),
+                60..3600 => format!("{}m", age / 60),
+                3600..86400 => format!("{}h", age / 3600),
+                _ => format!("{}d", age / 86400),
+            };
+            line.append(&ui::label(&when, "muted"));
+            self.ui.list.append(&line);
+            let selected = if web {
+                self.web.id.as_deref()
+            } else {
+                self.id.as_deref()
+            };
+            if selected == Some(string(&row["id"])) {
+                self.ui
+                    .list
+                    .select_row(self.ui.list.row_at_index(index as i32).as_ref());
+            }
+        }
+        self.chats = rows;
+        self.ui
+            .more
+            .set_visible(self.inbox.extra || !self.cursor.is_null());
+        self.ui.more.set_sensitive(true);
+        self.ui.forget.set_visible(!self.inbox.imported.is_empty());
+        let index = if self.inbox.catalog_error.is_empty() {
+            format!("{} desktop chats", self.inbox.catalog.len())
+        } else {
+            self.inbox.catalog_error.clone()
+        };
+        self.ui.source_info.set_text(&format!(
+            "{index}\n{} imported · {} in browser",
+            self.inbox.imported.len(),
+            self.inbox.site.len()
+        ));
+    }
+
+    pub fn account_read(&mut self) {
+        self.login += 1;
+        self.request(
+            Request::Account(self.login),
+            "account/read",
+            json!({"refreshToken":false}),
+        );
+    }
+    pub fn usage_read(&mut self) {
+        if self.ready
+            && self.identity["account"]["type"] == "chatgpt"
+            && !self
+                .pending
+                .values()
+                .any(|r| matches!(r,Request::Usage(n) if *n==self.login))
+        {
+            self.request(
+                Request::Usage(self.login),
+                "account/rateLimits/read",
+                json!({"excludeResetCreditDetails":true}),
+            );
+        }
+    }
+    pub fn desktop_read(&mut self) {
+        self.index_serial += 1;
+        let serial = self.index_serial;
+        let data = self.identity.clone();
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            emit(&tx, Event::Catalog(serial, crate::catalog::read(&data)));
+        });
+    }
+    pub fn choose_file(&self, import: bool) {
+        let tx = self.tx.clone();
+        let dialog = gtk::FileDialog::builder()
+            .title(if import {
+                "Import ChatGPT history for this session"
+            } else {
+                "Preview file"
+            })
+            .accept_label(if import { "Import" } else { "Preview" })
+            .build();
+        if import {
+            let filter = gtk::FileFilter::new();
+            filter.add_suffix("zip");
+            filter.add_suffix("json");
+            filter.set_name(Some("ChatGPT ZIP or conversations JSON"));
+            let filters = gio::ListStore::new::<gtk::FileFilter>();
+            filters.append(&filter);
+            dialog.set_filters(Some(&filters));
+        }
+        dialog.open(
+            Some(&self.ui.window),
+            None::<&gio::Cancellable>,
+            move |result| {
+                if let Ok(f) = result
+                    && let Some(path) = f.path()
+                {
+                    emit(
+                        &tx,
+                        if import {
+                            Event::Chat(Input::Import(path))
+                        } else {
+                            Event::Preview(path)
+                        },
+                    );
+                }
+            },
+        );
+    }
+    pub fn set_product(&mut self, web: bool) {
+        self.web.active = web;
+        self.ui.product(web);
+        if web {
+            self.ui.browser.set_active(false);
+            self.log.context(None, &self.tx);
+        }
+        self.ui.message("", false);
+        self.ui.prompt.grab_focus();
+    }
+    pub fn web_sync(&self) {
+        let u = &self.ui;
+        let idle = self.phase == Phase::Idle;
+        let sending = self.web.pending == Some(Action::Send);
+        let segments = u.switch.parent().unwrap();
+        segments
+            .set_sensitive(idle && !sending && u.attachments.ready() && u.attachments.is_empty());
+        segments.set_tooltip_text(Some(if u.attachments.is_empty() {
+            "Switch new chat between Codex and ChatGPT"
+        } else {
+            "Remove the Codex attachments before switching"
+        }));
+        u.import.set_sensitive(!self.importing);
+        if !self.web.active {
+            return;
+        }
+        u.attachments.set_sensitive(false);
+        u.spinner
+            .set_visible(self.web.busy || self.web.pending.is_some());
+        u.new.set_sensitive(!sending);
+        u.list.set_sensitive(!sending);
+        u.older.set_visible(
+            self.web
+                .id
+                .as_deref()
+                .is_some_and(|id| self.inbox.messages(id).len() > self.web.window),
+        );
+        u.older.set_sensitive(!sending);
+        let fresh = self.web.id.is_none();
+        let started = self.web.started();
+        let live = self.web.signed && (fresh || self.web.loaded);
+        let available = self.web.pending.is_none() && !self.web.busy;
+        u.web_refresh.set_visible(started);
+        u.web_refresh.set_sensitive(available);
+        u.disconnect.set_visible(started);
+        u.disconnect.set_sensitive(!sending);
+        u.connect.set_visible(!live);
+        u.connect.set_sensitive(available);
+        u.connect.set_label(if !started {
+            "Connect"
+        } else if self.web.signed {
+            "Load chat"
+        } else {
+            "Sync chats"
+        });
+        u.chat_notice.set_text(if self.web.busy {
+            "ChatGPT is replying…"
+        } else if self.web.pending.is_some() {
+            "Connecting to ChatGPT…"
+        } else if live {
+            "ChatGPT  ·  Connected"
+        } else if started && !self.web.signed {
+            "Sign in in the browser, then sync"
+        } else if !fresh
+            && !self
+                .inbox
+                .messages(self.web.id.as_deref().unwrap_or(""))
+                .is_empty()
+        {
+            "ChatGPT  ·  Local copy"
+        } else if !fresh {
+            "ChatGPT  ·  Connect to read"
+        } else {
+            "ChatGPT  ·  Connect to chat"
+        });
+        u.prompt.set_editable(!sending);
+        u.send
+            .set_sensitive(available && live && !ui::content(&u.prompt).trim().is_empty());
+        u.action.set_text("▷  SEND");
+        u.send.set_tooltip_text(Some(if live {
+            "Send to the connected ChatGPT window"
+        } else {
+            "Connect and sync before sending. Your draft will stay here."
+        }));
+    }
+    pub fn chat_input(&mut self, input: Input) {
+        let tx = self.tx.clone();
+        match input {
+            Input::Switch(web) => {
+                if self.id.is_none()
+                    && self.web.id.is_none()
+                    && self.phase == Phase::Idle
+                    && self.web.pending != Some(Action::Send)
+                    && self.ui.attachments.is_empty()
+                    && web == self.ui.switch.is_active()
+                {
+                    self.web.clear();
+                    self.set_product(web);
+                }
+            }
+            Input::Choose => self.choose_file(true),
+            Input::Import(path) => {
+                if self.importing {
+                    return;
+                }
+                self.importing = true;
+                self.ui.message("Reading ChatGPT export…", false);
+                let login = self.login;
+                std::thread::spawn(move || {
+                    emit(&tx, Event::Imported(login, crate::chat_export::read(&path)))
+                });
+            }
+            Input::Forget => {
+                self.inbox.imported.clear();
+                if self.web.active && !self.web.loaded {
+                    self.web_render(false);
+                }
+                self.render_list();
+                self.ui
+                    .message("Cleared imported history for this session.", false);
+            }
+            Input::External => {
+                let url = if let Some(id) = &self.web.id {
+                    if !inbox::valid_id(id) {
+                        return;
+                    }
+                    format!("https://chatgpt.com/c/{id}")
+                } else {
+                    "https://chatgpt.com/".into()
+                };
+                if gio::AppInfo::launch_default_for_uri(&url, None::<&gio::AppLaunchContext>)
+                    .is_err()
+                {
+                    self.ui.message("Could not open the default browser.", true);
+                }
+            }
+            Input::Disconnect => {
+                self.web.disconnect();
+                self.inbox.site.clear();
+                self.inbox.live.clear();
+                self.web_render(false);
+                self.render_list();
+                self.ui.message("Disconnected from ChatGPT.", false);
+            }
+            Input::Connect | Input::Refresh => {
+                let op = if !self.web.started() {
+                    Action::Connect
+                } else if self.web.signed && self.web.id.is_some() {
+                    Action::Open
+                } else {
+                    Action::List
+                };
+                self.ui.message("", false);
+                self.web.run(op, "", &tx);
+            }
+            Input::Poll(serial)
+                if serial == self.web.serial && self.web.active && self.web.busy =>
+            {
+                self.web.run(Action::Read, "", &tx);
+            }
+            _ => {}
+        }
+    }
+    pub fn web_open(&mut self, index: usize, row: &Value) {
+        self.set_product(true);
+        self.web.id = Some(string(&row["id"]).to_owned());
+        self.ui.title.set_text(&title(row));
+        self.ui.show_chat(true);
+        self.ui
+            .list
+            .select_row(self.ui.list.row_at_index(index as i32).as_ref());
+        self.web_render(false);
+        if self.web.signed {
+            self.web.run(Action::Open, "", &self.tx);
+        }
+    }
+    pub fn web_render(&mut self, keep: bool) {
+        self.log.reset();
+        self.log.context(None, &self.tx);
+        if let Some(id) = &self.web.id {
+            let list = self.inbox.messages(id);
+            if list.is_empty() {
+                let hint = ui::label(
+                    "Only the title is available locally. Connect to ChatGPT, open the original in your browser or import a chat export from •••.",
+                    "muted",
+                );
+                hint.set_wrap(true);
+                hint.set_margin_top(12);
+                self.ui.transcript.append(&hint);
+            }
+            for m in &list[list.len().saturating_sub(self.web.window)..] {
+                let text = string(&m["text"]);
+                if m["role"] == "user" {
+                    self.log.user(text);
+                } else if m["role"] == "assistant" {
+                    self.log.item(&json!({"type":"agentMessage","text":text}));
+                }
+            }
+        }
+        if !keep {
+            self.ui.bottom();
+        }
+    }
+    pub fn web_send(&mut self) {
+        let text = ui::content(&self.ui.prompt);
+        if !self.web.signed || self.web.id.is_some() && !self.web.loaded {
+            self.ui.message(
+                "Connect to ChatGPT and sync first. Your draft is still here.",
+                true,
+            );
+            return;
+        }
+        if !self.web.busy && !text.trim().is_empty() && self.web.pending.is_none() {
+            self.ui.message("", false);
+            self.web.run(Action::Send, &text, &self.tx);
+        }
+    }
+    pub fn web_reply(&mut self, n: u64, op: Action, mut r: Value) {
+        if self.web.serial != n || self.web.pending != Some(op) {
+            return;
+        }
+        self.web.pending = None;
+        self.web.busy = false;
+        if r["ok"] != true {
+            if r["disconnected"] == true || op == Action::Connect {
+                self.chat_input(Input::Disconnect);
+            } else if op == Action::List {
+                self.web.signed = false;
+            } else if op == Action::Read || op == Action::Open {
+                self.web.loaded = false;
+            }
+            self.ui.message(string(&r["error"]), true);
+            return;
+        }
+        if op == Action::Connect {
+            self.ui.message(
+                "Sign in yourself in the temporary ChatGPT window, then click Sync chats.",
+                false,
+            );
+            return;
+        }
+        if op == Action::List {
+            self.web.signed = true;
+            self.inbox.site = items(&r["rows"]).to_vec();
+            self.render_list();
+            self.ui.message("ChatGPT sidebar refreshed.", false);
+            if self.web.id.is_some() {
+                self.web.run(Action::Open, "", &self.tx);
+            }
+            return;
+        }
+        let id = string(&r["id"]).to_owned();
+        if !inbox::valid_id(&id) || self.web.id.as_ref().is_some_and(|old| old != &id) {
+            self.web.loaded = false;
+            self.ui.message(
+                "Different ChatGPT conversation. Reopen the intended chat.",
+                true,
+            );
+            return;
+        }
+        let fresh = self.web.id.is_none();
+        self.web.loaded = true;
+        self.web.id = Some(id.clone());
+        self.web.busy = r["busy"] == true;
+        let old = self.inbox.live.get(&id);
+        let stamp = if op == Action::Send {
+            glib::DateTime::now_local()
+                .map(|t| t.to_unix())
+                .unwrap_or_default()
+        } else {
+            old.map(inbox::when).unwrap_or_default()
+        };
+        r["updatedAt"] = json!(stamp);
+        if string(&r["name"]).is_empty() {
+            r["name"] = json!(if fresh {
+                ui::content(&self.ui.prompt)
+            } else {
+                self.ui.title.text().to_string()
+            });
+        }
+        let changed = old.is_none_or(|v| v["messages"] != r["messages"]);
+        let next = title(&r);
+        let reindex = fresh || self.ui.title.text().as_str() != next || op == Action::Send;
+        self.ui.title.set_text(&next);
+        self.inbox.live.insert(id, r);
+        if fresh {
+            self.ui.show_chat(true);
+        }
+        if op == Action::Send {
+            self.ui.prompt.buffer().set_text("");
+            self.ui.prompt.grab_focus();
+        }
+        if changed || fresh || op == Action::Open {
+            let adj = self.ui.history.vadjustment();
+            let keep = op == Action::Read && adj.upper() - adj.page_size() - adj.value() > 80.;
+            self.web_render(keep);
+        }
+        if reindex || !self.web.busy {
+            self.render_list();
+        }
+        if self.web.busy {
+            let tx = self.tx.clone();
+            glib::timeout_add_local_once(Duration::from_millis(850), move || {
+                emit(&tx, Event::Chat(Input::Poll(n)))
+            });
+        }
+    }
+}

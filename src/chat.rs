@@ -1,0 +1,146 @@
+// This client only accepts UI events. It is not registered as a Codex tool.
+// Browser actions and credentials stay separate from the local agent.
+use crate::{Event, Sender, emit};
+use serde_json::{Value, json};
+use std::{
+    io::{BufRead, BufReader, Write},
+    process::{Command, Stdio},
+    sync::mpsc,
+};
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Action {
+    Connect,
+    List,
+    Open,
+    Read,
+    Send,
+}
+pub enum Input {
+    Switch(bool),
+    Connect,
+    Refresh,
+    Disconnect,
+    External,
+    Choose,
+    Forget,
+    Import(std::path::PathBuf),
+    Poll(u64),
+}
+#[derive(Default)]
+pub struct Web {
+    pub active: bool,
+    pub id: Option<String>,
+    pub signed: bool,
+    pub loaded: bool,
+    pub busy: bool,
+    pub serial: u64,
+    pub pending: Option<Action>,
+    pub window: usize,
+    pipe: Option<mpsc::Sender<(u64, Action, Value)>>,
+}
+impl Web {
+    pub fn started(&self) -> bool {
+        self.pipe.is_some()
+    }
+    pub fn clear(&mut self) {
+        self.serial += 1;
+        self.pending = None;
+        self.id = None;
+        self.busy = false;
+        self.loaded = false;
+        self.window = 32;
+    }
+    pub fn disconnect(&mut self) {
+        self.pipe = None;
+        self.signed = false;
+        self.loaded = false;
+        self.busy = false;
+        self.pending = None;
+        self.serial += 1;
+    }
+    pub fn run(&mut self, op: Action, text: &str, tx: &Sender) {
+        if self.pending.is_some() {
+            return;
+        }
+        if op == Action::Connect && self.pipe.is_none() {
+            self.pipe = Some(worker(tx.clone()));
+        }
+        let Some(pipe) = &self.pipe else {
+            return;
+        };
+        let id = self.id.as_deref().unwrap_or("");
+        let args = match op {
+            Action::Connect => json!({"action":"connect"}),
+            Action::List => json!({"action":"list"}),
+            Action::Read => json!({"action":"read","id":id}),
+            Action::Open => json!({"action":"open","id":id}),
+            Action::Send => json!({"action":"send","id":id,"text":text}),
+        };
+        self.serial += 1;
+        self.pending = Some(op);
+        if pipe.send((self.serial, op, args)).is_err() {
+            emit(tx, Event::Web(self.serial, op, broken()));
+        }
+    }
+}
+fn broken() -> Value {
+    json!({"ok":false,"disconnected":true,"error":"ChatGPT window closed. Reconnect or open ChatGPT in your browser."})
+}
+fn worker(tx: Sender) -> mpsc::Sender<(u64, Action, Value)> {
+    let (pipe, rx) = mpsc::channel::<(u64, Action, Value)>();
+    std::thread::spawn(move || {
+        let node = if std::path::Path::new("/usr/lib/chatgpt/resources/node").is_file() {
+            "/usr/lib/chatgpt/resources/node"
+        } else {
+            "/usr/bin/node"
+        };
+        let mut cmd = Command::new(node);
+        cmd.current_dir("/")
+            .env_clear()
+            .args(["-e", include_str!("chat_web.cjs")])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
+        for key in [
+            "DISPLAY",
+            "XAUTHORITY",
+            "GDK_BACKEND",
+            "WAYLAND_DISPLAY",
+            "XDG_RUNTIME_DIR",
+            "XDG_SESSION_TYPE",
+            "LANG",
+            "HOME",
+            "TMPDIR",
+            "PLAYWRIGHT_BROWSERS_PATH",
+            "DBUS_SESSION_BUS_ADDRESS",
+        ] {
+            if let Some(value) = std::env::var_os(key) {
+                cmd.env(key, value);
+            }
+        }
+        cmd.env("PATH", "/usr/bin:/bin");
+        let Ok(mut child) = cmd.spawn() else {
+            if let Ok((id, op, _)) = rx.recv() {
+                emit(&tx, Event::Web(id, op, broken()));
+            }
+            return;
+        };
+        let mut input = child.stdin.take().unwrap();
+        let mut output = BufReader::new(child.stdout.take().unwrap()).lines();
+        for (id, op, args) in rx {
+            let reply = writeln!(input, "{args}")
+                .and_then(|_| input.flush())
+                .ok()
+                .and_then(|_| output.next()?.ok())
+                .and_then(|s| serde_json::from_str::<Value>(&s).ok());
+            let failed = reply.is_none();
+            emit(&tx, Event::Web(id, op, reply.unwrap_or_else(broken)));
+            if failed {
+                break;
+            }
+        }
+        drop(input);
+        let _ = child.wait();
+    });
+    pipe
+}
