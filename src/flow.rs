@@ -226,8 +226,8 @@ impl Draft {
             .collect()
     }
     fn log(&self, c: &mut Client) {
-        c.log.user_with_files(&self.text, &self.labels);
-        c.log.attached(self.paths.clone(), self.pasted());
+        c.active.log.user_with_files(&self.text, &self.labels);
+        c.active.log.attached(self.paths.clone(), self.pasted());
     }
     fn size(&self) -> usize {
         self.text.len()
@@ -277,6 +277,9 @@ pub struct State {
     editing: Option<u64>,
 }
 impl State {
+    pub fn queued(&self, id: &str) -> bool {
+        self.queue(id).is_some()
+    }
     pub fn pause(&mut self) {
         self.armed = None;
     }
@@ -292,16 +295,16 @@ impl State {
         let id = self.launch?;
         self.queue(thread)?.jobs.iter().find(|j| j.id == id)
     }
-    fn room(&self, bytes: usize, except: Option<u64>) -> bool {
-        // Limit retained payloads, especially pasted images in background chats.
-        let held: usize = self
-            .queues
+    pub fn bytes(&self, except: Option<u64>) -> usize {
+        self.queues
             .values()
             .flat_map(|q| &q.jobs)
             .filter(|j| Some(j.id) != except)
             .map(Draft::size)
-            .sum();
-        held.saturating_add(bytes) <= 128 * 1024 * 1024
+            .sum()
+    }
+    fn room(&self, bytes: usize, except: Option<u64>) -> bool {
+        self.bytes(except).saturating_add(bytes) <= 128 * 1024 * 1024
     }
 }
 
@@ -411,17 +414,17 @@ impl Client {
     fn flow_busy(&self) -> bool {
         self.ready
             && !self.web.active
-            && self.phase == Phase::Running
-            && !self.incoming
-            && !self.compacting
-            && self.handoff.is_none()
-            && self.turn.is_some()
-            && self.id.is_some()
+            && self.active.phase == Phase::Running
+            && !self.active.incoming
+            && !self.active.compacting
+            && self.active.handoff.is_none()
+            && self.active.turn.is_some()
+            && self.active.id.is_some()
     }
     fn flow_ready(&self) -> bool {
         self.flow_busy()
             && !self.blocked()
-            && self.flow.pending.is_none()
+            && self.active.flow.pending.is_none()
             && self.ui.attachments.ready()
             && (!self.ui.attachments.is_empty() || !content(&self.ui.prompt).trim().is_empty())
     }
@@ -432,21 +435,21 @@ impl Client {
         bar.buttons.set_visible(visible);
         bar.selectors.set_visible(!visible);
         bar.buttons.set_sensitive(visible && self.flow_ready());
-        if self.flow.pending.is_some() && !self.web.active {
+        if self.active.flow.pending.is_some() && !self.web.active {
             u.prompt.set_editable(false);
             u.attachments.set_sensitive(false);
         }
-        let Some(id) = self.id.as_deref().filter(|_| !self.web.active) else {
+        let Some(id) = self.active.id.as_deref().filter(|_| !self.web.active) else {
             bar.strip.set_visible(false);
             return;
         };
-        let Some(q) = self.flow.queue(id) else {
+        let Some(q) = self.active.flow.queue(id) else {
             bar.strip.set_visible(false);
             return;
         };
         let i = q.index;
         let count = q.jobs.len();
-        let running = self.flow.armed.as_deref() == Some(id) && !self.blocked();
+        let running = self.active.flow.armed.as_deref() == Some(id) && !self.blocked();
         let state = if running { "QUEUE" } else { "PAUSED" };
         bar.counter
             .set_text(&format!("{state}  {}/{}", i + 1, count));
@@ -462,16 +465,16 @@ impl Client {
         bar.next.set_sensitive(i + 1 < count);
         bar.earlier.set_sensitive(i > 0);
         bar.later.set_sensitive(i + 1 < count);
-        bar.start.set_visible(self.phase == Phase::Idle);
+        bar.start.set_visible(self.active.phase == Phase::Idle);
         let can_start = self.ready && !self.blocked();
         bar.start.set_sensitive(can_start);
         bar.start.set_opacity(if can_start { 1.0 } else { 0.45 });
         bar.strip
-            .set_sensitive(self.flow.launch.is_none() && self.flow.editing.is_none());
+            .set_sensitive(self.active.flow.launch.is_none() && self.active.flow.editing.is_none());
         bar.strip.set_visible(true);
     }
     pub fn flow_action(&mut self, action: Action) {
-        if matches!(action, Action::Queue) && self.phase == Phase::Idle {
+        if matches!(action, Action::Queue) && self.active.phase == Phase::Idle {
             self.send();
             return;
         }
@@ -482,35 +485,47 @@ impl Client {
             self.flow_submit(matches!(action, Action::Queue));
             return;
         }
-        let Some(id) = self.id.clone() else { return };
-        if self.flow.launch.is_some() {
+        let Some(id) = self.active.id.clone() else {
+            return;
+        };
+        if self.active.flow.launch.is_some() {
             return;
         }
         if let Action::Edited(key, text) = action {
-            if self.flow.editing != Some(key) {
+            if self.active.flow.editing != Some(key) {
                 return;
             }
-            self.flow.editing = None;
+            self.active.flow.editing = None;
             if let Some(text) = text
-                && let Some(q) = self.flow.queue(&id)
+                && let Some(q) = self.active.flow.queue(&id)
                 && let Some(i) = q.jobs.iter().position(|d| d.id == key)
             {
                 let draft = &q.jobs[i];
                 let size = draft.size() - draft.text.len() + text.len();
-                if !self.flow.room(size, Some(key)) {
+                if !self
+                    .active
+                    .flow
+                    .room(self.other_queue_bytes().saturating_add(size), Some(key))
+                {
                     self.ui.message(FULL, true);
                 } else if (!text.trim().is_empty() || !draft.labels.is_empty())
-                    && let Some(q) = self.flow.queues.get_mut(&id)
+                    && let Some(q) = self.active.flow.queues.get_mut(&id)
                 {
                     q.jobs[i].text = text;
                 }
             }
             return;
         }
-        if self.flow.editing.is_some() {
+        if self.active.flow.editing.is_some() {
             return;
         }
-        let Some(q) = self.flow.queues.get_mut(&id).filter(|q| !q.jobs.is_empty()) else {
+        let Some(q) = self
+            .active
+            .flow
+            .queues
+            .get_mut(&id)
+            .filter(|q| !q.jobs.is_empty())
+        else {
             return;
         };
         match action {
@@ -521,14 +536,14 @@ impl Client {
             Action::Remove => {
                 q.remove(q.index);
                 if q.jobs.is_empty() {
-                    self.flow.queues.remove(&id);
-                    self.flow.pause();
+                    self.active.flow.queues.remove(&id);
+                    self.active.flow.pause();
                 }
             }
             Action::Edit => {
                 let draft = &q.jobs[q.index];
-                self.flow.editing = Some(draft.id);
-                edit(&self.ui.window, &self.tx, draft);
+                self.active.flow.editing = Some(draft.id);
+                edit(&self.ui.window, &self.active.tx, draft);
             }
             Action::Start => {
                 let key = q.jobs[q.index].id;
@@ -538,10 +553,10 @@ impl Client {
         }
     }
     fn flow_submit(&mut self, queued: bool) {
-        if !self.flow_ready() {
+        if !self.flow_ready() || !self.ui.attachments.validate() {
             return;
         }
-        let (Some(thread), Some(turn)) = (self.id.clone(), self.turn.clone()) else {
+        let (Some(thread), Some(turn)) = (self.active.id.clone(), self.active.turn.clone()) else {
             return;
         };
         if commands::parse(&content(&self.ui.prompt)).is_some() {
@@ -559,13 +574,17 @@ impl Client {
             }
         };
         if queued {
-            if !self.flow.room(draft.size(), None) {
+            if !self
+                .active
+                .flow
+                .room(self.other_queue_bytes().saturating_add(draft.size()), None)
+            {
                 self.ui.message(FULL, true);
                 return;
             }
-            let q = self.flow.queues.entry(thread.clone()).or_default();
+            let q = self.active.flow.queues.entry(thread.clone()).or_default();
             if q.jobs.is_empty() {
-                self.flow.armed = Some(thread);
+                self.active.flow.armed = Some(thread);
             }
             q.jobs.push(draft);
             q.index = q.jobs.len() - 1;
@@ -577,7 +596,7 @@ impl Client {
             let mut args = server::steer(&thread, &turn, "");
             args["input"] = draft.input();
             args["clientUserMessageId"] = json!(format!("native-{turn}-{id}"));
-            self.flow.pending = Some(Pending {
+            self.active.flow.pending = Some(Pending {
                 thread,
                 turn,
                 draft,
@@ -587,18 +606,18 @@ impl Client {
         }
     }
     pub fn flow_reply(&mut self, id: u64, v: &Value) {
-        if self.flow.pending.as_ref().map(|p| p.draft.id) != Some(id) {
+        if self.active.flow.pending.as_ref().map(|p| p.draft.id) != Some(id) {
             return;
         }
         let Some(Pending {
             thread,
             turn,
             draft,
-        }) = self.flow.pending.take()
+        }) = self.active.flow.pending.take()
         else {
             return;
         };
-        if self.id.as_ref() != Some(&thread) || self.turn.as_ref() != Some(&turn) {
+        if self.active.id.as_ref() != Some(&thread) || self.active.turn.as_ref() != Some(&turn) {
             return;
         }
         if !v["error"].is_null() || v["result"]["turnId"].as_str() != Some(turn.as_str()) {
@@ -631,25 +650,28 @@ impl Client {
         );
     }
     fn flow_start(&mut self, key: u64) {
-        if self.phase != Phase::Idle
+        if self.active.phase != Phase::Idle
             || !self.ready
             || self.web.active
             || self.blocked()
-            || self.flow.editing.is_some()
-            || self.flow.launch.is_some()
-            || self.retrying.is_some()
+            || self.active.flow.editing.is_some()
+            || self.active.flow.launch.is_some()
+            || self.active.retrying.is_some()
         {
             return;
         }
-        let Some(id) = self.id.clone() else { return };
+        let Some(id) = self.active.id.clone() else {
+            return;
+        };
         let Some(draft) = self
+            .active
             .flow
             .queue(&id)
             .and_then(|q| q.jobs.iter().find(|j| j.id == key))
         else {
             return;
         };
-        if !Path::new(&self.path).is_dir() {
+        if !Path::new(&self.active.path).is_dir() {
             self.ui.message("Project folder is unavailable.", true);
             return;
         }
@@ -657,13 +679,13 @@ impl Client {
             self.ui.message(CHANGED, true);
             return;
         }
-        self.staged = draft.text.clone();
-        self.flow.launch = Some(key);
-        self.flow.armed = Some(id);
+        self.active.staged = draft.text.clone();
+        self.active.flow.launch = Some(key);
+        self.active.flow.armed = Some(id);
         self.begin_turn();
     }
     pub fn flow_prepare(&mut self, args: &mut Value) -> bool {
-        if self.flow.launch.is_none() {
+        if self.active.flow.launch.is_none() {
             return true;
         }
         if self.blocked() {
@@ -671,9 +693,10 @@ impl Client {
             return false;
         }
         let Some(draft) = self
+            .active
             .id
             .as_deref()
-            .and_then(|key| self.flow.active(key))
+            .and_then(|key| self.active.flow.active(key))
             .filter(|d| d.valid())
         else {
             self.finish();
@@ -686,15 +709,15 @@ impl Client {
         true
     }
     pub fn flow_running(&mut self) -> bool {
-        let Some(key) = self.flow.launch.take() else {
+        let Some(key) = self.active.flow.launch.take() else {
             return false;
         };
         // Only dequeue once the server accepted the turn. Leave any new
         // text and attachments in the main editor exactly as they were.
-        let Some(id) = self.id.as_deref() else {
+        let Some(id) = self.active.id.as_deref() else {
             return true;
         };
-        let Some(q) = self.flow.queues.get_mut(id) else {
+        let Some(q) = self.active.flow.queues.get_mut(id) else {
             return true;
         };
         let Some(index) = q.jobs.iter().position(|j| j.id == key) else {
@@ -702,11 +725,11 @@ impl Client {
         };
         let draft = q.remove(index);
         if q.jobs.is_empty() {
-            self.flow.queues.remove(id);
-            self.flow.pause();
+            self.active.flow.queues.remove(id);
+            self.active.flow.pause();
         }
         if draft.browser && self.ui.browser.is_active() && draft.valid() {
-            self.browser.begin(&draft.text, draft.paths.clone());
+            self.active.browser.begin(&draft.text, draft.paths.clone());
         }
         draft.log(self);
         true
@@ -714,15 +737,16 @@ impl Client {
     pub fn flow_complete(&mut self, p: &Value) {
         let may_continue = self.flow_busy()
             && !self.blocked()
-            && self.flow.editing.is_none()
-            && self.flow.pending.is_none()
+            && self.active.flow.editing.is_none()
+            && self.active.flow.pending.is_none()
             && p["turn"]["status"] == "completed"
             && p["turn"]["error"].is_null()
-            && self.flow.armed == self.id;
+            && self.active.flow.armed == self.active.id;
         let next = self
+            .active
             .id
             .as_deref()
-            .and_then(|id| self.flow.queue(id))
+            .and_then(|id| self.active.flow.queue(id))
             .and_then(|q| q.jobs.first())
             .map(|d| d.id);
         self.finish();

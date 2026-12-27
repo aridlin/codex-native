@@ -336,6 +336,7 @@ fn child_dir(parent: &fs::File, name: &str) -> Result<fs::File, String> {
 type OnChange = Box<dyn Fn(&Path)>;
 #[derive(Clone, Copy)]
 struct Budget {
+    epoch: u64,
     mode: u32,
     meter: crate::usage::Meter,
     limit: Option<u64>,
@@ -380,6 +381,7 @@ impl Workspaces {
             changed: RefCell::new(None),
             tx: tx.clone(),
             budget: Cell::new(Budget {
+                epoch: 0,
                 mode: 0,
                 meter: Default::default(),
                 limit: None,
@@ -401,20 +403,21 @@ impl Workspaces {
     // reset an in-progress edit.
     pub fn set_budget(
         &self,
-        mode: u32,
+        settings: &crate::budget::Settings,
         meter: crate::usage::Meter,
         limit: Option<u64>,
         used: u64,
         enabled: bool,
-        display: u32,
+        epoch: u64,
     ) {
         self.settings.budget.set(Budget {
-            mode,
+            epoch,
+            mode: settings.mode,
             meter,
             limit,
             used,
             enabled,
-            display,
+            display: settings.display,
         });
     }
     pub fn allocate(&self) -> Result<PathBuf, String> {
@@ -646,6 +649,7 @@ impl BudgetFields {
         emit(
             tx,
             Event::BudgetSettings(
+                initial.epoch,
                 self.mode.selected(),
                 {
                     let mode = self.display.selected();

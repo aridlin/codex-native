@@ -7,12 +7,37 @@ use gtk::{
 };
 use std::{cell::Cell, path::PathBuf, rc::Rc};
 
+type Layout = Rc<dyn Fn(i32, i32)>;
+
 pub struct Ui {
     pub window: gtk::ApplicationWindow,
+    pub switcher: crate::task_menu::Switcher,
     pub list: gtk::ListBox,
     pub archive: gtk::ToggleButton,
-    pub flow: crate::flow::Controls,
     pub search: gtk::SearchEntry,
+    pub usage: crate::usage::Usage,
+    pub preview: crate::preview::Preview,
+    pub forget: gtk::Button,
+    pub import: gtk::Button,
+    pub source_info: gtk::Label,
+    pub remote: crate::remote::Remote,
+    pub workspaces: crate::workspaces::Workspaces,
+    sidebar: gtk::Box,
+    pub account: gtk::Label,
+    pub new: gtk::Button,
+    pub more: gtk::Button,
+
+    main: gtk::Box,
+    head: gtk::Box,
+    foot: gtk::Box,
+    layout: Rc<std::cell::RefCell<Layout>>,
+    pub page: Page,
+}
+
+// Separate the live conversation widgets from window-wide services. Hidden
+// work has its own transcript, composer, question form and review controls.
+pub struct Page {
+    pub flow: crate::flow::Controls,
     pub hero: gtk::Overlay,
     pub panel: gtk::Overlay,
     pub col: gtk::Box,
@@ -20,17 +45,12 @@ pub struct Ui {
     pub title: gtk::Label,
     pub transcript: gtk::Box,
     pub review: gtk::DropDown,
-    pub usage: crate::usage::Usage,
-    pub preview: crate::preview::Preview,
     pub switch: gtk::ToggleButton,
     code_choice: gtk::ToggleButton,
     pub chat_notice: gtk::Label,
     pub connect: gtk::Button,
     pub web_refresh: gtk::Button,
     pub disconnect: gtk::Button,
-    pub forget: gtk::Button,
-    pub import: gtk::Button,
-    pub source_info: gtk::Label,
     hero_name: gtk::Label,
     placeholder: gtk::Label,
     meta: gtk::Box,
@@ -40,11 +60,8 @@ pub struct Ui {
     pub questions: crate::questions::Questions,
     pub plan: gtk::ToggleButton,
     pub attachments: crate::attachments::Attachments,
-    pub remote: crate::remote::Remote,
-    pub workspaces: crate::workspaces::Workspaces,
     pub browser: gtk::ToggleButton,
     pub unpin: gtk::Button,
-    sidebar: gtk::Box,
     pub follow: crate::scroll::Follow,
     hints: gtk::Label,
     pub history: gtk::ScrolledWindow,
@@ -55,11 +72,23 @@ pub struct Ui {
     pub effort: gtk::DropDown,
     pub mode: gtk::DropDown,
     pub folder: gtk::Button,
-    pub account: gtk::Label,
     pub status: gtk::Label,
-    pub new: gtk::Button,
     pub spinner: gtk::DrawingArea,
-    pub more: gtk::Button,
+
+    header: gtk::Box,
+    footer: gtk::Box,
+    layout: Layout,
+}
+impl std::ops::Deref for Ui {
+    type Target = Page;
+    fn deref(&self) -> &Page {
+        &self.page
+    }
+}
+impl std::ops::DerefMut for Ui {
+    fn deref_mut(&mut self) -> &mut Page {
+        &mut self.page
+    }
 }
 
 pub fn label(text: &str, class: &str) -> gtk::Label {
@@ -164,12 +193,16 @@ impl Ui {
             .build();
         let header = gtk::Box::new(H, 10);
         header.add_css_class("masthead");
-        header.append(&label("ARIDLIN", "brand"));
+        let brand = label("ARIDLIN", "brand");
+        brand.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        header.append(&brand);
         let toggle = icon("sidebar-show-symbolic", "Toggle sidebar  ·  Ctrl+B");
         header.append(&toggle);
-        let title = short("New chat");
-        title.add_css_class("title");
-        header.append(&title);
+        let switcher = crate::task_menu::Switcher::new(&window, tx);
+        header.append(&switcher.button);
+        let head = gtk::Box::new(H, 0);
+        head.set_hexpand(true);
+        header.append(&head);
         let remote = crate::remote::Remote::new(&window, tx);
         let workspaces = crate::workspaces::Workspaces::new(&window, tx);
         let preview = crate::preview::Preview::new(&window);
@@ -200,17 +233,9 @@ impl Ui {
         split.set_shrink_end_child(false);
         split.set_vexpand(true);
         body.append(&split);
-        let footer = gtk::Box::new(H, 8);
-        footer.add_css_class("footer");
-        footer.append(&crate::icons::icon("avatar-default-symbolic"));
-        let account = label("Connecting…", "");
-        account.add_css_class("account");
-        footer.append(&account);
-        let hints = short("Ctrl K   Search     Ctrl B   Sidebar     Shift Enter   New line");
-        hints.set_xalign(1.0);
-        hints.add_css_class("hints");
-        footer.append(&hints);
-        body.append(&footer);
+        let foot = gtk::Box::new(V, 0);
+        body.append(&foot);
+        let account = label("Connecting…", "account");
         let usage = crate::usage::Usage::new(tx);
         let paper = plate(&body, &body, Style::Paper);
         usage.mount(&paper);
@@ -357,10 +382,251 @@ impl Ui {
                 }
             });
         });
+        let watch = tx.clone();
+        window.connect_is_active_notify(move |w| {
+            if w.is_active() {
+                emit(&watch, Event::Viewed)
+            }
+        });
+        let page = Page::new(&window, &account, &tx.for_page(1));
+        head.append(&page.header);
+        main.append(&page.col);
+        foot.append(&page.footer);
+        let layout = Rc::new(std::cell::RefCell::new(page.layout.clone()));
+        let current = layout.clone();
+        let top = header.downgrade();
+        window.connect_realize(move |w| {
+            let current = current.clone();
+            let top = top.clone();
+            if let Some(surface) = w.surface() {
+                surface.connect_layout(move |_, width, height| {
+                    if let Some(top) = top.upgrade() {
+                        top.set_spacing(if width < 980 { 4 } else { 10 });
+                    }
+                    current.borrow()(width, height)
+                });
+            }
+        });
+        let sidebar_ref = sidebar.clone();
+        toggle.connect_clicked(move |_| sidebar_ref.set_visible(!sidebar_ref.is_visible()));
+        let key = gtk::EventControllerKey::new();
+        key.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let (keys, bar, find) = (tx.clone(), sidebar.clone(), search.clone());
+        key.connect_key_pressed(move |_, k, _, mods| {
+            if mods.contains(gdk::ModifierType::CONTROL_MASK) {
+                match k {
+                    gdk::Key::n => emit(&keys, Event::New),
+                    gdk::Key::Tab | gdk::Key::ISO_Left_Tab => emit(
+                        &keys,
+                        Event::Cycle(mods.contains(gdk::ModifierType::SHIFT_MASK)),
+                    ),
+                    gdk::Key::p => emit(&keys, Event::ChoosePreview),
+                    gdk::Key::C if mods.contains(gdk::ModifierType::SHIFT_MASK) => {
+                        emit(&keys, Event::BlankCanvas)
+                    }
+                    gdk::Key::b => bar.set_visible(!bar.is_visible()),
+                    gdk::Key::k => {
+                        bar.set_visible(true);
+                        find.grab_focus();
+                    }
+                    _ => return glib::Propagation::Proceed,
+                }
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        window.add_controller(key);
+        on(&new, tx, || Event::New);
+        on(&refresh, tx, || Event::Refresh);
+        on(&more, tx, || Event::More);
+        let t = tx.clone();
+        search.connect_search_changed(move |_| emit(&t, Event::Search));
+        let t = tx.clone();
+        list.connect_row_activated(move |_, r| {
+            // A refresh can reorder rows while this click is waiting in the event queue.
+            if let Some(line) = r.child() {
+                emit(&t, Event::Open(line.widget_name().to_string()));
+            }
+        });
+        let ui = Self {
+            window,
+            switcher,
+            list,
+            archive,
+            search,
+            usage,
+            preview,
+            forget,
+            import,
+            source_info,
+            remote,
+            workspaces,
+            sidebar,
+            account,
+            new,
+            more,
+            head,
+            main,
+            foot,
+            layout,
+            page,
+        };
+        ui.watch_folder();
+        ui
+    }
+    fn watch_folder(&self) {
+        let auto = self.folder.downgrade();
+        self.workspaces.connect_changed(move |root| {
+            if let Some(b) = auto.upgrade()
+                && b.has_css_class("auto-folder")
+            {
+                b.set_tooltip_text(Some(&format!(
+                    "New chats use {}. Click to choose a project.",
+                    root.display()
+                )));
+            }
+        });
+    }
+    pub fn mount(&self) {
+        for (slot, child) in [
+            (&self.head, &self.page.header),
+            (&self.main, &self.page.col),
+            (&self.foot, &self.page.footer),
+        ] {
+            if let Some(old) = slot.first_child() {
+                slot.remove(&old);
+            }
+            slot.append(child);
+        }
+        self.layout.replace(self.page.layout.clone());
+        if let Some(surface) = self.window.surface() {
+            (self.page.layout)(surface.width(), surface.height());
+        }
+        self.watch_folder();
+        if self.sidebar.has_css_class("drawer") {
+            self.sidebar.set_visible(false);
+        }
+    }
+    pub fn product(&self, chat: bool) {
+        if chat {
+            self.switch.set_active(true)
+        } else {
+            self.code_choice.set_active(true)
+        }
+        self.hero_name
+            .set_text(if chat { "CHATGPT" } else { "CODEX" });
+        self.placeholder.set_text(if chat {
+            "Message ChatGPT"
+        } else if self.plan.is_active() {
+            "What should Codex plan?"
+        } else {
+            "Ask Codex anything"
+        });
+        self.meta.set_visible(!chat);
+        self.web_bar.set_visible(chat);
+        self.codex_tools.set_visible(!chat);
+    }
+    pub fn project(&self, path: &str) {
+        let automatic = path.is_empty();
+        let view = gtk::Box::new(H, 7);
+        view.append(&crate::icons::icon("folder-symbolic"));
+        let p = PathBuf::from(path);
+        let name = if automatic {
+            "No project"
+        } else {
+            p.file_name().and_then(|v| v.to_str()).unwrap_or(path)
+        };
+        let l = label(name, "project-name");
+        l.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+        l.set_max_width_chars(24);
+        l.set_hexpand(true);
+        l.set_margin_end(56);
+        l.set_width_chars(4);
+        view.add_css_class("project");
+        view.append(&l);
+        press::key(&self.folder, &view, Style::Project);
+        if automatic {
+            self.folder.add_css_class("auto-folder");
+            self.folder.set_tooltip_text(Some(&format!(
+                "New chats use {}. Click to choose a project.",
+                self.workspaces.root().display()
+            )));
+        } else {
+            self.folder.remove_css_class("auto-folder");
+            self.folder.set_tooltip_text(Some(path));
+        }
+    }
+    pub fn message(&self, text: &str, error: bool) {
+        self.hints.set_visible(text.is_empty());
+        self.status.set_text(text);
+        self.status
+            .set_tooltip_text(if text.is_empty() { None } else { Some(text) });
+        self.status.set_visible(!text.is_empty());
+        if error {
+            self.status.add_css_class("error");
+        } else {
+            self.status.remove_css_class("error");
+        }
+    }
+    pub fn dismiss_drawer(&self) {
+        if self.sidebar.has_css_class("drawer") {
+            self.sidebar.set_visible(false);
+        }
+    }
+    pub fn show_chat(&self, show: bool) {
+        if self.col.parent().is_some() && self.sidebar.has_css_class("drawer") {
+            self.sidebar.set_visible(false);
+        }
+        self.hero.set_visible(!show);
+        self.panel.set_visible(show);
+        self.col.set_valign(if show {
+            gtk::Align::Fill
+        } else {
+            gtk::Align::Center
+        });
+    }
+    pub fn bottom(&self) {
+        self.follow.bottom(&self.history);
+    }
+    pub fn preserve_view(&self) {
+        self.follow.preserve(&self.history);
+    }
+    pub fn reviewer(&self) -> crate::server::Reviewer {
+        if self.review.selected() == 0 {
+            crate::server::Reviewer::Automatic
+        } else {
+            crate::server::Reviewer::Manual
+        }
+    }
+}
+
+impl Page {
+    pub fn new(window: &gtk::ApplicationWindow, account: &gtk::Label, tx: &Sender) -> Self {
+        let header = gtk::Box::new(H, 8);
+        header.set_hexpand(true);
+        let title = short("New chat");
+        title.add_css_class("title");
+        header.append(&title);
+        let footer = gtk::Box::new(H, 8);
+        footer.add_css_class("footer");
+        footer.append(&crate::icons::icon("avatar-default-symbolic"));
+        let mirror = label("", "account");
+        account
+            .bind_property("label", &mirror, "label")
+            .sync_create()
+            .build();
+        account
+            .bind_property("tooltip-text", &mirror, "tooltip-text")
+            .sync_create()
+            .build();
+        footer.append(&mirror);
+        let hints = short("Ctrl K   Search     Ctrl B   Sidebar     Shift Enter   New line");
+        hints.set_xalign(1.0);
+        hints.add_css_class("hints");
+        footer.append(&hints);
         let col = gtk::Box::new(V, 6);
         col.set_vexpand(true);
         col.set_valign(gtk::Align::Center);
-        main.append(&col);
         let hero_body = gtk::Box::new(V, 0);
         hero_body.add_css_class("hero");
         let hero_name = label("CODEX", "display");
@@ -377,17 +643,6 @@ impl Ui {
         unpin.set_visible(false);
         meta.append(&unpin);
         on(&unpin, tx, || Event::Automatic);
-        let auto = folder.downgrade();
-        workspaces.connect_changed(move |root| {
-            if let Some(b) = auto.upgrade()
-                && b.has_css_class("auto-folder")
-            {
-                b.set_tooltip_text(Some(&format!(
-                    "New chats use {}. Click to choose a project.",
-                    root.display()
-                )));
-            }
-        });
         let mode = gtk::DropDown::from_strings(&["Read only", "Workspace write"]);
         mode.set_tooltip_text(Some(
             "Sandbox for this chat. Choose before sending the first message.",
@@ -467,12 +722,6 @@ impl Ui {
                 emit(&watch, Event::Viewed)
             }
         });
-        let watch = tx.clone();
-        window.connect_is_active_notify(move |w| {
-            if w.is_active() {
-                emit(&watch, Event::Viewed)
-            }
-        });
         let feedback = gtk::Box::new(H, 8);
         feedback.set_margin_start(8);
         let spinner = press::meter();
@@ -498,7 +747,7 @@ impl Ui {
             .top_margin(4)
             .build();
         prompt.add_css_class("prompt");
-        crate::find::mount(&window, &col, &panel, &history, &transcript, &prompt);
+        crate::find::mount(window, &col, &panel, &history, &transcript, &prompt);
         let scroll = gtk::ScrolledWindow::builder()
             .child(&prompt)
             .min_content_height(28)
@@ -524,7 +773,7 @@ impl Ui {
         let codex_tools = gtk::Box::new(H, 6);
         tools.append(&codex_tools);
         let attachments =
-            crate::attachments::Attachments::new(&window, &composer, &codex_tools, &prompt, tx);
+            crate::attachments::Attachments::new(window, &composer, &codex_tools, &prompt, tx);
         let browser = gtk::ToggleButton::new();
         let globe = crate::icons::icon("globe");
         browser.set_child(Some(&globe));
@@ -576,6 +825,9 @@ impl Ui {
         let name = gtk::Box::new(H, 7);
         name.append(&crate::icons::icon("folder-symbolic"));
         let summary = label("Read only", "minor");
+        // Let the compositor shrink a wide window before the next layout
+        // signal collapses this caption to the folder icon.
+        summary.set_ellipsize(gtk::pango::EllipsizeMode::End);
         name.append(&summary);
         options.set_child(Some(&name));
         options.set_always_show_arrow(true);
@@ -698,11 +950,17 @@ impl Ui {
                 let slim = h > 0 && (h <= 820 && panel.property::<bool>("visible") || h < 520);
                 options.set_visible(slim && meta.property::<bool>("visible"));
                 chat_tip.set_visible(!slim && !codex.property::<bool>("visible"));
+                if col.parent().is_some() {
+                    if slim {
+                        win.add_css_class("laptop");
+                    } else {
+                        win.remove_css_class("laptop");
+                    }
+                }
                 if compact.replace(slim) == slim {
                     return;
                 }
                 if slim {
-                    win.add_css_class("laptop");
                     col.remove(&meta);
                     codex.remove(&selectors);
                     meta.set_orientation(V);
@@ -716,7 +974,6 @@ impl Ui {
                     space.set_visible(false);
                 } else {
                     options.popdown();
-                    win.remove_css_class("laptop");
                     fields.remove(&meta);
                     fields.remove(&selectors);
                     meta.set_orientation(H);
@@ -738,49 +995,14 @@ impl Ui {
         meta.connect_visible_notify(move |_| change(0));
         let change = layout.clone();
         codex_tools.connect_visible_notify(move |_| change(0));
+
         let caption = summary.downgrade();
-        let top = header.downgrade();
-        window.connect_realize(move |w| {
-            let change = layout.clone();
-            let caption = caption.clone();
-            let top = top.clone();
-            if let Some(surface) = w.surface() {
-                surface.connect_layout(move |_, width, height| {
-                    if let Some(top) = top.upgrade() {
-                        top.set_spacing(if width < 980 { 4 } else { 10 });
-                    }
-                    if let Some(caption) = caption.upgrade() {
-                        caption.set_visible(width >= 950);
-                    }
-                    change(height)
-                });
+        let resize: Layout = Rc::new(move |width, height| {
+            if let Some(caption) = caption.upgrade() {
+                caption.set_visible(width >= 950);
             }
+            layout(height)
         });
-        let sidebar_ref = sidebar.clone();
-        toggle.connect_clicked(move |_| sidebar_ref.set_visible(!sidebar_ref.is_visible()));
-        let key = gtk::EventControllerKey::new();
-        key.set_propagation_phase(gtk::PropagationPhase::Capture);
-        let (keys, bar, find) = (tx.clone(), sidebar.clone(), search.clone());
-        key.connect_key_pressed(move |_, k, _, mods| {
-            if mods.contains(gdk::ModifierType::CONTROL_MASK) {
-                match k {
-                    gdk::Key::n => emit(&keys, Event::New),
-                    gdk::Key::p => emit(&keys, Event::ChoosePreview),
-                    gdk::Key::C if mods.contains(gdk::ModifierType::SHIFT_MASK) => {
-                        emit(&keys, Event::BlankCanvas)
-                    }
-                    gdk::Key::b => bar.set_visible(!bar.is_visible()),
-                    gdk::Key::k => {
-                        bar.set_visible(true);
-                        find.grab_focus();
-                    }
-                    _ => return glib::Propagation::Proceed,
-                }
-                return glib::Propagation::Stop;
-            }
-            glib::Propagation::Proceed
-        });
-        window.add_controller(key);
         let key = gtk::EventControllerKey::new();
         key.set_propagation_phase(gtk::PropagationPhase::Capture);
         let keys = tx.clone();
@@ -805,15 +1027,8 @@ impl Ui {
             glib::Propagation::Proceed
         });
         prompt.add_controller(key);
-        on(&new, tx, || Event::New);
         on(&send, tx, || Event::Action);
         on(&older, tx, || Event::Older);
-        on(&refresh, tx, || Event::Refresh);
-        on(&more, tx, || Event::More);
-        let t = tx.clone();
-        search.connect_search_changed(move |_| emit(&t, Event::Search));
-        let t = tx.clone();
-        list.connect_row_activated(move |_, r| emit(&t, Event::Open(r.index() as usize)));
         let t = tx.clone();
         model.connect_selected_notify(move |_| emit(&t, Event::Model));
         for dropdown in [&effort, &review] {
@@ -845,10 +1060,9 @@ impl Ui {
                 },
             );
         });
+
         Self {
-            window,
-            list,
-            search,
+            flow,
             hero,
             panel,
             col,
@@ -856,34 +1070,24 @@ impl Ui {
             title,
             transcript,
             review,
-            usage,
-            preview,
             switch,
             code_choice,
-            hero_name,
-            meta,
-            web_bar,
             chat_notice,
             connect,
-            disconnect,
             web_refresh,
-            codex_tools,
+            disconnect,
+            hero_name,
             placeholder,
-            import,
-            forget,
-            source_info,
+            meta,
+            web_bar,
+            codex_tools,
             approvals,
             questions,
             plan,
             attachments,
-            remote,
-            workspaces,
-            unpin,
             browser,
-            sidebar,
+            unpin,
             follow,
-            archive,
-            flow,
             hints,
             history,
             older,
@@ -893,97 +1097,11 @@ impl Ui {
             effort,
             mode,
             folder,
-            account,
             status,
-            new,
             spinner,
-            more,
-        }
-    }
-    pub fn product(&self, chat: bool) {
-        if chat {
-            self.switch.set_active(true)
-        } else {
-            self.code_choice.set_active(true)
-        }
-        self.hero_name
-            .set_text(if chat { "CHATGPT" } else { "CODEX" });
-        self.placeholder.set_text(if chat {
-            "Message ChatGPT"
-        } else if self.plan.is_active() {
-            "What should Codex plan?"
-        } else {
-            "Ask Codex anything"
-        });
-        self.meta.set_visible(!chat);
-        self.web_bar.set_visible(chat);
-        self.codex_tools.set_visible(!chat);
-    }
-    pub fn project(&self, path: &str) {
-        let automatic = path.is_empty();
-        let view = gtk::Box::new(H, 7);
-        view.append(&crate::icons::icon("folder-symbolic"));
-        let p = PathBuf::from(path);
-        let name = if automatic {
-            "No project"
-        } else {
-            p.file_name().and_then(|v| v.to_str()).unwrap_or(path)
-        };
-        let l = label(name, "project-name");
-        l.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-        l.set_max_width_chars(24);
-        l.set_hexpand(true);
-        l.set_margin_end(56);
-        l.set_width_chars(4);
-        view.add_css_class("project");
-        view.append(&l);
-        press::key(&self.folder, &view, Style::Project);
-        if automatic {
-            self.folder.add_css_class("auto-folder");
-            self.folder.set_tooltip_text(Some(&format!(
-                "New chats use {}. Click to choose a project.",
-                self.workspaces.root().display()
-            )));
-        } else {
-            self.folder.remove_css_class("auto-folder");
-            self.folder.set_tooltip_text(Some(path));
-        }
-    }
-    pub fn message(&self, text: &str, error: bool) {
-        self.hints.set_visible(text.is_empty());
-        self.status.set_text(text);
-        self.status
-            .set_tooltip_text(if text.is_empty() { None } else { Some(text) });
-        self.status.set_visible(!text.is_empty());
-        if error {
-            self.status.add_css_class("error");
-        } else {
-            self.status.remove_css_class("error");
-        }
-    }
-    pub fn show_chat(&self, show: bool) {
-        if self.sidebar.has_css_class("drawer") {
-            self.sidebar.set_visible(false);
-        }
-        self.hero.set_visible(!show);
-        self.panel.set_visible(show);
-        self.col.set_valign(if show {
-            gtk::Align::Fill
-        } else {
-            gtk::Align::Center
-        });
-    }
-    pub fn bottom(&self) {
-        self.follow.bottom(&self.history);
-    }
-    pub fn preserve_view(&self) {
-        self.follow.preserve(&self.history);
-    }
-    pub fn reviewer(&self) -> crate::server::Reviewer {
-        if self.review.selected() == 0 {
-            crate::server::Reviewer::Automatic
-        } else {
-            crate::server::Reviewer::Manual
+            header,
+            footer,
+            layout: resize,
         }
     }
 }

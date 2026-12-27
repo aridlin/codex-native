@@ -133,3 +133,13 @@ button.attach-button {min-width:24px;}
 checkbutton check {background:#031c10; border:1px solid #489756; border-radius:0; box-shadow:none;}
 checkbutton check:checked {background:#86ee76; color:#031c10; border-color:#86ee76;}
 checkbutton:focus-visible {outline-color:#86ee76;}
+.sidebar row label.task-badge {font-size:10px;font-weight:bold;color:#86ee76; background:#103922; padding:2px 3px;}
+.sidebar row label.task-badge.waiting {background:#ffe5a0;color:#031c10;}
+.sidebar row:selected label.task-badge {background:#031c10;color:#86ee76;}
+.task-menu > button {padding:2px 6px; background:#103922; color:#86ee76; border:1px solid #489756;}
+.task-menu > button label {font-size:12px; font-weight:700;}
+.task-menu > button:hover {background:#155835;}
+.task-menu.attention > button {background:#ffa35d; color:#031c10; border-color:#ffa35d;}
+button.unread-task {background:#382617; border-left:3px solid #ffa35d;}
+button.unread-task:hover {background:#57371e;}
+button.unread-task label {color:#ffb36b; font-weight:700;}

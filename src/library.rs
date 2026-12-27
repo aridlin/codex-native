@@ -11,7 +11,9 @@ use std::time::Duration;
 
 impl Client {
     pub fn render_list(&mut self) {
-        let rows = self.inbox.merge();
+        let mut rows = self.inbox.merge();
+        self.add_live_rows(&mut rows);
+        self.tasks.badges.clear();
         if self.ui.list.focus_child().is_some() {
             self.ui.prompt.grab_focus();
         }
@@ -30,6 +32,7 @@ impl Client {
         for (index, row) in rows.iter().enumerate() {
             let web = inbox::web(row);
             let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            line.set_widget_name(&self.row_key(row));
             let name = title(row);
             let source = if web { "ChatGPT" } else { "Codex" };
             let tip = if web {
@@ -41,6 +44,9 @@ impl Client {
             line.update_property(&[gtk::accessible::Property::Label(&tip)]);
             line.append(&ui::product_icon(web));
             line.append(&ui::short(&name));
+            let badge = ui::label("", "task-badge");
+            line.append(&badge);
+            self.tasks.badges.push(badge.clone());
             let age = now.saturating_sub(inbox::when(row));
             let when = match age {
                 _ if inbox::when(row) <= 0 => String::new(),
@@ -55,14 +61,15 @@ impl Client {
                 row,
                 self.login,
                 self.inbox.archived,
-                &self.tx,
+                &self.active.tx,
+                &badge,
             );
             self.ui.list.append(&line);
             self.paint_receipt(index, web, string(&row["id"]));
             let selected = if web {
                 self.web.id.as_deref()
             } else {
-                self.id.as_deref()
+                self.active.id.as_deref()
             };
             if selected == Some(string(&row["id"])) {
                 self.ui
@@ -71,6 +78,7 @@ impl Client {
             }
         }
         self.chats = rows;
+        self.refresh_badges();
         self.ui
             .more
             .set_visible(self.inbox.extra || !self.cursor.is_null());
@@ -115,13 +123,13 @@ impl Client {
         self.index_serial += 1;
         let serial = self.index_serial;
         let data = self.identity.clone();
-        let tx = self.tx.clone();
+        let tx = self.active.tx.clone();
         std::thread::spawn(move || {
             emit(&tx, Event::Catalog(serial, crate::catalog::read(&data)));
         });
     }
     pub fn choose_file(&self, import: bool) {
-        let tx = self.tx.clone();
+        let tx = self.active.tx.clone();
         let dialog = gtk::FileDialog::builder()
             .title(if import {
                 "Import ChatGPT history for this session"
@@ -163,23 +171,18 @@ impl Client {
         self.ui.product(web);
         if web {
             self.ui.browser.set_active(false);
-            self.log.context(None, &self.tx);
+            self.active.log.context(None, &self.active.tx);
         }
         self.ui.message("", false);
         self.ui.prompt.grab_focus();
     }
     pub fn web_sync(&self) {
         let u = &self.ui;
-        let idle = self.phase == Phase::Idle;
+        let idle = self.active.phase == Phase::Idle;
         let sending = self.web.pending == Some(Action::Send);
         let segments = u.switch.parent().unwrap();
-        segments
-            .set_sensitive(idle && !sending && u.attachments.ready() && u.attachments.is_empty());
-        segments.set_tooltip_text(Some(if u.attachments.is_empty() {
-            "Switch new chat between Codex and ChatGPT"
-        } else {
-            "Remove the Codex attachments before switching"
-        }));
+        segments.set_sensitive(idle && !sending && !u.attachments.pending());
+        segments.set_tooltip_text(Some("Switch new chat and keep each draft"));
         u.import.set_sensitive(!self.importing);
         if !self.web.active {
             return;
@@ -244,18 +247,25 @@ impl Client {
         }));
     }
     pub fn chat_input(&mut self, input: Input) {
-        let tx = self.tx.clone();
+        let tx = self.active.tx.clone();
         match input {
             Input::Switch(web) => {
-                if self.id.is_none()
+                if self.active.id.is_none()
                     && self.web.id.is_none()
-                    && self.phase == Phase::Idle
+                    && self.active.phase == Phase::Idle
                     && self.web.pending != Some(Action::Send)
-                    && self.ui.attachments.is_empty()
                     && web == self.ui.switch.is_active()
+                    && web != self.web.active
                 {
+                    if !self.drafts.park(self) {
+                        self.ui.product(self.web.active);
+                        return;
+                    }
+                    self.tasks.navigation += 1;
                     self.web.clear();
                     self.set_product(web);
+                    self.drafts.clone().restore(self);
+                    self.refresh_badges();
                 }
             }
             Input::Choose => self.choose_file(true),
@@ -321,14 +331,11 @@ impl Client {
             _ => {}
         }
     }
-    pub fn web_open(&mut self, index: usize, row: &Value) {
+    pub fn web_open(&mut self, row: &Value) {
         self.set_product(true);
         self.web.id = Some(string(&row["id"]).to_owned());
         self.ui.title.set_text(&title(row));
         self.ui.show_chat(true);
-        self.ui
-            .list
-            .select_row(self.ui.list.row_at_index(index as i32).as_ref());
         self.web_render(false);
         if self
             .web
@@ -339,12 +346,12 @@ impl Client {
             self.viewed();
         }
         if self.web.signed {
-            self.web.run(Action::Open, "", &self.tx);
+            self.web.run(Action::Open, "", &self.active.tx);
         }
     }
     pub fn web_render(&mut self, keep: bool) {
-        self.log.reset();
-        self.log.context(None, &self.tx);
+        self.active.log.reset();
+        self.active.log.context(None, &self.active.tx);
         if let Some(id) = &self.web.id {
             let list = self.inbox.messages(id);
             if list.is_empty() {
@@ -359,9 +366,11 @@ impl Client {
             for m in &list[list.len().saturating_sub(self.web.window)..] {
                 let text = string(&m["text"]);
                 if m["role"] == "user" {
-                    self.log.user(text);
+                    self.active.log.user(text);
                 } else if m["role"] == "assistant" {
-                    self.log.item(&json!({"type":"agentMessage","text":text}));
+                    self.active
+                        .log
+                        .item(&json!({"type":"agentMessage","text":text}));
                 }
             }
         }
@@ -380,7 +389,7 @@ impl Client {
         }
         if !self.web.busy && !text.trim().is_empty() && self.web.pending.is_none() {
             self.ui.message("", false);
-            self.web.run(Action::Send, &text, &self.tx);
+            self.web.run(Action::Send, &text, &self.active.tx);
         }
     }
     pub fn web_reply(&mut self, n: u64, op: Action, mut r: Value) {
@@ -414,7 +423,7 @@ impl Client {
             self.render_list();
             self.ui.message("ChatGPT sidebar refreshed.", false);
             if self.web.id.is_some() {
-                self.web.run(Action::Open, "", &self.tx);
+                self.web.run(Action::Open, "", &self.active.tx);
             }
             return;
         }
@@ -473,7 +482,7 @@ impl Client {
             self.render_list();
         }
         if self.web.busy {
-            let tx = self.tx.clone();
+            let tx = self.active.tx.clone();
             glib::timeout_add_local_once(Duration::from_millis(850), move || {
                 emit(&tx, Event::Chat(Input::Poll(n)))
             });

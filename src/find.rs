@@ -402,13 +402,16 @@ pub fn mount(
     transcript: &gtk::Box,
     prompt: &gtk::TextView,
 ) {
-    let css = gtk::CssProvider::new();
-    css.load_from_string(include_str!("find.css"));
-    gtk::style_context_add_provider_for_display(
-        &gtk::prelude::WidgetExt::display(window),
-        &css,
-        gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 2,
-    );
+    thread_local! {static STYLED: std::cell::Cell<bool> = const {std::cell::Cell::new(false)};}
+    if !STYLED.with(|x| x.replace(true)) {
+        let css = gtk::CssProvider::new();
+        css.load_from_string(include_str!("find.css"));
+        gtk::style_context_add_provider_for_display(
+            &gtk::prelude::WidgetExt::display(window),
+            &css,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 2,
+        );
+    }
     let bar = gtk::Box::new(gtk::Orientation::Horizontal, 5);
     bar.add_css_class("chat-find");
     let field = gtk::Entry::new();
@@ -521,7 +524,18 @@ pub fn mount(
         }
         glib::Propagation::Stop
     });
-    window.add_controller(keys);
+    let target = window.downgrade();
+    let on = keys.clone();
+    col.connect_map(move |_| {
+        if let Some(w) = target.upgrade() {
+            w.add_controller(on.clone());
+        }
+    });
+    col.connect_unmap(move |_| {
+        if let Some(w) = keys.widget() {
+            w.remove_controller(&keys);
+        }
+    });
 }
 
 #[cfg(test)]

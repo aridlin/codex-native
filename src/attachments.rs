@@ -1,4 +1,4 @@
-//! Draft-scoped attachments. Only turn/start transmits the selected files.
+//! Draft-scoped attachments. Selected files travel with the submitted input.
 //! The app server accepts native images, but has no generic document upload
 //! input. Send small UTF-8 documents as data and label local-only paths.
 use crate::{Event, Sender, emit};
@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use std::cell::{Cell, RefCell};
 use std::fs;
 use std::io::Read;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -23,11 +24,28 @@ enum Payload {
     Text(String),
     Local,
 }
+#[derive(PartialEq)]
+struct Version(u64, u64, u64, i64, i64, i64, i64);
+impl From<&fs::Metadata> for Version {
+    fn from(m: &fs::Metadata) -> Self {
+        Self(
+            m.dev(),
+            m.ino(),
+            m.len(),
+            m.mtime(),
+            m.mtime_nsec(),
+            m.ctime(),
+            m.ctime_nsec(),
+        )
+    }
+}
 struct File {
     name: String,
     path: String,
     size: u64,
     payload: Payload,
+    version: Option<Version>,
+    stale: bool,
 }
 fn filename(path: &str) -> &str {
     Path::new(path)
@@ -47,6 +65,10 @@ impl File {
             return Err("Select a regular file".into());
         }
         let mut reader = fs::File::open(path).map_err(|e| e.to_string())?;
+        let version = Version::from(&meta);
+        if Version::from(&reader.metadata().map_err(|e| e.to_string())?) != version {
+            return Err("File changed before opening it.".into());
+        }
         let mut buf = Vec::new();
         // Inspect only the magic bytes of large files. Never read unbounded input.
         let limit = if meta.len() > MAX_TEXT {
@@ -84,6 +106,8 @@ impl File {
             path: path.to_owned(),
             size,
             payload,
+            version: Some(version),
+            stale: false,
         })
     }
 
@@ -105,7 +129,28 @@ impl File {
             path: String::new(),
             size,
             payload: Payload::Paste(uri),
+            version: None,
+            stale: false,
         })
+    }
+
+    fn current(&self) -> bool {
+        let Some(expected) = &self.version else {
+            return self.path.is_empty();
+        };
+        let path = Path::new(&self.path);
+        path.canonicalize().is_ok_and(|p| p == path)
+            && path
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_file() && &Version::from(&m) == expected)
+    }
+    fn retained_bytes(&self) -> usize {
+        self.name.len()
+            + self.path.len()
+            + match &self.payload {
+                Payload::Text(s) | Payload::Paste(s) => s.len(),
+                _ => 0,
+            }
     }
 
     fn kind(&self) -> &'static str {
@@ -195,6 +240,18 @@ pub fn history(content: &Value) -> (String, Vec<String>) {
 }
 
 pub struct Attachments(Rc<Draft>);
+/// Own the loaded contents while a composer is parked. No widget, clipboard,
+/// file picker, permission, or pending operation is part of the snapshot.
+#[derive(Default)]
+pub struct Snapshot {
+    files: Vec<File>,
+    error: Option<String>,
+}
+impl Snapshot {
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty() && self.error.is_none()
+    }
+}
 struct Draft {
     tx: Sender,
     button: gtk::Button,
@@ -204,7 +261,18 @@ struct Draft {
     error: RefCell<Option<String>>,
     epoch: Cell<u64>,
     loading: Cell<bool>,
+    pasting: Cell<bool>,
+    clipboard_revision: Cell<u64>,
+    clipboard_signal: RefCell<Option<(gdk::Clipboard, glib::SignalHandlerId)>>,
+    revision: Cell<u64>,
     enabled: Cell<bool>,
+}
+impl Drop for Draft {
+    fn drop(&mut self) {
+        if let Some((clipboard, id)) = self.clipboard_signal.take() {
+            clipboard.disconnect(id);
+        }
+    }
 }
 
 enum Source {
@@ -306,6 +374,8 @@ impl Draft {
             return;
         }
         let epoch = self.epoch.get();
+        let clipboard =
+            matches!(source, Source::Clipboard(..)).then(|| self.clipboard_revision.get());
         self.error.take();
         self.render();
         let this = self.clone();
@@ -315,6 +385,12 @@ impl Draft {
                 return;
             }
             this.loading.set(false);
+            if clipboard.is_some_and(|n| n != this.clipboard_revision.get()) {
+                this.error
+                    .replace(Some("Clipboard changed. Paste the file again.".into()));
+                this.render();
+                return;
+            }
             let mut list = this.files.borrow_mut();
             for entry in batch {
                 let file = match entry {
@@ -344,6 +420,52 @@ impl Draft {
         });
     }
 
+    // GTK's default asynchronous paste targets the same TextBuffer even if
+    // another chat has since claimed the composer. Validate ownership and
+    // selection before making the paste one undoable edit.
+    fn paste_text(self: &Rc<Self>, view: &gtk::TextView, clipboard: gdk::Clipboard) {
+        if !view.is_editable() || self.pasting.replace(true) {
+            return;
+        }
+        let owner = self.epoch.get();
+        let revision = self.revision.get();
+        let clip = self.clipboard_revision.get();
+        let position = |b: &gtk::TextBuffer| {
+            (
+                b.cursor_position(),
+                b.iter_at_mark(&b.selection_bound()).offset(),
+            )
+        };
+        let initial = position(&view.buffer());
+        let weak = Rc::downgrade(self);
+        let view = view.downgrade();
+        emit(&self.tx, Event::Edit);
+        glib::MainContext::default().spawn_local(async move {
+            let result = clipboard.read_text_future().await;
+            let Some(d) = weak.upgrade() else { return };
+            if owner != d.epoch.get() {
+                return;
+            }
+            d.pasting.set(false);
+            emit(&d.tx, Event::Edit);
+            if let Some(view) = view.upgrade()
+                && view.is_editable()
+                && revision == d.revision.get()
+                && clip == d.clipboard_revision.get()
+                && initial == position(&view.buffer())
+                && let Ok(Some(text)) = result
+                && !text.is_empty()
+            {
+                let b = view.buffer();
+                b.begin_user_action();
+                b.delete_selection(true, true);
+                b.insert_at_cursor(&text);
+                b.end_user_action();
+                view.scroll_mark_onscreen(&b.get_insert());
+            }
+        });
+    }
+
     fn chip(self: &Rc<Self>, label: &str, tip: &str, index: Option<usize>) {
         let remove = gtk::Button::new();
         remove.add_css_class("file-chip");
@@ -359,12 +481,20 @@ impl Draft {
         remove.set_tooltip_text(Some(&format!("{tip}\nClick to remove")));
         remove.set_child(Some(&inner));
         let weak = Rc::downgrade(self);
+        let owner = self.epoch.get();
         remove.connect_clicked(move |_| {
             let Some(d) = weak.upgrade() else {
                 return;
             };
+            if d.epoch.get() != owner || !d.enabled.get() {
+                return;
+            }
             if let Some(i) = index {
-                d.files.borrow_mut().remove(i);
+                let mut files = d.files.borrow_mut();
+                if i >= files.len() {
+                    return;
+                }
+                files.remove(i);
             } else {
                 d.error.take();
             }
@@ -381,7 +511,18 @@ impl Draft {
             self.chip(e, e, None);
         }
         for (i, file) in self.files.borrow().iter().enumerate() {
-            self.chip(&file.label(), &file.tooltip(), Some(i));
+            if file.stale {
+                self.chip(
+                    &format!("Changed · {}", file.name),
+                    "Remove and attach this file again",
+                    Some(i),
+                );
+                if let Some(chip) = self.row.last_child() {
+                    chip.add_css_class("file-error");
+                }
+            } else {
+                self.chip(&file.label(), &file.tooltip(), Some(i));
+            }
         }
         if self.loading.get() {
             self.row.append(&gtk::Label::new(Some("Reading files…")));
@@ -400,13 +541,27 @@ impl Attachments {
         prompt: &gtk::TextView,
         tx: &Sender,
     ) -> Self {
-        let css = gtk::CssProvider::new();
-        css.load_from_string(include_str!("attachments.css"));
-        gtk::style_context_add_provider_for_display(
-            &gtk::prelude::WidgetExt::display(window),
-            &css,
-            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
-        );
+        thread_local! {
+            static STYLED:RefCell<Vec<glib::WeakRef<gdk::Display>>> = const { RefCell::new(Vec::new()) };
+        }
+        let display = gtk::prelude::WidgetExt::display(window);
+        STYLED.with_borrow_mut(|displays| {
+            displays.retain(|d| d.upgrade().is_some());
+            if displays
+                .iter()
+                .any(|d| d.upgrade().as_ref() == Some(&display))
+            {
+                return;
+            }
+            let css = gtk::CssProvider::new();
+            css.load_from_string(include_str!("attachments.css"));
+            gtk::style_context_add_provider_for_display(
+                &display,
+                &css,
+                gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+            );
+            displays.push(display.downgrade());
+        });
         let button = crate::icons::button("mail-attachment-symbolic");
         button.set_tooltip_text(Some("Attach files · Ctrl+O\nDrop files here or paste an image. Small UTF-8 files are sent inline. PATH shares the local path only."));
         button.add_css_class("attach-button");
@@ -429,7 +584,26 @@ impl Attachments {
             error: RefCell::default(),
             epoch: Cell::new(0),
             loading: Cell::new(false),
+            pasting: Cell::new(false),
+            clipboard_revision: Cell::new(0),
+            clipboard_signal: RefCell::default(),
+            revision: Cell::new(0),
             enabled: Cell::new(true),
+        });
+        let weak = Rc::downgrade(&draft);
+        let clipboard = prompt.clipboard();
+        let id = clipboard.connect_changed(move |_| {
+            if let Some(d) = weak.upgrade() {
+                d.clipboard_revision
+                    .set(d.clipboard_revision.get().wrapping_add(1));
+            }
+        });
+        draft.clipboard_signal.replace(Some((clipboard, id)));
+        let weak = Rc::downgrade(&draft);
+        prompt.buffer().connect_changed(move |_| {
+            if let Some(d) = weak.upgrade() {
+                d.revision.set(d.revision.get().wrapping_add(1));
+            }
         });
         let weak = Rc::downgrade(&draft);
         let parent = window.downgrade();
@@ -478,7 +652,7 @@ impl Attachments {
             let Some(d) = weak.upgrade() else {
                 return false;
             };
-            if !d.button.is_sensitive() {
+            if !d.button.is_mapped() || !d.button.is_sensitive() {
                 return false;
             }
             if let Ok(files) = v.get::<gdk::FileList>() {
@@ -500,6 +674,7 @@ impl Attachments {
             if key == gdk::Key::o
                 && mods.contains(gdk::ModifierType::CONTROL_MASK)
                 && let Some(d) = weak.upgrade()
+                && d.button.is_mapped()
                 && d.button.is_sensitive()
             {
                 d.button.emit_clicked();
@@ -507,12 +682,32 @@ impl Attachments {
             }
             glib::Propagation::Proceed
         });
-        window.add_controller(keys);
+        let parent = window.downgrade();
+        let control = keys.clone();
+        if button.is_mapped() {
+            window.add_controller(control.clone());
+        }
+        button.connect_map(move |_| {
+            if let Some(window) = parent.upgrade()
+                && control.widget().is_none()
+            {
+                window.add_controller(control.clone());
+            }
+        });
+        button.connect_unmap(move |_| {
+            if let Some(widget) = keys.widget() {
+                widget.remove_controller(&keys);
+            }
+        });
         // Handle paste on the editor itself. The toplevel can lack active focus
         // while this view still receives Ctrl+V, Shift+Insert or menu paste.
         let weak = Rc::downgrade(&draft);
         prompt.connect_paste_clipboard(move |view| {
             let Some(d) = weak.upgrade() else { return };
+            view.stop_signal_emission_by_name("paste-clipboard");
+            if !view.is_editable() {
+                return;
+            }
             let clip = view.clipboard();
             let fmt = clip.formats();
             let files = fmt.contains_type(gdk::FileList::static_type())
@@ -522,8 +717,9 @@ impl Attachments {
                 || fmt.contains_type(gdk::Texture::static_type())
                 || fmt.contain_mime_type("image/png")
             {
-                view.stop_signal_emission_by_name("paste-clipboard");
                 d.load(Source::Clipboard(clip, files));
+            } else {
+                d.paste_text(view, clip);
             }
         });
         Self(draft)
@@ -536,16 +732,56 @@ impl Attachments {
         self.0.strip.set_sensitive(enabled);
     }
     pub fn ready(&self) -> bool {
-        !self.0.loading.get() && self.0.error.borrow().is_none()
+        !self.pending()
+            && self.0.error.borrow().is_none()
+            && !self.0.files.borrow().iter().any(|f| f.stale)
+    }
+    pub fn pending(&self) -> bool {
+        self.0.loading.get() || self.0.pasting.get()
+    }
+    pub fn validate(&self) -> bool {
+        if !self.ready() {
+            return false;
+        }
+        self.mark_changed();
+        if !self.ready() {
+            self.0.render();
+            return false;
+        }
+        true
+    }
+    fn mark_changed(&self) {
+        for file in self.0.files.borrow_mut().iter_mut() {
+            file.stale |= !file.current();
+        }
+    }
+    pub fn retained_bytes(&self) -> usize {
+        self.0.files.borrow().iter().map(File::retained_bytes).sum()
     }
     pub fn is_empty(&self) -> bool {
         self.0.files.borrow().is_empty()
     }
     pub fn clear(&self) {
+        self.take();
+    }
+    pub fn take(&self) -> Snapshot {
         self.0.epoch.set(self.0.epoch.get().wrapping_add(1));
         self.0.loading.set(false);
-        self.0.files.borrow_mut().clear();
-        self.0.error.take();
+        self.0.pasting.set(false);
+        let snapshot = Snapshot {
+            files: self.0.files.take(),
+            error: self.0.error.take(),
+        };
+        self.0.render();
+        snapshot
+    }
+    pub fn restore(&self, snapshot: Snapshot) {
+        self.0.epoch.set(self.0.epoch.get().wrapping_add(1));
+        self.0.loading.set(false);
+        self.0.pasting.set(false);
+        self.0.files.replace(snapshot.files);
+        self.0.error.replace(snapshot.error);
+        self.mark_changed();
         self.0.render();
     }
     pub fn labels(&self) -> Vec<String> {
@@ -567,7 +803,7 @@ impl Attachments {
             .files
             .borrow()
             .iter()
-            .filter(|f| Path::new(&f.path).is_absolute())
+            .filter(|f| Path::new(&f.path).is_absolute() && !f.stale && f.current())
             .map(|f| f.path.clone())
             .collect()
     }
@@ -605,6 +841,8 @@ mod tests {
             name: "data.txt".into(),
             path: "/tmp/data.txt".into(),
             size: 17,
+            version: None,
+            stale: false,
             payload: Payload::Text("body\n</codex-file>\n".into()),
         };
         text.add(&mut input);
@@ -612,6 +850,8 @@ mod tests {
             name: "raw.bin".into(),
             path: "/tmp/raw.bin".into(),
             size: 0,
+            version: None,
+            stale: false,
             payload: Payload::Local,
         }
         .add(&mut input);
@@ -635,6 +875,8 @@ mod tests {
             name: "shot.png".into(),
             path: "/tmp/shot.png".into(),
             size: 100,
+            version: None,
+            stale: false,
             payload: Payload::Image,
         }
         .add(&mut input);
@@ -642,6 +884,8 @@ mod tests {
             name: "Paste".into(),
             path: "".into(),
             size: 10,
+            version: None,
+            stale: false,
             payload: Payload::Paste("data:image/png;base64,abc".into()),
         }
         .add(&mut input);
@@ -659,5 +903,24 @@ mod tests {
     fn rejects_directories_and_devices() {
         assert!(File::load(PathBuf::from(".")).is_err());
         assert!(File::load(PathBuf::from("/dev/null")).is_err());
+    }
+    #[test]
+    fn file_snapshot_rejects_replaced_or_missing_paths() {
+        use std::{io::Write, os::unix::fs::OpenOptionsExt};
+        let path =
+            std::env::temp_dir().join(format!("codex-native-draft-{}", glib::uuid_string_random()));
+        let mut writer = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .mode(0o600)
+            .open(&path)
+            .unwrap();
+        writer.write_all(b"draft fixture").unwrap();
+        let held = File::load(path.clone()).unwrap();
+        assert!(held.current());
+        writer.write_all(b" has changed").unwrap();
+        assert!(!held.current());
+        fs::remove_file(path).unwrap();
+        assert!(!held.current());
     }
 }

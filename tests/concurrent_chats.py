@@ -1,0 +1,249 @@
+"""Private GTK/X11 regression test. See tests/README.md for prerequisites."""
+
+import json
+import os
+import secrets
+import select
+import shlex
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+from contextlib import contextmanager
+from pathlib import Path
+
+
+def backend():
+    """Stand in for codex app-server --stdio. Tests advance on wire events."""
+    def send(**message):
+        print(json.dumps(message), flush=True)
+
+    def complete(thread, turn, status):
+        send(method="turn/completed", params=dict(
+            threadId=thread, turn=dict(id=turn, status=status)))
+
+    new_ids = iter(("alpha", "beta"))
+    with open("requests.jsonl", "a", buffering=1) as log:
+        for line in sys.stdin:
+            log.write(line)
+            req = json.loads(line)
+            method, p = req.get("method"), req.get("params")
+            if not method or "id" not in req:
+                continue
+            result = {}
+            if method == "account/read":
+                result = {"account": None, "requiresOpenaiAuth": False}
+            elif method in ("thread/turns/list", "model/list"):
+                result = {"data": [], "nextCursor": None}
+            elif method == "thread/list":
+                result = {"data": [dict(id="limited", name="Budget fixture", cwd=os.getcwd())]}
+            elif method in ("thread/resume", "thread/start"):
+                thread = p.get("threadId") or next(new_ids)
+                result = dict(thread={"id": thread}, model="fixture",
+                              sandbox={"type": "readOnly"}, approvalPolicy="on-request",
+                              approvalsReviewer=p["approvalsReviewer"])
+            elif method == "turn/start":
+                turn = p["input"][0]["text"]
+                result = {"turn": {"id": turn}}
+            elif method == "turn/steer":
+                result = {"turnId": p["expectedTurnId"]}
+            elif method == "remoteControl/status/read":
+                result = {"status": "disabled"}
+            send(id=req["id"], result=result)
+
+            if method == "turn/interrupt":
+                complete(p["threadId"], p["turnId"], "interrupted")
+            elif method == "turn/start":
+                if turn == "first":
+                    send(method="thread/tokenUsage/updated", params=dict(
+                        threadId="limited", turnId="metered",
+                        tokenUsage={"total": {"totalTokens": 50}}))
+                elif turn == "second":
+                    complete("alpha", "first", "completed")
+                elif turn == "follow":
+                    send(id="ask-alpha", method="item/tool/requestUserInput", params=dict(
+                        threadId="alpha", turnId="follow", itemId="question", isBlocking=True,
+                        questions=[dict(id="color", question="Choose a color")]))
+
+
+@contextmanager
+def process(args, **options):
+    with subprocess.Popen(args, **options) as child:
+        try:
+            yield child
+        finally:
+            child.terminate()
+            try:
+                child.wait(timeout=4)
+            except subprocess.TimeoutExpired:
+                child.kill()
+
+
+def wait(check, description, timeout=8):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        value = check()
+        if value:
+            return value
+        time.sleep(0.04)
+    raise AssertionError(f"Timed out waiting for {description}")
+
+
+def exercise(app, screen, home):
+    from Xlib import X, XK
+    from Xlib.ext import xtest
+
+    def requests():
+        if app.poll() is not None:
+            raise AssertionError(f"Client exited with {app.returncode}")
+        path = home / "requests.jsonl"
+        if not path.exists():
+            return []
+        return [json.loads(s) for s in path.read_text().splitlines() if s.endswith("}")]
+
+    def seen(method):
+        return [r["params"] for r in requests() if r.get("method") == method]
+
+    def expect(method, count):
+        wait(lambda: len(seen(method)) >= count, f"{method} #{count}")
+        time.sleep(0.2)  # let the reply and resulting GTK layout settle
+        return seen(method)[count - 1]
+
+    def key(name, modifier=None):
+        def event(kind, symbol):
+            code = screen.keysym_to_keycode(XK.string_to_keysym(symbol))
+            xtest.fake_input(screen, kind, code)
+        if modifier:
+            event(X.KeyPress, modifier)
+        event(X.KeyPress, name)
+        event(X.KeyRelease, name)
+        if modifier:
+            event(X.KeyRelease, modifier)
+        screen.sync()
+        time.sleep(0.14 if modifier or name == "Return" else 0.02)
+
+    def type_text(text):
+        for char in text:
+            key(char)
+
+    def window():
+        for w in screen.screen().root.query_tree().children:
+            if w.get_attributes().map_state == X.IsViewable and w.get_geometry().width > 500:
+                return w
+
+    expect("thread/list", 1)
+    main = wait(window, "GTK window")
+    main.set_input_focus(X.RevertToParent, X.CurrentTime)
+    key("k", "Control_L")
+    for _ in range(4):  # history menu, archive, refresh, first history row
+        key("Tab")
+    key("Return")
+    expect("thread/turns/list", 1)
+    type_text("metered")
+    key("Return")
+    expect("turn/start", 1)
+
+    key("n", "Control_L")
+    type_text("first")
+    key("Return")
+    assert expect("turn/interrupt", 1) == {"threadId": "limited", "turnId": "metered"}
+    type_text("follow")
+    key("Return", "Control_L")
+    type_text("private")
+    key("n", "Control_L")
+    type_text("second")
+    key("Return")
+    expect("turn/start", 4)
+    assert not any(r.get("id") == "ask-alpha" for r in requests())
+
+    # Alpha's queued follow-up received a question while Beta was visible.
+    key("Tab", "Control_L")
+    key("Tab", "Shift_L")  # Skip (Answer is disabled until text is entered)
+    key("Tab", "Shift_L")
+    type_text("green")
+    key("Tab")
+    key("Tab")
+    key("space")
+    answer = wait(lambda: next((r for r in requests() if r.get("id") == "ask-alpha"), None),
+                  "answer for alpha")
+    assert answer["result"] == {"answers": {"color": {"answers": ["green"]}}}
+
+    key("Tab", "Control_L")
+    type_text("paused")
+    key("Return", "Control_L")
+    key("Tab")  # Attach
+    key("Tab")  # Stop in Beta's composer
+    key("space")
+    assert expect("turn/interrupt", 2) == {"threadId": "beta", "turnId": "second"}
+    key("Tab", "Control_L")
+    key("Return")  # Alpha's private draft must still be there
+    steer = expect("turn/steer", 1)
+    assert (steer["threadId"], steer["expectedTurnId"], steer["input"][0]["text"]) == (
+        "alpha", "follow", "private")
+    assert [(p["threadId"], p["input"][0]["text"]) for p in seen("turn/start")] == [
+        ("limited", "metered"), ("alpha", "first"), ("beta", "second"), ("alpha", "follow")]
+    assert len(seen("turn/interrupt")) == 2 and len(seen("turn/steer")) == 1
+    key("Tab", "Control_L")
+    key("Tab", "Shift_L")  # Start in Beta's paused queue
+    key("space")
+    resumed = expect("turn/start", 5)
+    assert (resumed["threadId"], resumed["input"][0]["text"]) == ("beta", "paused")
+
+
+def run(binary, home):
+    from Xlib import display
+
+    xvfb = shutil.which(os.environ.get("XVFB", "Xvfb"))
+    if not xvfb:
+        raise SystemExit("Install Xvfb or set XVFB to its executable.")
+    # A local MIT-MAGIC-COOKIE record with a wildcard display number. Xvfb
+    # chooses its own free display atomically and reports it via -displayfd.
+    auth = home / "Xauthority"
+    fields = (socket.gethostname().encode(), b"", b"MIT-MAGIC-COOKIE-1", secrets.token_bytes(16))
+    auth.write_bytes(struct.pack(">H", 256) + b"".join(struct.pack(">H", len(v)) + v for v in fields))
+    auth.chmod(0o600)
+    env = dict(HOME=str(home), CODEX_HOME=str(home), PATH=os.defpath, LANG="C.UTF-8",
+               XAUTHORITY=str(auth), GTK_A11Y="none", GDK_BACKEND="x11", GSK_RENDERER="cairo",
+               GSETTINGS_BACKEND="memory", DBUS_SESSION_BUS_ADDRESS=f"unix:path={home}/bus")
+    for kind in ("CONFIG_HOME", "CACHE_HOME", "STATE_HOME", "DATA_HOME", "RUNTIME_DIR"):
+        path = home / kind
+        path.mkdir(mode=0o700)
+        env["XDG_" + kind] = str(path)
+    budgets = home / "STATE_HOME/codex-native/budgets"
+    budgets.mkdir(parents=True)
+    (budgets / "limited.json").write_text('{"limit":50,"total":0}')
+    config = home / "CONFIG_HOME/codex-native"
+    config.mkdir()
+    (config / "updates.json").write_text('{"automatic":false}')
+    mock = home / "mock-codex"
+    command = shlex.join([sys.executable, str(Path(__file__).resolve()), "--mock"])
+    mock.write_text(f"#!/bin/sh\nexec {command}\n")
+    mock.chmod(0o700)
+    env["CODEX_NATIVE_BIN"] = str(mock)
+    with process([Path(xvfb).resolve(), "-displayfd", "1", "-nolisten", "tcp", "-auth", str(auth),
+                  "-noreset", "-screen", "0", "1280x820x24"],
+                 cwd=home, env=env, stdout=subprocess.PIPE) as server:
+        if not select.select([server.stdout], [], [], 10)[0]:
+            raise RuntimeError("Xvfb failed to initialize")
+        env["DISPLAY"] = f":{int(server.stdout.readline())}"
+        os.environ["XAUTHORITY"] = str(auth)
+        screen = display.Display(env["DISPLAY"])
+        try:
+            with process([binary], cwd=home, env=env) as app:
+                exercise(app, screen, home)
+        finally:
+            screen.close()
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2 or not __debug__:
+        raise SystemExit("Usage: python3 tests/concurrent_chats.py PATH_TO_BINARY")
+    if sys.argv[1] == "--mock":
+        backend()
+    else:
+        with tempfile.TemporaryDirectory(prefix="native-gtk-") as tmp:
+            run(Path(sys.argv[1]).resolve(strict=True), Path(tmp))
+        print("PASS concurrent chats, background budget, queue, question, draft and Stop")

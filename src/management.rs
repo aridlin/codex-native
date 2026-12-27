@@ -1,4 +1,4 @@
-//! Local Codex thread actions. Buttons capture a stable backend ID, account
+//! Local pins and Codex thread actions. Buttons capture a stable backend ID, account
 //! epoch and library view. A list index is never used for a mutation.
 use crate::{
     Client, Event, Phase, Request as Rpc, Sender, chat, emit, inbox, inbox::full_name, press,
@@ -33,8 +33,7 @@ impl Target {
             return None;
         }
         inbox
-            .codex
-            .iter()
+            .codex_rows()
             .find(|row| !inbox::web(row) && row["id"] == self.id && full_name(row) == self.name)
     }
 }
@@ -81,6 +80,12 @@ fn valid_name(s: &str) -> bool {
 #[derive(Clone)]
 enum Op {
     View(bool),
+    Pin {
+        login: u64,
+        web: bool,
+        id: String,
+        pinned: bool,
+    },
     Copy(Target, &'static str),
     Ask(Request),
     Commit(Request),
@@ -146,20 +151,85 @@ fn menu_item(menu: &gtk::Popover, list: &gtk::Box, tx: &Sender, text: &str, op: 
     list.append(&button);
 }
 
-// The timestamp shares the button. Only the small column of dots is extra.
-pub fn row_menu(line: &gtk::Box, when: &str, row: &Value, login: u64, archived: bool, tx: &Sender) {
-    let Some(target) = Target::new(login, archived, row) else {
+fn pin_icon() -> gtk::DrawingArea {
+    let icon = gtk::DrawingArea::new();
+    icon.set_content_width(14);
+    icon.set_content_height(14);
+    icon.add_css_class("action-dots");
+    icon.set_draw_func(|area, c, w, h| {
+        let color = area.color();
+        c.set_source_rgba(
+            color.red().into(),
+            color.green().into(),
+            color.blue().into(),
+            1.,
+        );
+        c.translate(f64::from(w) / 2., f64::from(h) / 2.);
+        c.rotate(std::f64::consts::FRAC_PI_4);
+        c.rectangle(-3.5, -6., 7., 2.);
+        c.rectangle(-2., -4., 4., 4.);
+        c.move_to(-2., 0.);
+        c.line_to(2., 0.);
+        c.line_to(4., 2.);
+        c.line_to(-4., 2.);
+        c.close_path();
+        c.rectangle(-0.75, 2., 1.5, 4.5);
+        let _ = c.fill();
+    });
+    icon
+}
+
+// The timestamp shares the button. A pin replaces the age to preserve title space.
+pub fn row_menu(
+    line: &gtk::Box,
+    when: &str,
+    row: &Value,
+    login: u64,
+    archived: bool,
+    tx: &Sender,
+    badge: &gtk::Label,
+) {
+    let target = Target::new(login, archived, row);
+    let web = inbox::web(row);
+    let id = string(&row["id"]);
+    if !inbox::valid_id(id) || (web && archived) {
         line.append(&ui::label(when, "muted"));
         return;
+    }
+    let pinned = row["pinned"] == true;
+    let pin = Op::Pin {
+        login,
+        web,
+        id: id.to_owned(),
+        pinned: !pinned,
     };
     let actions = gtk::MenuButton::new();
     actions.add_css_class("chat-actions");
     actions.set_has_frame(false);
     actions.set_always_show_arrow(false);
-    actions.set_tooltip_text(Some("Codex chat actions · right-click the chat"));
-    actions.update_property(&[gtk::accessible::Property::Label("Codex chat actions")]);
+    let hint = if pinned {
+        if when.is_empty() {
+            "Pinned chat · right-click for actions".to_owned()
+        } else {
+            format!("Pinned chat · {when} · right-click for actions")
+        }
+    } else {
+        "Chat actions · right-click the chat".to_owned()
+    };
+    actions.set_tooltip_text(Some(&hint));
+    actions.update_property(&[gtk::accessible::Property::Label(&hint)]);
     let body = gtk::Box::new(gtk::Orientation::Horizontal, 3);
-    body.append(&ui::label(when, "muted"));
+    if pinned {
+        body.append(&pin_icon());
+    } else {
+        let age = ui::label(when, "muted");
+        badge
+            .bind_property("visible", &age, "visible")
+            .invert_boolean()
+            .sync_create()
+            .build();
+        body.append(&age);
+    }
     body.append(&ui::label("⋮", "action-dots"));
     actions.set_child(Some(&body));
     let folder = !string(&row["cwd"]).is_empty();
@@ -173,37 +243,50 @@ pub fn row_menu(line: &gtk::Box, when: &str, row: &Value, login: u64, archived: 
         list.append(&ui::label(
             if archived {
                 "ARCHIVED CHAT"
+            } else if web {
+                "CHATGPT CHAT"
             } else {
                 "CODEX CHAT"
             },
             "section",
         ));
-        let ask = |edit| {
-            Op::Ask(Request {
-                target: target.clone(),
-                edit,
-            })
-        };
-        if archived {
-            menu_item(&menu, &list, &tx, "Restore…", ask(Edit::Restore));
-        } else {
+        if !archived {
             menu_item(
                 &menu,
                 &list,
                 &tx,
-                "Rename…",
-                ask(Edit::Rename(String::new())),
+                if pinned { "Unpin chat" } else { "Pin chat" },
+                pin.clone(),
             );
-            menu_item(&menu, &list, &tx, "Archive…", ask(Edit::Archive));
         }
-        list.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        for (show, field, label) in [
-            (true, "id", "Copy chat ID"),
-            (folder, "cwd", "Copy folder path"),
-            (history, "path", "Copy history path"),
-        ] {
-            if show {
-                menu_item(&menu, &list, &tx, label, Op::Copy(target.clone(), field));
+        if let Some(target) = &target {
+            let ask = |edit| {
+                Op::Ask(Request {
+                    target: target.clone(),
+                    edit,
+                })
+            };
+            if archived {
+                menu_item(&menu, &list, &tx, "Restore…", ask(Edit::Restore));
+            } else {
+                menu_item(
+                    &menu,
+                    &list,
+                    &tx,
+                    "Rename…",
+                    ask(Edit::Rename(String::new())),
+                );
+                menu_item(&menu, &list, &tx, "Archive…", ask(Edit::Archive));
+            }
+            list.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+            for (show, field, label) in [
+                (true, "id", "Copy chat ID"),
+                (folder, "cwd", "Copy folder path"),
+                (history, "path", "Copy history path"),
+            ] {
+                if show {
+                    menu_item(&menu, &list, &tx, label, Op::Copy(target.clone(), field));
+                }
             }
         }
         menu.set_child(Some(&list));
@@ -360,14 +443,14 @@ impl Client {
         let pending = self.management_request();
         self.ui.archive.set_sensitive(
             self.ready
-                && self.phase == Phase::Idle
+                && self.active.phase == Phase::Idle
                 && self.web.pending != Some(chat::Action::Send)
                 && pending.is_none(),
         );
         if let Some(req) = pending {
             self.ui.list.set_sensitive(false);
             if matches!(req.edit, Edit::Archive)
-                && self.id.as_ref() == Some(&req.target.id)
+                && self.active.id.as_ref() == Some(&req.target.id)
                 && !self.web.active
             {
                 self.ui.prompt.set_editable(false);
@@ -409,7 +492,7 @@ impl Client {
     }
 
     fn current_target(&self, target: &Target) -> bool {
-        !self.web.active && self.id.as_ref() == Some(&target.id)
+        !self.web.active && self.active.id.as_ref() == Some(&target.id)
     }
 
     fn draft_present(&self) -> bool {
@@ -419,8 +502,44 @@ impl Client {
     }
 
     pub fn manage(&mut self, Action(op): Action) {
+        if let Op::Pin {
+            login,
+            web,
+            id,
+            pinned,
+        } = &op
+        {
+            if self.login != *login
+                || self.inbox.archived
+                || !self
+                    .chats
+                    .iter()
+                    .any(|r| inbox::web(r) == *web && string(&r["id"]) == id)
+                || self.inbox.pins.contains(*web, id) == *pinned
+            {
+                return;
+            }
+            match self.inbox.pins.set(*web, id, *pinned) {
+                Ok(saved) => {
+                    self.render_list();
+                    self.ui.message(
+                        match (*pinned, saved) {
+                            (true, true) => "Chat pinned",
+                            (true, false) => "Chat pinned for this session",
+                            (false, _) => "Chat unpinned",
+                        },
+                        false,
+                    );
+                }
+                Err(()) => self.ui.message(
+                    "Could not save your pins. Check the local state folder.",
+                    true,
+                ),
+            }
+            return;
+        }
         if !self.ready
-            || self.phase != Phase::Idle
+            || self.active.phase != Phase::Idle
             || self.web.pending == Some(chat::Action::Send)
             || self.management_request().is_some()
         {
@@ -428,6 +547,7 @@ impl Client {
             return;
         }
         let target = match &op {
+            Op::Pin { .. } => unreachable!(),
             Op::View(archived) => {
                 if *archived != self.ui.archive.is_active() || self.inbox.archived == *archived {
                     return;
@@ -479,6 +599,13 @@ impl Client {
                     .message("Send or clear this chat’s draft before archiving it.", true);
                 return;
             }
+            if !self.current_target(target) && self.has_other_work(&target.id) {
+                self.ui.message(
+                    "This chat has a draft or a running task. Open it before archiving.",
+                    true,
+                );
+                return;
+            }
             if row["status"]["type"] == "active" {
                 self.ui
                     .message("Wait for this chat to finish before archiving it.", true);
@@ -486,7 +613,7 @@ impl Client {
             }
         }
         match op {
-            Op::Ask(req) => dialog(&self.ui.window, &self.tx, req, row),
+            Op::Ask(req) => dialog(&self.ui.window, &self.active.tx, req, row),
             Op::Commit(req) => {
                 if let Some((method, params)) = req.rpc() {
                     self.request(Rpc::Manage(req), method, params);
@@ -519,13 +646,17 @@ impl Client {
                         r["name"] = json!(name);
                     }
                 }
+                if let Some(r) = self.inbox.pins.rows.get_mut(id) {
+                    r["name"] = json!(name);
+                }
                 "Chat renamed"
             }
             Edit::Archive => {
-                if current && self.phase == Phase::Idle && !self.draft_present() {
+                if current && self.active.phase == Phase::Idle && !self.draft_present() {
                     self.reset();
                 }
                 self.inbox.codex.retain(|r| string(&r["id"]) != id);
+                self.inbox.pins.discard_row(id);
                 "Chat archived · restore it from Archive"
             }
             Edit::Restore => {

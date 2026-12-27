@@ -1,8 +1,11 @@
 // Freedesktop notifications work with independent NON_UNIQUE app windows.
 // Keep conversation text, commands, filenames and account data off lock screens.
+use crate::{Client, Event, Sender, emit};
 use gtk::{gio, glib, prelude::*};
 use serde_json::{Value, json};
-use std::{collections::HashMap, fs, os::unix::fs::DirBuilderExt, path::PathBuf, time::Duration};
+use std::{
+    cell::RefCell, collections::HashMap, fs, os::unix::fs::DirBuilderExt, path::PathBuf, rc::Rc,
+};
 
 const SERVICE: &str = "org.freedesktop.Notifications";
 const PATH: &str = "/org/freedesktop/Notifications";
@@ -57,55 +60,193 @@ impl Alert {
         )
             .to_variant()
     }
-    pub fn send(self, window: &gtk::ApplicationWindow) {
-        let prefs = read();
-        if prefs[self.message().0] == false || (prefs["background"] == true && window.is_active()) {
+    pub fn send(self, client: &Client) {
+        if let Some(id) = &client.active.id {
+            self.send_for(client, false, id);
+        }
+    }
+
+    pub fn send_for(self, client: &Client, web: bool, id: &str) {
+        if id.is_empty() {
             return;
         }
+        let window = &client.ui.window;
+        let current = if client.web.active {
+            client.web.id.as_deref()
+        } else {
+            client.active.id.as_deref()
+        };
+        let visible = client.foreground
+            && window.is_active()
+            && client.web.active == web
+            && current == Some(id);
+        if !self.enabled(&read(), visible) {
+            return;
+        }
+        let target = Target {
+            web,
+            id: id.into(),
+            token: None,
+        };
         let weak = window.downgrade();
+        let tx = client.active.tx.clone();
+        let router = &client.active.receipts.alerts.0;
+        let generation = router.borrow().generation;
+        let routes = Rc::downgrade(router);
         glib::MainContext::default().spawn_local(async move {
             let Ok(bus) = gio::bus_get_future(gio::BusType::Session).await else {
                 return;
             };
-            let Ok(answer) = bus
-                .call_future(
-                    Some(SERVICE),
-                    PATH,
-                    SERVICE,
-                    "Notify",
-                    Some(&self.payload()),
-                    None,
-                    gio::DBusCallFlags::NONE,
-                    3000,
-                )
-                .await
-            else {
+            let Some(registry) = routes.upgrade() else {
                 return;
             };
-            let Some((id,)) = answer.get::<(u32,)>() else {
+            if registry.borrow().generation != generation || weak.upgrade().is_none() {
                 return;
-            };
-            // Present the original window. Never approve, discard a draft or
-            // navigate on behalf of the notification daemon.
-            let listener = bus.subscribe_to_signal(
+            }
+            Routes::listen(&registry, &bus, tx, weak);
+            let epoch = registry.borrow().generation;
+            bus.call(
                 Some(SERVICE),
-                Some(SERVICE),
-                Some("ActionInvoked"),
-                Some(PATH),
+                PATH,
+                SERVICE,
+                "Notify",
+                Some(&self.payload()),
                 None,
-                gio::DBusSignalFlags::NONE,
-                move |s| {
-                    if let Some((key, action)) = s.parameters.get::<(u32, String)>()
-                        && key == id
-                        && action == "default"
-                        && let Some(w) = weak.upgrade()
+                gio::DBusCallFlags::NONE,
+                3000,
+                gio::Cancellable::NONE,
+                move |answer| {
+                    if let Some((id,)) = answer.ok().and_then(|v| v.get::<(u32,)>())
+                        && let Some(registry) = routes.upgrade()
                     {
-                        w.present();
+                        registry.borrow_mut().register(epoch, id, target);
                     }
                 },
             );
-            glib::timeout_add_local_once(Duration::from_secs(300), move || drop(listener));
         });
+    }
+
+    fn enabled(self, prefs: &Value, visible: bool) -> bool {
+        prefs[self.message().0] != false && !(prefs["background"] == true && visible)
+    }
+}
+
+// One subscription per shared window, not per notification. The daemon sees
+// only generic text and the "default" action. Thread IDs never leave the app.
+#[derive(Clone, Default)]
+pub(crate) struct Router(Rc<RefCell<Routes>>);
+
+impl Router {
+    pub fn reset(&self) {
+        self.0.borrow_mut().invalidate();
+    }
+}
+
+struct Target {
+    web: bool,
+    id: String,
+    token: Option<String>,
+}
+
+#[derive(Default)]
+struct Routes {
+    generation: u64,
+    targets: HashMap<u32, Target>,
+    bus: Option<gio::DBusConnection>,
+    listeners: Vec<gio::SignalSubscription>,
+}
+
+impl Routes {
+    fn invalidate(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.targets.clear();
+    }
+
+    fn register(&mut self, generation: u64, key: u32, target: Target) {
+        if self.generation == generation && key != 0 {
+            self.targets.insert(key, target);
+        }
+    }
+
+    fn signal(&mut self, name: &str, params: &glib::Variant) -> Option<Target> {
+        match name {
+            "ActionInvoked" => {
+                let (key, action) = params.get::<(u32, String)>()?;
+                if action == "default" {
+                    return self.targets.remove(&key);
+                }
+            }
+            "NotificationClosed" => {
+                let (key, _) = params.get::<(u32, u32)>()?;
+                self.targets.remove(&key);
+            }
+            "ActivationToken" => {
+                let (key, token) = params.get::<(u32, String)>()?;
+                self.targets.get_mut(&key)?.token = Some(token);
+            }
+            _ => {}
+        }
+        None
+    }
+
+    fn listen(
+        registry: &Rc<RefCell<Self>>,
+        bus: &gio::DBusConnection,
+        tx: Sender,
+        window: glib::WeakRef<gtk::ApplicationWindow>,
+    ) {
+        let mut routes = registry.borrow_mut();
+        if routes.bus.as_ref() == Some(bus) {
+            return;
+        }
+        if routes.bus.replace(bus.clone()).is_some() {
+            routes.invalidate();
+            routes.listeners.clear();
+        }
+        let weak = Rc::downgrade(registry);
+        routes.listeners.push(bus.subscribe_to_signal(
+            Some(SERVICE),
+            Some(SERVICE),
+            None,
+            Some(PATH),
+            None,
+            gio::DBusSignalFlags::NONE,
+            move |signal| {
+                let Some(registry) = weak.upgrade() else {
+                    return;
+                };
+                let target = registry
+                    .borrow_mut()
+                    .signal(signal.signal_name, signal.parameters);
+                if let Some(target) = target
+                    && let Some(window) = window.upgrade()
+                {
+                    if let Some(token) = target.token {
+                        window.set_startup_id(&token);
+                    }
+                    emit(&tx, Event::Reveal(target.web, target.id));
+                    window.present();
+                }
+            },
+        ));
+        // Notification IDs are only unique for the lifetime of a daemon.
+        let weak = Rc::downgrade(registry);
+        routes.listeners.push(bus.subscribe_to_signal(
+            Some("org.freedesktop.DBus"),
+            Some("org.freedesktop.DBus"),
+            Some("NameOwnerChanged"),
+            Some("/org/freedesktop/DBus"),
+            Some(SERVICE),
+            gio::DBusSignalFlags::NONE,
+            move |signal| {
+                if let Some((_, old, _)) = signal.parameters.get::<(String, String, String)>()
+                    && !old.is_empty()
+                    && let Some(routes) = weak.upgrade()
+                {
+                    routes.borrow_mut().invalidate();
+                }
+            },
+        ));
     }
 }
 fn file() -> PathBuf {
@@ -150,7 +291,7 @@ pub fn controls(body: &gtk::Box) {
         ("results", "Completions, failures and chat limits", true),
         (
             "background",
-            "Only when this window is in the background",
+            "Only when this chat is in the background",
             false,
         ),
     ] {
@@ -175,5 +316,61 @@ mod tests {
             super::Alert::Done.payload().type_().as_str(),
             "(susssasa{sv}i)"
         );
+    }
+}
+
+#[cfg(test)]
+mod routing_tests {
+    use super::*;
+    fn target(web: bool, id: &str) -> Target {
+        Target {
+            web,
+            id: id.into(),
+            token: None,
+        }
+    }
+
+    #[test]
+    fn background_means_a_different_chat_even_with_an_active_window() {
+        let prefs = json!({"background":true,"questions":false});
+        assert!(!Alert::Done.enabled(&prefs, true));
+        assert!(Alert::Done.enabled(&prefs, false));
+        assert!(!Alert::Question.enabled(&prefs, false));
+        assert!(Alert::Question.enabled(&json!({}), true));
+    }
+
+    #[test]
+    fn activation_is_one_shot_and_preserves_service_and_thread() {
+        let mut r = Routes::default();
+        r.register(0, 3, target(false, "native"));
+        r.register(0, 4, target(true, "chat"));
+        let click = |k: u32| (k, "default").to_variant();
+        assert!(r.signal("ActionInvoked", &click(99)).is_none());
+        assert!(
+            r.signal("ActionInvoked", &(3u32, "ignore").to_variant())
+                .is_none()
+        );
+        r.signal("ActivationToken", &(4u32, "example").to_variant());
+        let hit = r.signal("ActionInvoked", &click(4)).unwrap();
+        assert!(hit.web);
+        assert_eq!(hit.id, "chat");
+        assert_eq!(hit.token.as_deref(), Some("example"));
+        assert!(r.signal("ActionInvoked", &click(4)).is_none());
+        let hit = r.signal("ActionInvoked", &click(3)).unwrap();
+        assert!(!hit.web);
+        assert_eq!(hit.id, "native");
+        assert!(hit.token.is_none());
+    }
+
+    #[test]
+    fn dismiss_logout_and_late_replies_cannot_reopen_chats() {
+        let mut r = Routes::default();
+        r.register(0, 8, target(false, "a"));
+        r.signal("NotificationClosed", &(8u32, 2u32).to_variant());
+        assert!(r.targets.is_empty());
+        r.register(0, 9, target(true, "b"));
+        r.invalidate();
+        r.register(0, 10, target(false, "c"));
+        assert!(r.targets.is_empty());
     }
 }

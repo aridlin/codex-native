@@ -105,7 +105,7 @@ impl Client {
         changed |= self.prefs.remember(
             &self.models,
             self.ui.model.selected(),
-            &self.efforts,
+            &self.active.efforts,
             self.ui.effort.selected(),
         );
         if changed && let Err(e) = self.prefs.save() {

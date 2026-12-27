@@ -1,0 +1,16 @@
+# Concurrent chat integration test
+
+Run this from the repository root with Python 3.9+, `python-xlib` and Xvfb with XTEST support. Pass the native executable as the only argument. A portable build works too.
+
+```sh
+cargo build --locked
+python3 tests/concurrent_chats.py target/debug/codex-native
+```
+
+Set `XVFB` to an executable path if Xvfb is outside `PATH`. If the system temporary directory forbids execution, set `TMPDIR` to a writable directory that permits it.
+
+The test starts a private, authenticated X11 display with TCP disabled. It creates a temporary profile, disables update checks and substitutes a synthetic stdio backend. It needs no Codex account, real desktop session or network access. The temporary files and child processes are cleaned up on exit.
+
+Keyboard input exercises three conversations. One hits a background token limit. A second runs a queued follow-up, receives a question and keeps an unsent draft. The third is stopped and its queue stays paused until manually restarted. The test checks the outgoing thread IDs, turn IDs, answer and message text.
+
+A successful run ends with `PASS`. If a keyboard navigation test times out after a UI change, check the tab order around the history list, question, composer and queue controls.

@@ -32,6 +32,7 @@ Click the green project strip before sending to work in a particular folder. Use
 | Action | Key or control |
 | --- | --- |
 | New chat | Ctrl N |
+| Cycle through open Codex tasks | Ctrl Tab or Ctrl Shift Tab |
 | Search conversations | Ctrl K |
 | Find in this chat | Ctrl F, Enter or F3 for next, Shift Enter or Shift F3 for previous, Esc to close |
 | Toggle sidebar | Ctrl B |
@@ -45,16 +46,23 @@ Click the green project strip before sending to work in a particular folder. Use
 | Save a copy from Canvas | Ctrl S |
 | Interrupt the current turn | Stop |
 
-The sidebar folds away below 980 pixels. In an open chat up to 820 pixels tall, the folder menu in the title bar holds project, sandbox, review, model and reasoning controls. The message field shares a row with its actions. The app remembers your model, the reasoning level for each model, and review choice. New chats keep browser access off and start in Read only. Only your messages use bubbles. Select the command count to inspect the individual steps. The view follows streaming replies and late-loading media until you scroll up. Scroll to the bottom or use the down arrow to resume. **Ctrl F** searches loaded messages, code and collapsed commands. Load older turns to include them. Empty Backspace is ignored and the GTK error bell is disabled for this process. Switching chats clears drafts and closes the temporary browser.
+The sidebar folds away below 980 pixels. In an open chat up to 820 pixels tall, the folder menu in the title bar holds project, sandbox, review, model and reasoning controls. The message field shares a row with its actions. The app remembers your model, the reasoning level for each model, and review choice. New chats keep browser access off and start in Read only. Only your messages use bubbles. Select the command count to inspect the individual steps. The view follows streaming replies and late-loading media until you scroll up. Scroll to the bottom or use the down arrow to resume. **Ctrl F** searches loaded messages, code and collapsed commands. Load older turns to include them. Empty Backspace is ignored and the GTK error bell is disabled for this process.
 
 ![Chat view on an 850-pixel-wide laptop window](screenshots/laptop.png)
 
 ## Managing work
 
+Start a task, press **Ctrl N**, and send another request while the first one runs. Both Codex chats use the same local server. Each keeps its own answers, approval requests, queue, browser and limits. **Stop** targets the chat you are looking at. The window asks before quitting with unfinished work.
+
+![Two running tasks with a third completed chat marked orange](screenshots/tasks.png)
+
+- [**Other chats**](screenshots/switcher.png) in the title bar lists background tasks. The count button works with the sidebar folded away. Select a task or use **Ctrl Tab**. **Answer** means a question is waiting. **Review** means a decision is available.
+- **Drafts** stay in memory while this window is open. Switch conversations or change products in New chat to put aside the text, selection, attachments and Plan choice. Return to restore them. The client checks local attachments for changes before sending. Parked drafts share a 128 MiB limit. Switching accounts or quitting discards them.
+- **Pin** a Codex or ChatGPT conversation from its ⋮ menu or by right-clicking. Pinned conversations appear above Recent and still follow search. With a known ChatGPT user and workspace, the client stores Codex IDs and hashed ChatGPT IDs under `$XDG_STATE_HOME/codex-native/pins`. Otherwise pins last for this session. A pinned ChatGPT conversation needs a matching title source.
 - **Steer** sends a change of direction to the running Codex turn. **Queue** saves a separate follow-up until that turn succeeds. Select the queued text to edit it, use the arrows to reorder it, or remove it. Stop, a failure, or either usage limit pauses automatic sending. Use **Start** to resume. Queued work belongs to this window and disappears when you close it.
-- **Right-click** a Codex row or open its ⋮ menu to rename it, archive it, or copy its ID and available paths. Use the archive icon beside Recent to find and restore archived conversations.
+- **Right-click** a Codex row or open its ⋮ menu to rename it, archive it, or copy its ID and available paths. Use the archive icon beside Recent to find and restore archived conversations. Finish active work and send or clear any draft before archiving.
 - **Orange rows** flag unread results. Bring the conversation into view and return to the latest message to clear the marker. When available, Codex supplies revisioned read state. A local marker for other completions contains no message text.
-- **Settings → App** controls notifications for questions, manual approvals, completed tasks, failures and limits. Select the background-only option to avoid alerts while working in the window. Alerts use the Linux desktop notification service and omit prompts, commands and filenames. Activating an alert requests focus for the original window.
+- **Settings → App** controls notifications for questions, manual approvals, completed tasks, failures and limits. Background-only mode still alerts you about other chats while this window has focus. Notifications omit prompts, commands and filenames. Click an alert to open its conversation, even if a search hides the row. This requires an open client and a Linux notification service that supports actions. Window focus also depends on the compositor.
 
 ![Find matches in messages and code](screenshots/search.png)
 
@@ -123,7 +131,7 @@ When a command, network access, change, permission or browser action needs your 
 - **Allow once** accepts that action. A permission request marked **Allow for turn** is scoped to the current turn. **Decline** closes the request.
 - **Later**, or 30 seconds with no answer, returns a negative decision, keeps the request in the chat and asks Codex to continue independent work. If the task depends entirely on that action, Codex may finish the turn.
 - **Review → Approve retry** sends a steering message to the active turn. If that turn has ended, it starts a follow-up in the same chat and preserves your draft and attachments. A matching request can use the decision once. Different commands, scopes, targets or patches require their own review. Managed human checkpoints and terminal input can require a fresh decision.
-- Deferred requests stay in the open chat for this session. **Dismiss** drops one, and **Stop**, switching chats or closing the app clears the queue. Approval does not guarantee that the model will retry or that the backend will allow the action.
+- Deferred requests stay with their chat when you switch tasks. **Dismiss** drops one. **Stop** clears that chat’s reviews, and quitting clears all reviews. Approval does not guarantee that the model will retry or that the backend will allow the action.
 
 ## Attachments
 
@@ -139,7 +147,7 @@ Sending a local file reference to Codex is separate from uploading its contents 
 
 ## Browser
 
-Turn on the **globe** next to the paperclip before the first send. This registers the `native_browser` tool. A separate, visible browser starts on first use with a temporary profile. The globe can be enabled again for a known browser chat or one with a browser call in the loaded history. Sign-ins from your usual browser are separate. Turning the globe off closes the temporary browser.
+Turn on the **globe** next to the paperclip before the first send. This registers the `native_browser` tool. A separate, visible browser starts on first use with a temporary profile. The globe can be enabled again for a known browser chat or one with a browser call in the loaded history. Sign-ins from your usual browser are separate. Turning the globe off closes the temporary browser. Background tasks keep their browsers while they work. Leaving an idle chat closes its temporary browser.
 
 The tool returns excerpts of visible page text and numbered controls to Codex. It supports opening public HTTPS pages, reading, scrolling, going back, clicking, filling fields, uploading attached files, downloading supported files and closing the window. It does not expose a general script executor. Some sites need pop-ups, hidden upload controls, WebSockets or other features this limited browser does not support.
 
@@ -163,7 +171,7 @@ The screenshots use synthetic conversations and local sample files on an offscre
 
 The client prefers the installed desktop backend at `/usr/lib/chatgpt/resources/codex`, then `codex` on PATH. Set `CODEX_NATIVE_BIN` to an absolute executable path to override it. The desktop reference was package 26.1218.51550 with Codex 0.180.0-alpha.5.1. The native client identifies itself as `codex_native`. It uses the [Codex app server](https://developers.openai.com/codex/app-server/) via standard input and output, including thread listing, loading, resuming, streaming, steering and interruption. The server loads normal project instructions and configuration. The client supplies no replacement base or developer prompt.
 
-A regular launch requests thread metadata from your Codex profile. Live messages can consume usage, change conversation history and invoke your configured tools. Only one active conversation is supported. Avoid editing the same thread from multiple clients simultaneously. Desktop-specific injected instructions, hosted integrations, third-party MCP elicitation forms, terminals, voice and full diff review are outside this build.
+A regular launch requests thread metadata from your Codex profile. Live messages can consume usage, change conversation history and invoke your configured tools. Concurrent Codex tasks share your account allowance and can edit the same files if you give them overlapping projects. Use separate folders for independent edits. Avoid editing the same thread from multiple clients simultaneously. Wait for a ChatGPT browser send to finish before switching conversations. Desktop-specific injected instructions, hosted integrations, third-party MCP elicitation forms, terminals, voice and full diff review are outside this build.
 
 The executable needs GTK 4.12 or later and compatible Linux system libraries. Archivo Black and IBM Plex Mono provide the intended typography. Phone QR rendering uses `/usr/bin/qrencode`. The optional browser uses Node, the installed ChatGPT package's Playwright Core at `/usr/lib/chatgpt/resources/cua_node/lib/node_modules/playwright-core`, and an installed Playwright Chromium or Firefox, or a supported system Chromium. The helper scripts are embedded in the binary.
 
@@ -181,5 +189,7 @@ cargo clippy --locked --all-targets -- -D warnings
 ### Verification
 
 The screenshots were captured from GTK on private offscreen Xvfb displays with synthetic chats, example documents and sample usage data. Tests cover the Dither Press masks, message parsing, attachments, chat budgets, automatic update validation and other client behavior. The GUI checks include a right-edge drag, all three stop modes, choice submission, text entry and file previews. The bundled Codex app server was also exercised with a temporary profile and a local model fixture for Plan and Default questions, token updates, attachments, project instructions, browser calls and delayed approvals.
+
+The [keyboard-driven integration test](tests/README.md) runs against an isolated GTK window and a synthetic backend. It checks concurrent tasks, background budget stops, queue handling, question routing and draft restoration. Separate checks used the installed Codex app server with two simultaneous turns and a local model. A private notification service exercised filtered history, late clicks and unread receipts.
 
 Testing did not involve a personal ChatGPT session, phone pairing, a real purchase or a performance benchmark. This is an independent project. OpenAI does not publish or support this client.

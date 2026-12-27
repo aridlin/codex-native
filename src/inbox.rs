@@ -6,6 +6,7 @@ use std::collections::{HashMap, HashSet};
 #[derive(Default)]
 pub struct Inbox {
     pub codex: Vec<Value>,
+    pub pins: crate::pins::Pins,
     pub archived: bool,
     pub catalog: Vec<Value>,
     pub imported: HashMap<String, Value>,
@@ -40,6 +41,12 @@ pub fn when(row: &Value) -> i64 {
     if n > 100_000_000_000 { n / 1000 } else { n }
 }
 impl Inbox {
+    pub fn codex_rows(&self) -> impl Iterator<Item = &Value> {
+        self.codex
+            .iter()
+            .chain(self.pins.rows.values().filter(|_| !self.archived))
+    }
+
     pub fn reset_page(&mut self, query: String) {
         self.limit = 40;
         self.query = query;
@@ -55,7 +62,7 @@ impl Inbox {
         let query = self.query.trim().to_lowercase();
         let mut rows = Vec::new();
         let mut seen = HashSet::new();
-        for r in &self.codex {
+        for r in self.codex_rows() {
             let id = string(&r["id"]);
             if !web(r) && valid_id(id) && seen.insert(id) {
                 rows.push(json!({"product":"codex","id":id,"name":full_name(r),"updatedAt":when(r),"cwd":r["cwd"],"path":r["path"]}));
@@ -92,15 +99,62 @@ impl Inbox {
         if !query.is_empty() {
             rows.retain(|row| string(&row["name"]).to_lowercase().contains(&query));
         }
-        rows.sort_by_key(|r| std::cmp::Reverse(when(r)));
-        self.extra = rows.len() > self.limit;
-        rows.truncate(self.limit);
+        let mut visible = self.limit;
+        if !self.archived {
+            for row in &mut rows {
+                if self.pins.contains(web(row), string(&row["id"])) {
+                    row["pinned"] = Value::Bool(true);
+                    visible = visible.saturating_add(1);
+                }
+            }
+        }
+        rows.sort_by_key(|r| (r["pinned"] != true, std::cmp::Reverse(when(r))));
+        self.extra = rows.len() > visible;
+        rows.truncate(visible);
         rows
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn pins_precede_recent_rows_and_remain_searchable_beyond_normal_page() {
+        let mut b = Inbox {
+            limit: 1,
+            codex: vec![
+                json!({"id":"same","name":"Newest","updatedAt":300}),
+                json!({"id":"second","name":"Second","updatedAt":200}),
+            ],
+            catalog: vec![json!({"id":"same","name":"Web pin","updatedAt":100})],
+            ..Default::default()
+        };
+        b.pins.set(true, "same", true).unwrap();
+        b.pins.set(false, "old", true).unwrap();
+        b.pins.rows.insert(
+            "old".into(),
+            json!({"id":"old","name":"Older pin","updatedAt":50}),
+        );
+        let rows = b.merge();
+        assert!(b.extra);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0]["name"], "Web pin");
+        assert_eq!(rows[1]["name"], "Older pin");
+        assert_eq!(rows[2]["name"], "Newest");
+        assert!(rows[2]["pinned"].is_null());
+        b.reset_page("OLDER".into());
+        let found = b.merge();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0]["id"], "old");
+        b.reset_page(String::new());
+        b.codex
+            .push(json!({"id":"old","name":"Fresh title","updatedAt":400}));
+        let deduped = b.merge();
+        assert_eq!(deduped.len(), 4);
+        assert_eq!(deduped[0]["name"], "Fresh title");
+        b.archived = true;
+        b.codex.clear();
+        assert!(b.merge().is_empty());
+    }
     #[test]
     fn archive_view_scopes_codex_only_and_keeps_web_history() {
         let name = "a".repeat(115) + " tail";
