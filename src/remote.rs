@@ -12,8 +12,13 @@ use gtk::{
 };
 use serde_json::{Value, json};
 use std::{
+    cell::Cell,
+    fs,
     io::Write,
+    os::unix::fs::DirBuilderExt,
+    path::{Path, PathBuf},
     process::{Command, Stdio},
+    rc::Rc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -21,8 +26,9 @@ pub enum Action {
     Read,
     Open,
     Close,
-    Enable,
-    Disable,
+    Switch(u64, bool),
+    Start(u64),
+    Clear,
     Pair,
     Image(u64, Option<Vec<u8>>),
     Tick(u64),
@@ -44,6 +50,84 @@ enum Host {
     Connected,
     Error,
     Offline,
+}
+
+// Never use a workspace ID alone (other users can share that workspace), a
+// user ID alone (another workspace), or an email as a fallback.
+fn account_key(account: &Value) -> Option<String> {
+    if account["account"]["type"] != "chatgpt" {
+        return None;
+    }
+    let user = account["userId"].as_str()?.trim();
+    let workspace = account["workspaceRouting"]["chatgptAccountId"]
+        .as_str()?
+        .trim();
+    if user.is_empty() || workspace.is_empty() {
+        return None;
+    }
+    let record = json!([user, workspace]).to_string();
+    glib::compute_checksum_for_data(glib::ChecksumType::Sha256, record.as_bytes())
+        .map(|s| s.to_string())
+}
+
+#[derive(Default)]
+struct Preference {
+    file: Option<PathBuf>,
+    enabled: bool,
+    // Exactly one attempt per account activation. The app server handles retries.
+    armed: bool,
+}
+
+impl Preference {
+    fn read(root: &Path, account: &Value) -> Self {
+        let file = account_key(account).map(|key| root.join(format!("{key}.json")));
+        let enabled = file
+            .as_ref()
+            .and_then(|path| fs::read(path).ok())
+            .and_then(|bytes| serde_json::from_slice::<bool>(&bytes).ok())
+            .unwrap_or(false);
+        Self {
+            file,
+            enabled,
+            armed: enabled,
+        }
+    }
+    fn set(&mut self, enabled: bool) -> Result<(), ()> {
+        self.armed = false;
+        if let Some(file) = &self.file {
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(file.parent().ok_or(())?)
+                .map_err(|_| ())?;
+            glib::file_set_contents_full(
+                file,
+                if enabled { b"true" } else { b"false" },
+                glib::FileSetContentsFlags::CONSISTENT,
+                0o600,
+            )
+            .map_err(|_| ())?;
+        }
+        self.enabled = enabled;
+        Ok(())
+    }
+    fn start_once(&mut self, host: Host) -> bool {
+        if matches!(host, Host::Unknown | Host::Offline) {
+            return false;
+        }
+        std::mem::take(&mut self.armed) && self.enabled && host == Host::Disabled
+    }
+}
+
+fn switch_params(enable: bool) -> (&'static str, Value) {
+    (
+        if enable {
+            "remoteControl/enable"
+        } else {
+            "remoteControl/disable"
+        },
+        json!({"ephemeral":true}),
+    )
 }
 
 impl Host {
@@ -126,14 +210,23 @@ pub struct Remote {
     name: gtk::Label,
     connection: gtk::Label,
     note: gtk::Label,
+    info: gtk::Label,
+    warning: gtk::Label,
     image: gtk::Picture,
-    enable: gtk::Button,
-    disable: gtk::Button,
+    toggle: gtk::ToggleButton,
+    toggle_epoch: Rc<Cell<Option<u64>>>,
+    epoch: u64,
+    signed: bool,
+    preference: Preference,
+    conflict: bool,
+    owned: bool,
+    clearing: bool,
+    save_failed: bool,
     pair: gtk::Button,
     refresh: gtk::Button,
     host: Host,
     revision: u64,
-    pending: bool,
+    pending: Option<bool>,
     generation: u64,
     pairing: bool,
     ticket: Option<Ticket>,
@@ -170,20 +263,49 @@ impl Remote {
         let connection = label("", "title");
         let name = crate::ui::short("");
         name.add_css_class("minor");
-        let refresh = gtk::Button::from_icon_name("view-refresh-symbolic");
+        let refresh = crate::icons::button("view-refresh-symbolic");
         refresh.set_tooltip_text(Some("Refresh remote status"));
         let sender = tx.clone();
         refresh.connect_clicked(move |_| emit(&sender, Event::Remote(Action::Read)));
+        let toggle = gtk::ToggleButton::new();
+        toggle.add_css_class("attach-button");
+        toggle.update_property(&[gtk::accessible::Property::Label("Remote phone access")]);
+        let toggle_epoch = Rc::new(Cell::new(None));
+        let guard = toggle_epoch.clone();
+        let sender = tx.clone();
+        toggle.connect_toggled(move |button| {
+            if let Some(epoch) = guard.get() {
+                emit(
+                    &sender,
+                    Event::Remote(Action::Switch(epoch, button.is_active())),
+                );
+            }
+        });
+        row.append(&toggle);
         row.append(&connection);
         row.append(&name);
         row.append(&refresh);
         body.append(&press::plate(&row, &row, Style::Field));
-        body.append(&explain("Enable for this session to let paired devices use this computer’s projects, files and tools. Pair only your own phone. Closing this panel keeps access on.",""));
+        let info = explain("", "minor");
+        body.append(&info);
+        body.append(&explain("Paired devices can access projects, files and tools on this computer. Pair only your own phone.",""));
+        let warning = explain("", "error");
+        body.append(&warning);
+        // Keep the pairing controls within a laptop-height window, even
+        // when GTK would otherwise scale the square QR to the panel width.
+        let qr = gtk::Overlay::new();
+        qr.set_halign(gtk::Align::Center);
+        qr.set_size_request(250, 250);
         let image = gtk::Picture::new();
-        image.set_halign(gtk::Align::Center);
-        image.set_can_shrink(false);
+        image.set_can_shrink(true);
+        image.set_content_fit(gtk::ContentFit::ScaleDown);
         image.set_visible(false);
-        body.append(&image);
+        image
+            .bind_property("visible", &qr, "visible")
+            .sync_create()
+            .build();
+        qr.add_overlay(&image);
+        body.append(&qr);
         let note = explain("", "minor");
         note.set_visible(false);
         body.append(&note);
@@ -191,13 +313,9 @@ impl Remote {
         let close = key("CLOSE", Style::Key, tx, || Action::Close);
         let spacer = gtk::Box::new(Horizontal, 0);
         spacer.set_hexpand(true);
-        let disable = key("DISABLE", Style::Danger, tx, || Action::Disable);
-        let enable = key("ENABLE", Style::Primary, tx, || Action::Enable);
         let pair = key("PAIR PHONE", Style::Primary, tx, || Action::Pair);
         buttons.append(&close);
         buttons.append(&spacer);
-        buttons.append(&disable);
-        buttons.append(&enable);
         buttons.append(&pair);
         body.append(&buttons);
         window.set_child(Some(&body));
@@ -224,14 +342,23 @@ impl Remote {
             connection,
             name,
             note,
+            info,
+            warning,
             image,
-            enable,
-            disable,
+            toggle,
+            toggle_epoch,
+            epoch: 0,
+            signed: false,
+            preference: Preference::default(),
+            conflict: false,
+            owned: false,
+            clearing: false,
+            save_failed: false,
             pair,
             refresh,
             host: Host::Unknown,
             revision: 0,
-            pending: false,
+            pending: None,
             generation: 0,
             pairing: false,
             ticket: None,
@@ -240,27 +367,69 @@ impl Remote {
         remote
     }
 
+    fn on(&self) -> bool {
+        self.pending.unwrap_or(
+            self.preference.enabled
+                || self.owned
+                || self.conflict
+                || matches!(self.host, Host::Connected | Host::Connecting | Host::Error),
+        )
+    }
+
     fn render(&self) {
-        let (mark, description) = self.host.text();
+        let (mark, description) = if self.conflict {
+            ("!", "Already online elsewhere")
+        } else {
+            self.host.text()
+        };
         self.button.set_label(&format!("{mark} REMOTE"));
         self.button
             .set_tooltip_text(Some(&format!("Phone access · {description}")));
-        self.connection.set_text(if self.pending {
+        self.connection.set_text(if self.pending.is_some() {
             "Updating…"
         } else {
             description
         });
-        self.enable.set_visible(self.host == Host::Disabled);
-        self.disable.set_visible(matches!(
-            self.host,
-            Host::Connecting | Host::Connected | Host::Error
-        ));
+        let on = self.on();
+        self.toggle_epoch.set(None);
+        self.toggle.set_active(on);
+        self.toggle.set_label(if on { "● ON" } else { "○ OFF" });
+        self.toggle.set_tooltip_text(Some(if on {
+            "Turn off Remote"
+        } else {
+            "Turn on Remote"
+        }));
+        self.toggle_epoch.set(Some(self.epoch));
+        self.toggle.set_sensitive(
+            self.pending.is_none()
+                && (on || (self.signed && self.host == Host::Disabled && !self.clearing)),
+        );
+        let info = if self.save_failed {
+            "Could not save your preference. Check your configuration folder before restarting."
+        } else if self.preference.file.is_some() {
+            "Remembered for this ChatGPT workspace. While on, Remote starts when Codex Native opens."
+        } else if self.signed {
+            "This session only. The backend did not supply both account and workspace IDs."
+        } else {
+            "Sign in to ChatGPT through Codex to use Remote."
+        };
+        self.info.set_text(info);
+        let warning = if self.clearing {
+            "Waiting for the previous account’s Remote session to stop. If it stays on, turn it off or restart Codex Native."
+        } else if self.conflict {
+            "Another Codex app server is already online (HTTP 409). Turn off Remote in the other app or quit that app. This server retries automatically. You can also turn off this switch to stop trying."
+        } else if self.host == Host::Error {
+            "Connection failed. If another Codex app has Remote on, turn it off there. Otherwise check your network and workspace access, then switch Remote off and on."
+        } else {
+            ""
+        };
+        self.warning.set_text(warning);
+        self.warning.set_visible(!warning.is_empty());
         self.pair.set_visible(self.connected());
         self.refresh
-            .set_sensitive(!self.pending && self.host != Host::Offline);
-        self.enable.set_sensitive(!self.pending);
-        self.disable.set_sensitive(!self.pending);
-        self.pair.set_sensitive(!self.pending && !self.pairing);
+            .set_sensitive(self.pending.is_none() && self.host != Host::Offline);
+        self.pair
+            .set_sensitive(self.pending.is_none() && !self.pairing);
     }
 
     fn message(&self, text: &str, error: bool) {
@@ -282,12 +451,60 @@ impl Remote {
     }
 
     pub fn connected(&self) -> bool {
-        self.host == Host::Connected
+        self.host == Host::Connected && self.signed && !self.conflict && !self.clearing
+    }
+
+    pub fn account(&mut self, r: &Value) {
+        if self.host == Host::Offline {
+            return;
+        }
+        let preference = Preference::read(&glib::user_config_dir().join("codex-native/remote"), r);
+        if self.signed && preference.file.is_some() && self.preference.file == preference.file {
+            return;
+        }
+        self.epoch += 1;
+        self.clear_pair();
+        self.name.set_text("");
+        self.signed = r["account"]["type"] == "chatgpt";
+        self.preference = preference;
+        self.save_failed = false;
+        self.conflict = false;
+        self.host = Host::Unknown;
+        // Never carry our enabled host across an account boundary. An already
+        // pending disable can finish for the old account without a second RPC.
+        self.clearing = self.owned;
+        if !self.clearing || self.pending != Some(false) {
+            self.revision += 1;
+            self.pending = None;
+            if self.clearing {
+                emit(&self.tx, Event::Remote(Action::Clear));
+            } else if !r.is_null() {
+                emit(&self.tx, Event::Remote(Action::Read));
+            }
+        }
+        self.render();
+    }
+
+    pub fn conflict(&mut self) {
+        if self.host == Host::Offline || self.pending == Some(false) || self.clearing || !self.owned
+        {
+            return;
+        }
+        self.revision += 1;
+        self.pending = None;
+        self.conflict = true;
+        self.preference.armed = false;
+        self.host = Host::Error;
+        self.clear_pair();
+        self.render();
     }
 
     pub fn offline(&mut self) {
         self.revision += 1;
-        self.pending = false;
+        self.pending = None;
+        self.owned = false;
+        self.clearing = false;
+        self.conflict = false;
         self.host = Host::Offline;
         self.name.set_text("");
         self.clear_pair();
@@ -296,24 +513,54 @@ impl Remote {
     }
 
     pub fn status(&mut self, params: &Value) {
-        if self.host == Host::Offline {
+        if self.host == Host::Offline || self.clearing {
             return;
         }
-        self.revision += 1;
-        self.pending = false;
         let next = Host::parse(params);
+        if next == Host::Disabled && self.pending != Some(true) {
+            if self.pending == Some(false) {
+                self.conflict = false;
+            }
+            if !self.conflict {
+                self.owned = false;
+            }
+            self.pending = None;
+        } else if matches!(next, Host::Connected | Host::Error) && self.pending == Some(true) {
+            self.pending = None;
+        }
+        if self.pending.is_none() {
+            self.revision += 1;
+        }
+        if next == Host::Connected {
+            self.conflict = false;
+        }
         if next != self.host || next != Host::Connected {
             self.clear_pair();
         }
         self.host = next;
-        self.name
-            .set_text(params["serverName"].as_str().unwrap_or_default());
-        match self.host {
-            Host::Error=>self.message("Check your ChatGPT sign-in, network and workspace access. Disable to reset the connection.",true),
-            Host::Unknown=>self.message("This Codex backend did not confirm remote support.",true),
-            _=>{}
+        self.name.set_text(
+            &params["serverName"]
+                .as_str()
+                .unwrap_or_default()
+                .replace('\0', "�"),
+        );
+        if self.host == Host::Unknown && !self.conflict {
+            self.message("This Codex backend did not confirm remote support.", true);
+        }
+        if self.pending.is_none() && !self.conflict && self.preference.start_once(next) {
+            emit(&self.tx, Event::Remote(Action::Start(self.epoch)));
         }
         self.render();
+    }
+
+    fn switch(&mut self, enable: bool) -> Option<(Request, &'static str, Value)> {
+        self.clear_pair();
+        self.revision += 1;
+        self.owned |= enable;
+        self.pending = Some(enable);
+        self.render();
+        let (method, params) = switch_params(enable);
+        Some((Request::Switch(self.revision), method, params))
     }
 
     fn schedule_tick(&self) {
@@ -335,7 +582,7 @@ impl Remote {
                 self.clear_pair();
                 self.render();
             }
-            Action::Read if !self.pending && self.host != Host::Offline => {
+            Action::Read if self.pending.is_none() && self.host != Host::Offline => {
                 self.revision += 1;
                 return Some((
                     Request::Read(self.revision),
@@ -343,31 +590,39 @@ impl Remote {
                     Value::Null,
                 ));
             }
-            Action::Enable | Action::Disable if !self.pending && self.window.is_visible() => {
-                let enable = matches!(a, Action::Enable);
-                if (enable && self.host != Host::Disabled)
-                    || (!enable && !self.disable.is_visible())
+            Action::Start(epoch)
+                if epoch == self.epoch
+                    && self.preference.enabled
+                    && self.pending.is_none()
+                    && self.host == Host::Disabled
+                    && !self.clearing
+                    && !self.conflict
+                    && !self.owned =>
+            {
+                return self.switch(true);
+            }
+            Action::Clear if self.clearing && self.pending.is_none() => return self.switch(false),
+            Action::Switch(epoch, enable) => {
+                if epoch != self.epoch
+                    || self.pending.is_some()
+                    || self.on() == enable
+                    || (enable && (!self.signed || self.host != Host::Disabled || self.clearing))
                 {
+                    self.render();
                     return None;
                 }
-                self.clear_pair();
-                self.revision += 1;
-                self.pending = true;
-                self.render();
-                let method = if enable {
-                    "remoteControl/enable"
-                } else {
-                    "remoteControl/disable"
-                };
-                return Some((
-                    Request::Switch(self.revision),
-                    method,
-                    json!({"ephemeral":true}),
-                ));
+                if !self.clearing {
+                    self.save_failed = self.preference.set(enable).is_err();
+                }
+                if (enable && self.save_failed) || self.host == Host::Offline {
+                    self.render();
+                    return None;
+                }
+                return self.switch(enable);
             }
             Action::Pair
                 if self.connected()
-                    && !self.pending
+                    && self.pending.is_none()
                     && !self.pairing
                     && self.window.is_visible() =>
             {
@@ -432,13 +687,51 @@ impl Remote {
         let r = &v["result"];
         match req {
             Request::Read(rev) | Request::Switch(rev) if rev == self.revision => {
-                self.pending = false;
+                let operation = self.pending.take();
                 if !v["error"].is_null() {
+                    if v["error"]["message"]
+                        .as_str()
+                        .is_some_and(|s| s.contains("Remote app server already online"))
+                        && self.owned
+                        && operation != Some(false)
+                    {
+                        self.conflict();
+                        return;
+                    }
                     self.clear_pair();
-                    self.message("Remote request failed. Check your ChatGPT login and workspace policy, then refresh status.",true);
+                    if operation == Some(true) {
+                        self.host = Host::Error;
+                    } else if operation == Some(false) {
+                        self.message(
+                            "Remote may still be on. Turn it off again or close Codex Native.",
+                            true,
+                        );
+                    } else if !self.conflict {
+                        self.message("Could not read Remote status. Refresh to try again.", true);
+                    }
                     self.render();
                 } else {
+                    if operation == Some(false) {
+                        if Host::parse(r) != Host::Disabled {
+                            self.message(
+                                "Remote has not confirmed that it stopped. Refresh to check.",
+                                true,
+                            );
+                            self.render();
+                            return;
+                        }
+                        self.conflict = false;
+                        // Only the explicit disable reply can confirm the
+                        // previous session is gone after switching accounts.
+                        self.clearing = false;
+                    }
                     self.status(r);
+                    if operation == Some(true) && self.host == Host::Disabled && !self.conflict {
+                        self.message(
+                            "Remote did not start. Switch off and on to try again.",
+                            true,
+                        );
+                    }
                 }
             }
             Request::Pair(n) if n == self.generation => {
@@ -496,6 +789,84 @@ impl Remote {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn account(user: &str, workspace: &str) -> Value {
+        json!({"account":{"type":"chatgpt"},"userId":user,"workspaceRouting":{"chatgptAccountId":workspace}})
+    }
+
+    #[test]
+    fn startup_needs_both_identifiers_and_never_uses_email_or_id_in_filenames() {
+        let valid = account("test-user", "test-team");
+        let key = account_key(&valid).unwrap();
+        assert_eq!(key.len(), 64);
+        assert!(key.bytes().all(|c| c.is_ascii_hexdigit()));
+        for other in [
+            account("other-user", "test-team"),
+            account("test-user", "other-team"),
+        ] {
+            assert_ne!(account_key(&other).unwrap(), key);
+        }
+        for invalid in [
+            Value::Null,
+            account(" ", "team"),
+            account("user", ""),
+            json!({"account":{"type":"chatgpt","email":"fake@example.invalid"}}),
+            json!({"account":{"type":"apiKey"},"userId":"a","workspaceRouting":{"chatgptAccountId":"b"}}),
+        ] {
+            assert!(account_key(&invalid).is_none());
+        }
+    }
+
+    #[test]
+    fn saved_setting_is_per_workspace_and_corrupt_data_defaults_off() {
+        let root = std::env::temp_dir().join(glib::uuid_string_random().as_str());
+        let user = account("local-test", "space-a");
+        let mut p = Preference::read(&root, &user);
+        assert!(!p.enabled && !p.armed);
+        p.set(true).unwrap();
+        let mut restored = Preference::read(&root, &user);
+        assert!(restored.enabled && restored.armed);
+        assert!(!Preference::read(&root, &account("local-test", "space-b")).enabled);
+        assert!(!Preference::read(&root, &account("other", "space-a")).enabled);
+        restored.set(false).unwrap();
+        assert!(!Preference::read(&root, &user).enabled);
+        let path = restored.file.as_ref().unwrap();
+        assert_eq!(fs::read(path).unwrap(), b"false");
+        fs::write(path, br#"{"on":true}"#).unwrap();
+        assert!(!Preference::read(&root, &user).enabled);
+        fs::remove_file(path).unwrap();
+        fs::remove_dir(root).unwrap();
+    }
+
+    #[test]
+    fn startup_is_once_only_and_never_takes_over_an_existing_session() {
+        for first in [
+            Host::Disabled,
+            Host::Connected,
+            Host::Connecting,
+            Host::Error,
+        ] {
+            let mut p = Preference {
+                enabled: true,
+                armed: true,
+                ..Default::default()
+            };
+            assert!(!p.start_once(Host::Unknown));
+            assert_eq!(p.start_once(first), first == Host::Disabled);
+            assert!(!p.start_once(Host::Disabled));
+            assert!(!p.start_once(Host::Error));
+        }
+        assert!(!Preference::default().start_once(Host::Disabled));
+        assert_eq!(
+            switch_params(true),
+            ("remoteControl/enable", json!({"ephemeral":true}))
+        );
+        assert_eq!(
+            switch_params(false),
+            ("remoteControl/disable", json!({"ephemeral":true}))
+        );
+    }
+
     #[test]
     fn pairing_url_escapes_the_entire_query_value() {
         assert_eq!(

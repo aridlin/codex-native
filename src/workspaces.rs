@@ -337,7 +337,7 @@ type OnChange = Box<dyn Fn(&Path)>;
 #[derive(Clone, Copy)]
 struct Budget {
     mode: u32,
-    maximum: u64,
+    meter: crate::usage::Meter,
     limit: Option<u64>,
     used: u64,
     enabled: bool,
@@ -356,7 +356,7 @@ pub struct Workspaces {
 }
 impl Workspaces {
     pub fn new(parent: &gtk::ApplicationWindow, tx: &Sender) -> Self {
-        let button = gtk::Button::from_icon_name("preferences-system-symbolic");
+        let button = crate::icons::button("preferences-system-symbolic");
         button.set_tooltip_text(Some("Settings · Workspace storage and chat budgets"));
         button.add_css_class("section");
         let css = gtk::CssProvider::new();
@@ -381,7 +381,7 @@ impl Workspaces {
             tx: tx.clone(),
             budget: Cell::new(Budget {
                 mode: 0,
-                maximum: 1_000_000,
+                meter: Default::default(),
                 limit: None,
                 used: 0,
                 enabled: true,
@@ -402,7 +402,7 @@ impl Workspaces {
     pub fn set_budget(
         &self,
         mode: u32,
-        max: u64,
+        meter: crate::usage::Meter,
         limit: Option<u64>,
         used: u64,
         enabled: bool,
@@ -410,7 +410,7 @@ impl Workspaces {
     ) {
         self.settings.budget.set(Budget {
             mode,
-            maximum: max,
+            meter,
             limit,
             used,
             enabled,
@@ -482,7 +482,7 @@ fn budget_row(parent: &gtk::Box, caption: &str, field: &impl IsA<gtk::Widget>) {
 
 struct BudgetFields {
     mode: gtk::DropDown,
-    maximum: gtk::SpinButton,
+    reserve: gtk::SpinButton,
     limit: gtk::SpinButton,
     display: gtk::DropDown,
 }
@@ -492,18 +492,92 @@ impl BudgetFields {
         page.add_css_class("budget-page");
         stack.add_titled(&page, Some("budget"), "Chat budgets");
         page.append(&label("THIS CODEX CHAT", "section"));
-        let used = note("minor");
-        let usage = if initial.enabled {
-            format!(
-                "{} tokens counted since setting a limit. Account usage is separate.",
-                tokens(initial.used)
-            )
-        } else {
-            "ChatGPT does not report per-chat tokens here. Set an exact limit in a Codex chat."
-                .into()
+        let display = gtk::DropDown::from_strings(&[
+            "Auto (weekly on Pro)",
+            "Weekly only",
+            "Both · weekly on right",
+            "Short window only",
+            "Both · short on right",
+        ]);
+        display.set_selected(initial.display.min(4));
+        display.set_tooltip_text(Some(
+            "Bars show the percentage left. The right bar carries this chat's stopper.",
+        ));
+        budget_row(
+            &page,
+            "Account windows",
+            &press::plate(&display, &display, Style::Field),
+        );
+        let reserve = spin(0, 100, initial.meter.reserve.map_or(0, |r| r.left as u64));
+        reserve.set_tooltip_text(Some("Stop when the shared account allowance falls to this percentage. Zero clears the stopper."));
+        budget_row(&page, "Stop at % left", &reserve);
+        let explain_reserve = note("minor");
+        let explain = {
+            let meter = initial.meter;
+            let info = explain_reserve.clone();
+            move |mode: u32, spin: &gtk::SpinButton| {
+                let floor = spin.value_as_int() as u32;
+                let key = if mode == initial.display {
+                    meter.reserve.map(|r| r.window)
+                } else {
+                    None
+                };
+                let selected = if let Some(key) = key {
+                    meter.lookup(key)
+                } else {
+                    meter.right(mode).map(|p| p.0)
+                };
+                spin.set_sensitive(
+                    initial.enabled && (selected.is_some() || meter.reserve.is_some()),
+                );
+                let caption = if !initial.enabled {
+                    "ChatGPT web chats cannot be stopped by this client.".into()
+                } else if let Some(w) = selected {
+                    let left = w.left();
+                    let text = if floor == 0 && meter.reserve.is_some() {
+                        "Saving zero removes this chat’s stopper.".to_string()
+                    } else if floor == 0 {
+                        "No stopper. Drag the right edge or type a percentage.".to_string()
+                    } else if floor >= left {
+                        "Stop now. Lower the stopper to allow more work.".to_string()
+                    } else {
+                        format!("Allow {} more points of shared usage.", left - floor)
+                    };
+                    format!(
+                        "{} · {text}",
+                        w.detail("Codex")
+                            .split(" · reset")
+                            .next()
+                            .unwrap_or_default()
+                    )
+                } else {
+                    "No reading for this window. A saved stopper can be cleared with 0.".into()
+                };
+                info.set_text(&caption);
+            }
         };
-        used.set_text(&usage);
-        page.append(&used);
+        explain(initial.display, &reserve);
+        let refresh = explain.clone();
+        let field = reserve.clone();
+        display.connect_selected_notify(move |d| {
+            // Showing a second rail must not silently clear the current floor.
+            let keep = initial.meter.reserve.filter(|r| {
+                d.selected() == initial.display
+                    || initial
+                        .meter
+                        .right(d.selected())
+                        .is_some_and(|(_, key)| key == r.window)
+            });
+            field.set_value(keep.map_or(0., |r| f64::from(r.left)));
+            refresh(d.selected(), &field);
+        });
+        let picker = display.downgrade();
+        reserve.connect_value_changed(move |v| {
+            if let Some(d) = picker.upgrade() {
+                explain(d.selected(), v);
+            }
+        });
+        page.append(&explain_reserve);
         let limit = spin(0, 100_000_000, initial.limit.unwrap_or(0));
         limit.set_sensitive(initial.enabled);
         limit.set_tooltip_text(Some(
@@ -514,7 +588,7 @@ impl BudgetFields {
         let limit_note = move |field: &gtk::SpinButton, hint: &gtk::Label| {
             let cap = field.value_as_int() as u64;
             if cap == 0 {
-                hint.set_text("0 means unlimited.");
+                hint.set_text("Optional token cap. Set 0 for no token cap.");
             } else if cap <= initial.used {
                 hint.set_text("This chat has already reached the selected limit.");
             } else {
@@ -550,46 +624,18 @@ impl BudgetFields {
         detail.set_text(explain(mode.selected()));
         page.append(&detail);
         mode.connect_selected_notify(move |m| detail.set_text(explain(m.selected())));
-        let maximum = spin(10, 100_000, initial.maximum.div_ceil(1000));
-        maximum.set_increments(1., 100.);
-        maximum.set_tooltip_text(Some(
-            "Right rail maximum in thousands of tokens. Enter 10 to 100,000.",
-        ));
-        budget_row(&page, "Right rail · k tokens", &maximum);
-        let scale = note("minor");
-        let describe = |n: i32| {
-            format!(
-                "Full scale is {} tokens. This only changes the meter.",
-                tokens(n as u64 * 1000)
-            )
-        };
-        scale.set_text(&describe(maximum.value_as_int()));
-        page.append(&scale);
-        maximum.connect_value_changed(move |v| scale.set_text(&describe(v.value_as_int())));
-        let display = gtk::DropDown::from_strings(&[
-            "Auto (weekly on Pro)",
-            "Weekly only",
-            "Both windows",
-            "Short window only",
-        ]);
-        display.set_selected(initial.display.min(3));
-        display.set_tooltip_text(Some(
-            "Choose which account usage windows appear on the left rail.",
-        ));
-        budget_row(
-            &page,
-            "Account usage meter",
-            &press::plate(&display, &display, Style::Field),
-        );
+        let shared = note("minor");
+        shared.set_text("Usage is shared across chats. A stop takes effect on the next reading. Either limit can stop this chat.");
+        page.append(&shared);
         Self {
             mode,
-            maximum,
+            reserve,
             limit,
             display,
         }
     }
     fn save(&self, tx: &Sender, initial: Budget) {
-        self.maximum.update();
+        self.reserve.update();
         self.limit.update();
         let n = self.limit.value_as_int() as u64;
         let cap = if initial.enabled {
@@ -601,7 +647,19 @@ impl BudgetFields {
             tx,
             Event::BudgetSettings(
                 self.mode.selected(),
-                self.maximum.value_as_int() as u64 * 1000,
+                {
+                    let mode = self.display.selected();
+                    let left = self.reserve.value_as_int() as u32;
+                    let old = initial
+                        .meter
+                        .reserve
+                        .filter(|_| mode == initial.display)
+                        .map(|r| r.window);
+                    let window = old.or_else(|| initial.meter.right(mode).map(|p| p.1));
+                    window
+                        .filter(|_| left > 0)
+                        .map(|window| crate::usage::Reserve { window, left })
+                },
                 cap,
                 self.display.selected(),
             ),
@@ -695,7 +753,8 @@ fn dialog(parent: &gtk::ApplicationWindow, state: Rc<Settings>) {
     }
     body.append(&error);
     let updates = crate::updates::controls();
-    stack.add_titled(&updates, Some("updates"), "Updates");
+    crate::alerts::controls(&updates);
+    stack.add_titled(&updates, Some("updates"), "App");
     let actions = gtk::Box::new(Horizontal, 10);
     actions.set_halign(gtk::Align::End);
     let cancel = action("CANCEL", Style::Key);

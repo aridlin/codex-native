@@ -102,3 +102,34 @@ button.answer-option.picked label {color:#031c10;}
 button.attach-button:checked label,button.attach-button:hover label,button.attach-button:focus-visible label,
 button.attach-button:checked:disabled label,.sidebar row:selected:disabled label,.sidebar row:selected label:disabled {color:#031c10;opacity:1;}
 button.attach-button:checked:disabled {opacity:1;}
+
+.archive-switch {padding:2px 3px;min-width:16px;min-height:18px;color:#abcbab;}
+.archive-switch:checked {background:#86ee76;color:#031c10;}
+.chat-actions > button {padding:0 2px; min-height:16px; min-width:16px;}
+.chat-actions .action-dots {color:#86ee76;}
+.sidebar row:selected .action-dots {color:#031c10;}
+
+.project .press-icon,button:disabled .project .press-icon,button.attach-button:checked .press-icon,button.attach-button:hover .press-icon {color:#031c10;opacity:1;}
+button.attach-button {min-width:24px;}
+
+/* Short windows keep the composer and its actions on one line. */
+.laptop .workspace {margin:2px 17px 3px 13px;}
+.laptop .masthead {min-height:29px; margin:0 10px 6px 65px;}
+.laptop .composer {margin:4px 7px;}
+.laptop .composer button {padding:3px 6px;}
+.laptop .composer button.press-key {padding:0;}
+.laptop .footer {min-height:20px;}
+.laptop .action {margin:0 16px 0 10px;}
+.compact-options > button {padding:2px 5px; background:#092c1a; border:1px solid #216c41; color:#86ee76;}
+.compact-options > button:hover {background:#155835;}
+.compact-options > button label {color:#b4ff9d; font-weight:700;}
+.compact-fields {padding:10px; background:#092c1a; border:1px solid #216c41;}
+.sidebar row.unread {background:#382617; border-left:3px solid #ffa35d; padding-left:2px;}
+.sidebar row.unread label {color:#ffb36b; font-weight:700;}
+.sidebar row.unread:hover {background:#57371e;}
+.sidebar row.unread:selected {background:#ffa35d;}
+.sidebar row.unread:selected label {color:#031c10;}
+.sidebar row.unread:not(:selected) .press-icon {color:#ffa35d;}
+checkbutton check {background:#031c10; border:1px solid #489756; border-radius:0; box-shadow:none;}
+checkbutton check:checked {background:#86ee76; color:#031c10; border-color:#86ee76;}
+checkbutton:focus-visible {outline-color:#86ee76;}

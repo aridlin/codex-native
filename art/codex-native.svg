@@ -1,11 +1,12 @@
-<svg viewBox="0 0 128 128" xmlns="http://www.w3.org/2000/svg">
-  <defs>
-    <pattern id="dots" width="6" height="6" patternUnits="userSpaceOnUse">
-      <path d="M0 0h3v3H0zM3 3h3v3H3z" fill="#86ee76"/>
-    </pattern>
-  </defs>
-  <path d="M6 6h96l20 20v96H26L6 102Z" stroke="#86ee76" stroke-width="4" fill="#031c10"/>
-  <path d="M8 8h92l14 14H8Z" fill="#86ee76"/>
-  <path d="M120 43v77H43Z" fill="url(#dots)"/>
-  <path d="m31 41 26 23-26 23M65 85h29" fill="none" stroke="#f4f1d9" stroke-width="10"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128">
+  <title>Codex Native</title>
+  <path fill="#031c10" d="M4 28 28 4H124V80L100 104H58L38 124H20V104H4Z"/>
+  <path fill="#216c41" d="M8 32 32 8H120V78L98 100H56L36 120H24V100H8Z"/>
+  <path fill="#86ee76" d="M8 28 28 8H120V72L96 96H52L32 116H24V96H8Z"/>
+  <path fill="#f4f1d9" d="M8 28 28 8H72L70 12H30L8 34Z"/>
+  <path fill="#031c10" d="M80 8H88L80 24H72ZM96 8H104L96 24H88ZM112 8H120L112 24H104Z"/>
+  <path fill="#216c41" d="M76 28h4v4h-4zM92 28h4v4h-4zM100 28h4v4h-4zM108 28h4v4h-4zM116 28h4v4h-4z
+    M96 32h4v4h-4zM104 32h4v4h-4zM112 32h4v4h-4zM108 36h4v4h-4zM116 36h4v4h-4z
+    M112 40h4v4h-4zM116 44h4v4h-4zM116 52h4v4h-4z"/>
+  <path fill="#031c10" d="M24 24H44L72 52 44 80H24V72L44 52 24 32ZM72 64H104L96 80H64Z"/>
 </svg>

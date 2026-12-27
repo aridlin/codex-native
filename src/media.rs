@@ -485,7 +485,7 @@ impl Context {
             Kind::Video => "video-x-generic-symbolic",
             _ => "text-x-generic-symbolic",
         };
-        line.append(&gtk::Image::from_icon_name(icon));
+        line.append(&crate::icons::icon(icon));
         line.append(&label);
         line.append(&gtk::Label::new(Some("Preview  ›")));
         button.set_child(Some(&line));

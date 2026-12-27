@@ -28,7 +28,7 @@ fn target() -> PathBuf {
     glib::home_dir().join(".local/lib/codex-native/codex-native")
 }
 
-fn installed() -> bool {
+pub(crate) fn installed() -> bool {
     if !cfg!(all(target_os = "linux", target_arch = "x86_64")) {
         return false;
     }

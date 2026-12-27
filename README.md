@@ -19,7 +19,7 @@ cd codex-native
 
 Open **Codex Native** from your application launcher or run `~/.local/bin/codex-native`. This is a per-user install. It leaves the official desktop client in place. To run a portable copy, open `./codex-native` directly from the unpacked folder.
 
-**Updates** live in Settings. The installed copy checks the public GitHub release feed daily by default. It accepts a newer stable x86-64 executable only after checking its release URL, size, GitHub SHA-256 digest and ELF header. It replaces the executable atomically. Restart to use the update. Turn off **Daily updates** or use **Check and install** at any time. Portable copies never self-update. Updates require curl, network access and a writable private installation directory.
+**Settings → App** includes automatic updates and desktop alerts. The installed copy checks the public GitHub release feed daily by default. It accepts a newer stable x86-64 executable only after checking its release URL, size, GitHub SHA-256 digest and ELF header. It replaces the executable atomically. Restart to use the update. Turn off **Daily updates** or use **Check and install** at any time. Portable copies never self-update. Updates require curl, network access and a writable private installation directory.
 
 ## Start a chat
 
@@ -33,19 +33,30 @@ Click the green project strip before sending to work in a particular folder. Use
 | --- | --- |
 | New chat | Ctrl N |
 | Search conversations | Ctrl K |
+| Find in this chat | Ctrl F, Enter or F3 for next, Shift Enter or Shift F3 for previous, Esc to close |
 | Toggle sidebar | Ctrl B |
 | Attach files | Ctrl O or the paperclip |
 | Paste files, a screenshot or text | Ctrl V |
-| Send | Enter |
+| Send or steer the current task | Enter |
+| Queue a follow-up during a task | Ctrl Enter |
 | Add a line | Shift Enter |
 | Preview a local file | Ctrl P |
 | Open Canvas | Ctrl Shift C |
 | Save a copy from Canvas | Ctrl S |
 | Interrupt the current turn | Stop |
 
-The sidebar folds away below 980 pixels. Only your messages use bubbles. Select the command count to inspect the individual steps. Scrolling up pauses following the conversation. Use the down arrow to return to the newest line. Empty Backspace is ignored and the GTK error bell is disabled for this process. Switching chats clears drafts and closes the temporary browser.
+The sidebar folds away below 980 pixels. In an open chat up to 820 pixels tall, the folder menu in the title bar holds project, sandbox, review, model and reasoning controls. The message field shares a row with its actions. The app remembers your model, the reasoning level for each model, and review choice. New chats keep browser access off and start in Read only. Only your messages use bubbles. Select the command count to inspect the individual steps. The view follows streaming replies and late-loading media until you scroll up. Scroll to the bottom or use the down arrow to resume. **Ctrl F** searches loaded messages, code and collapsed commands. Load older turns to include them. Empty Backspace is ignored and the GTK error bell is disabled for this process. Switching chats clears drafts and closes the temporary browser.
 
 ![Chat view on an 850-pixel-wide laptop window](screenshots/laptop.png)
+
+## Managing work
+
+- **Steer** sends a change of direction to the running Codex turn. **Queue** saves a separate follow-up until that turn succeeds. Select the queued text to edit it, use the arrows to reorder it, or remove it. Stop, a failure, or either usage limit pauses automatic sending. Use **Start** to resume. Queued work belongs to this window and disappears when you close it.
+- **Right-click** a Codex row or open its ⋮ menu to rename it, archive it, or copy its ID and available paths. Use the archive icon beside Recent to find and restore archived conversations.
+- **Orange rows** flag unread results. Bring the conversation into view and return to the latest message to clear the marker. When available, Codex supplies revisioned read state. A local marker for other completions contains no message text.
+- **Settings → App** controls notifications for questions, manual approvals, completed tasks, failures and limits. Select the background-only option to avoid alerts while working in the window. Alerts use the Linux desktop notification service and omit prompts, commands and filenames. Activating an alert requests focus for the original window.
+
+![Find matches in messages and code](screenshots/search.png)
 
 ## Commands and questions
 
@@ -65,9 +76,11 @@ Codex questions appear above the composer. Select a suggestion or type your own 
 
 ## Usage and chat budgets
 
-The left edge measures account usage. [View the settings](screenshots/settings.png). Each dot marks 10%. Hover to see the reported percentages and reset times. **Settings → Chat budgets → Account usage meter** offers Auto, weekly, both windows and short only. Auto shows the weekly window on [Pro](https://help.openai.com/en/articles/9793128-about-chatgpt-pro-tiers). When two windows appear, the hatching tracks the short window and the small triangle tracks the week. Only values reported by Codex are available.
+The **right edge** shows remaining account allowance. Dots mark ten percentage points. Hover for reset times. [Settings → Chat budgets](screenshots/settings.png) lets you choose which window appears on the right, and optionally show the other on the left. Auto defaults to one weekly bar on Pro. The bars use the windows actually reported by your account.
 
-Drag anywhere on the **right edge** to set a token limit for a single Codex chat, including a new one. The top position means unlimited. Use the arrows, Page Up, Page Down, Home or End with the handle focused. Escape cancels a drag. In **Chat budgets**, enter an exact number or adjust the scale. The default scale is one million tokens. A 30% handle on that scale means 300,000 tokens. The percentage is relative to that scale and has no conversion to plan usage.
+Drag the right handle down from the current level to set the amount to **keep**. With 77% left, setting the stopper to 67% allows another 10 percentage points of shared usage. The orange marker stays at 67% as the bar falls. Type an exact floor in **Stop at % left**, or use arrow keys and Page Up or Page Down on the handle. Home, Delete or dragging to the bottom clears it. Esc cancels an active drag.
+
+The optional **Token limit** in the same settings counts reported tokens for this chat separately. Zero disables it. The first limit reached triggers the selected behavior.
 
 | On reaching the cap | Behavior |
 | --- | --- |
@@ -75,7 +88,9 @@ Drag anywhere on the **right edge** to set a token limit for a single Codex chat
 | Stop gracefully | Ask Codex to leave work safe and summarize. Interrupt after 60 seconds if necessary |
 | Finish current step | Ask Codex to finish only the current step. Interrupt after 20 seconds if necessary |
 
-Budget tracking begins when enabled. Raising a cap keeps the count. Setting it to unlimited resets the count. Limits and counters persist per thread under `$XDG_STATE_HOME/codex-native/budgets`. A reached cap stops further local sends until you raise or clear it. This relies on reported token totals including input and output. A model call or handoff can overshoot. An old thread without a baseline starts with its first reported call. This local control needs the window open and cannot enforce a billing ceiling, control a separate client, stop phone-originated work or measure ChatGPT web chats.
+The stopper follows the account window, so work in other chats can also trip it. The client checks incoming updates and refreshes the account reading every 15 seconds while a stopper is set. A missing reading for the saved window blocks further local sends until it returns or you clear the stopper.
+
+Token tracking begins when enabled. Raising a cap keeps the count. Setting it to zero resets it. Without a baseline, the first reported model call starts the count. Floors, limits and counters persist per thread under `$XDG_STATE_HOME/codex-native/budgets`. Reports can lag, and an in-flight call or handoff may overshoot. This is a local stop control, so keep the window open. It cannot enforce a billing ceiling, control a separate client, stop phone-originated work or measure ChatGPT web chats.
 
 ![A per-chat budget selected on the right edge](screenshots/budget.png)
 
@@ -136,11 +151,15 @@ Only enable the tool for sites you trust. The browser checks labels and form typ
 
 ## Phone access
 
-**Remote → Enable → Pair phone** uses the installed server's experimental remote control and pairing calls. Scan the QR code privately with your own phone while signed into the same ChatGPT account and workspace. Complete any verification on the phone. Keep this client open and the computer awake. Closing the panel leaves access enabled. Use **Disable** to stop it. A paired device may have access to local chats, files and tools. Keep pairing codes private.
+Turn on **Remote** and select **Pair phone**. Scan the QR code privately with your own phone while signed into the same ChatGPT account and workspace. Complete verification on the phone. Keep Codex Native open and the computer awake. A paired device may have access to local chats, files and tools. Keep pairing codes private.
 
-The native client requests session-only host access, starts with access off and does not create its own network listener. Linux hosting is experimental. OpenAI's [Remote connections guide](https://learn.chatgpt.com/docs/remote-connections) lists macOS and Windows hosts. Availability depends on your backend, account and workspace. The QR flow was checked with synthetic pairing data. Actual ChatGPT mobile pairing on Linux is unverified.
+Remote starts off. The switch is remembered separately for each account and workspace when the server supplies both identifiers. Otherwise the panel shows that the choice lasts for the session. The client asks the installed server to host while the window is open. It does not install a listener or a background daemon. Turn the switch off to stop future launches from enabling Remote.
+
+**Another server already online (HTTP 409)** means another Codex host is using this connection. Turn off Remote there or close that host. The server retries automatically. Linux hosting is experimental. Availability depends on your backend, account and workspace. The QR flow, persistence and conflict handling were tested with synthetic data. Live ChatGPT mobile pairing remains unverified.
 
 ## Implementation and verification
+
+The screenshots use synthetic conversations and local sample files on an offscreen display. The app icon is an original Dither Press terminal bubble. The installed launcher uses an SVG and portable windows embed multiple raster sizes.
 
 The client prefers the installed desktop backend at `/usr/lib/chatgpt/resources/codex`, then `codex` on PATH. Set `CODEX_NATIVE_BIN` to an absolute executable path to override it. The desktop reference was package 26.1218.51550 with Codex 0.180.0-alpha.5.1. The native client identifies itself as `codex_native`. It uses the [Codex app server](https://developers.openai.com/codex/app-server/) via standard input and output, including thread listing, loading, resuming, streaming, steering and interruption. The server loads normal project instructions and configuration. The client supplies no replacement base or developer prompt.
 

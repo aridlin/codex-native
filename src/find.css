@@ -1,0 +1,7 @@
+.chat-find {background:#0b2d1d; border-left:3px solid #86ee76; padding:2px 6px;}
+.chat-find entry {background:#031c10; border:1px solid #216c41; padding:2px 7px; min-height:24px;}
+.chat-find entry:focus-within {border-color:#86ee76;}
+.chat-find entry placeholder {color:#abcbab;}
+.chat-find button {min-height:22px; min-width:20px; padding:2px 6px; color:#86ee76;}
+.chat-find button:disabled {color:#799d82;}
+.chat-find label {font-size:12px; color:#abcbab;}

@@ -1,3 +1,7 @@
+mod alerts;
+mod app_icon;
+mod receipts;
+use alerts::Alert;
 mod attachments;
 mod browser;
 mod budget;
@@ -5,13 +9,19 @@ mod catalog;
 mod chat;
 mod chat_export;
 mod commands;
+mod find;
+mod flow;
+mod icons;
 mod inbox;
 mod library;
+mod management;
+mod preferences;
 mod press;
 mod preview;
 mod questions;
 mod remote;
 mod reviews;
+mod scroll;
 mod usage;
 use reviews::{Action as Choice, Review};
 mod server;
@@ -32,6 +42,7 @@ use ui::{Ui, content};
 
 type Sender = UnboundedSender<Event>;
 enum Event {
+    Viewed,
     Chat(chat::Input),
     Web(u64, chat::Action, Value),
     Catalog(u64, Result<Vec<Value>, String>),
@@ -41,10 +52,14 @@ enum Event {
     BlankCanvas,
     Canvas(String, String),
     ReadImage(String, String, u32, u64),
-    UsageTick,
+    UsageTick(bool),
+    Manage(management::Action),
+    Flow(flow::Action),
+    Preferences,
+    RemoteConflict,
     Answer(Value, Value),
-    SetLimit(Option<u64>),
-    BudgetSettings(u32, u64, Option<u64>, u32),
+    Reserve(Option<usage::Reserve>),
+    BudgetSettings(u32, Option<usage::Reserve>, Option<u64>, u32),
     BudgetExpired(u64),
     Search,
     Automatic,
@@ -70,6 +85,9 @@ fn emit(tx: &Sender, e: Event) {
     let _ = tx.unbounded_send(e);
 }
 enum Request {
+    Read(u64, String, String),
+    Manage(management::Request),
+    Flow(u64),
     Remote(remote::Request),
     Init,
     Compact,
@@ -111,6 +129,7 @@ struct Client {
     index_serial: u64,
     importing: bool,
     inbox: inbox::Inbox,
+    receipts: receipts::Receipts,
     web: chat::Web,
     chats: Vec<Value>,
     models: Vec<Value>,
@@ -132,6 +151,8 @@ struct Client {
     incoming: bool,
     turn: Option<String>,
     phase: Phase,
+    flow: flow::State,
+    prefs: preferences::Preferences,
     settings: budget::Settings,
     budget: budget::Budget,
     handoff: Option<u64>,
@@ -143,17 +164,24 @@ impl Client {
         let mut log = Transcript::new(ui.transcript.clone());
         log.context(None, &tx);
         let timer = tx.clone();
-        glib::timeout_add_seconds_local(300, move || {
+        let mut ticks = 0;
+        glib::timeout_add_seconds_local(15, move || {
             if timer.is_closed() {
                 return glib::ControlFlow::Break;
             }
-            emit(&timer, Event::UsageTick);
+            ticks = (ticks + 1) % 20;
+            emit(&timer, Event::UsageTick(ticks == 0));
             glib::ControlFlow::Continue
         });
         let path = String::new();
         ui.project(&path);
+        let prefs = preferences::Preferences::load();
+        ui.review.set_selected(u32::from(prefs.manual));
         let mut c = Self {
             ui,
+            prefs,
+            receipts: receipts::Receipts::default(),
+            flow: flow::State::default(),
             tx,
             server,
             log,
@@ -208,7 +236,7 @@ impl Client {
     }
     fn list(&mut self, more: bool) {
         self.latest += 1;
-        let mut params = json!({"limit":40,"archived":false,"currentAccountOnly":true,"modelProviders":[],"sortKey":"updated_at"});
+        let mut params = json!({"limit":40,"archived":self.inbox.archived,"currentAccountOnly":true,"modelProviders":[],"sortKey":"updated_at"});
         let query = self.ui.search.text().trim().to_owned();
         if self.inbox.query != query {
             self.inbox.reset_page(query.clone());
@@ -247,10 +275,9 @@ impl Client {
         let enabled = !self.web.active;
         let s = &self.settings;
         let b = &self.budget;
-        u.usage.display(s.display);
-        u.usage.budget(b.limit, b.used, s.max, enabled);
+        u.usage.configure(s.display, b.reserve, enabled);
         u.workspaces
-            .set_budget(s.mode, s.max, b.limit, b.used, enabled, s.display);
+            .set_budget(s.mode, u.usage.meter(), b.limit, b.used, enabled, s.display);
         u.list.set_sensitive(idle);
         u.new.set_sensitive(idle);
         u.folder.set_sensitive(idle && self.id.is_none());
@@ -274,6 +301,7 @@ impl Client {
 
         u.send.set_sensitive(
             busy || (available
+                && !self.blocked()
                 && u.attachments.ready()
                 && (!content(&u.prompt).trim().is_empty() || !u.attachments.is_empty())),
         );
@@ -284,13 +312,17 @@ impl Client {
             "Send  ·  Enter     New line  ·  Shift+Enter"
         }));
         self.web_sync();
+        self.flow_sync();
+        self.management_sync();
     }
     fn reset(&mut self) {
+        self.receipts.reset_view();
         self.web.clear();
         self.active_model.clear();
         self.plan_sent = false;
         self.compacting = false;
         self.ui.plan.set_active(false);
+        self.ui.mode.set_selected(0);
         self.ui.questions.drain();
         self.budget = budget::Budget::draft();
         self.handoff = None;
@@ -339,7 +371,13 @@ impl Client {
         self.ui
             .effort
             .set_model(Some(&gtk::StringList::new(&names)));
-        self.ui.effort.set_selected(0);
+        let key = self
+            .model()
+            .and_then(|m| m["model"].as_str())
+            .unwrap_or_default();
+        self.ui
+            .effort
+            .set_selected(self.prefs.effort_index(key, &self.efforts));
     }
     fn command(&mut self, cmd: commands::Command) -> bool {
         use commands::Command;
@@ -376,8 +414,8 @@ impl Client {
             }
             Command::Compact => {
                 self.ui.prompt.buffer().set_text("");
-                if self.budget.blocked() {
-                    self.ui.message(budget::REACHED, true);
+                if self.blocked() {
+                    self.ui.message(self.budget_notice(), true);
                 } else if self.attached && self.id.is_some() {
                     self.compacting = true;
                     self.phase = Phase::Starting;
@@ -408,8 +446,8 @@ impl Client {
         {
             return;
         }
-        if self.budget.blocked() {
-            self.ui.message(budget::REACHED, true);
+        if self.blocked() {
+            self.ui.message(self.budget_notice(), true);
             return;
         }
         self.staged = content(&self.ui.prompt);
@@ -434,6 +472,9 @@ impl Client {
             self.ui.message("Project folder is unavailable.", true);
             return;
         }
+        self.begin_turn();
+    }
+    fn begin_turn(&mut self) {
         self.phase = Phase::Starting;
         self.ui.message("Starting…", false);
         if !self.attached {
@@ -460,6 +501,10 @@ impl Client {
         }
     }
     fn start_turn(&mut self) {
+        if self.blocked() {
+            self.finish();
+            return;
+        }
         let model = self.model().and_then(|m| m["model"].as_str());
         let effort = self
             .efforts
@@ -493,7 +538,10 @@ impl Client {
                 return;
             }
         }
-        if self.retrying.is_none() {
+        if !self.flow_prepare(&mut args) {
+            return;
+        }
+        if self.flow.launch.is_none() && self.retrying.is_none() {
             self.ui.attachments.append_to(&mut args);
         }
         self.request(Request::Turn, "turn/start", args);
@@ -515,7 +563,9 @@ impl Client {
         if let Some(model) = self.model().and_then(|m| m["model"].as_str()) {
             self.active_model = model.to_owned();
         }
-        if let Some(review) = self.retrying.take() {
+        if self.flow_running() {
+            // The queued input owns its files and must not clear the live draft.
+        } else if let Some(review) = self.retrying.take() {
             self.reviews.grant(&review);
             // Keep any separately composed draft private during a retry.
             let files = review
@@ -542,8 +592,10 @@ impl Client {
         self.staged.clear();
         self.ui.message("Working…", false);
         self.ui.bottom();
+        self.enforce();
     }
     fn finish(&mut self) {
+        self.flow.finish();
         self.compacting = false;
         self.ui.questions.drain();
         self.handoff = None;
@@ -558,14 +610,43 @@ impl Client {
         }
         self.draw_reviews();
         self.ui.message(
-            if self.budget.blocked() {
-                budget::REACHED
+            if self.blocked() {
+                self.budget_notice()
             } else {
                 ""
             },
             false,
         );
-        self.ui.prompt.grab_focus();
+        // An asynchronous finish must not pull the reader out of Find or search.
+        if !gtk::prelude::GtkWindowExt::focus(&self.ui.window).is_some_and(|f| {
+            f.is::<gtk::Entry>()
+                || f.ancestor(gtk::Entry::static_type()).is_some()
+                || f.ancestor(gtk::SearchEntry::static_type()).is_some()
+                || f.is::<gtk::TextView>()
+        }) {
+            self.ui.prompt.grab_focus();
+        }
+    }
+    fn blocked(&self) -> bool {
+        if self.web.active {
+            return false;
+        }
+        let mut meter = self.ui.usage.meter();
+        meter.reserve = self.budget.reserve;
+        self.budget.blocked() || meter.reached()
+    }
+    fn budget_notice(&self) -> &'static str {
+        if self.budget.blocked() {
+            budget::REACHED
+        } else if self
+            .budget
+            .reserve
+            .is_some_and(|r| self.ui.usage.meter().lookup(r.window).is_none())
+        {
+            "Waiting for account usage · refresh or clear the stopper"
+        } else {
+            "Stopper reached · drag it lower or to the bottom to clear"
+        }
     }
     fn save_budget(&self) {
         if let Some(id) = &self.id
@@ -575,13 +656,14 @@ impl Client {
                 .message(&format!("Chat budget only applied in memory · {e}"), true);
         }
     }
-    fn limit(&mut self, limit: Option<u64>) {
-        if self.budget.limit == limit {
+    fn limit(&mut self, limit: Option<u64>, reserve: Option<usage::Reserve>) {
+        if self.budget.limit == limit && self.budget.reserve == reserve {
             return;
         }
-        let blocked = self.budget.blocked();
+        let blocked = self.blocked();
         self.budget.set(limit);
-        if !self.budget.blocked() {
+        self.budget.reserve = reserve;
+        if !self.blocked() {
             self.handoff = None;
             if blocked {
                 self.ui.message(
@@ -611,9 +693,10 @@ impl Client {
         self.reviews.clear();
         self.draw_reviews();
         self.ui.questions.drain();
+        self.flow.pause();
         self.phase = Phase::Stopping;
         self.ui.message(
-            if self.budget.blocked() {
+            if self.blocked() {
                 "Chat budget reached · stopping…"
             } else {
                 "Stopping…"
@@ -627,20 +710,36 @@ impl Client {
         );
     }
     fn expire(&mut self, serial: u64) {
-        if self.handoff == Some(serial) && self.budget.blocked() {
+        if self.handoff == Some(serial) && self.blocked() {
             self.interrupt();
         }
     }
+    fn usage_changed(&mut self, was_blocked: bool) {
+        if was_blocked
+            && !self.blocked()
+            && self.phase == Phase::Idle
+            && (self.ui.status.text().starts_with("Stopper reached")
+                || self
+                    .ui
+                    .status
+                    .text()
+                    .starts_with("Waiting for account usage"))
+        {
+            self.ui.message("", false);
+        }
+        self.enforce();
+    }
     fn enforce(&mut self) {
-        if !self.budget.blocked() || self.handoff.is_some() || self.incoming {
+        if !self.blocked() || self.handoff.is_some() || self.incoming {
             return;
         }
         if self.phase != Phase::Running {
             if self.phase == Phase::Idle {
-                self.ui.message(budget::REACHED, false);
+                self.ui.message(self.budget_notice(), false);
             }
             return;
         }
+        Alert::Limit.send(&self.ui.window);
         let Some((secs, note)) = self.settings.handoff() else {
             return self.interrupt();
         };
@@ -668,13 +767,18 @@ impl Client {
     }
     fn event(&mut self, e: Event) {
         match e {
+            Event::Viewed => self.viewed(),
             Event::Chat(input) => self.chat_input(input),
             Event::Web(serial, op, data) => self.web_reply(serial, op, data),
             Event::ChoosePreview => self.choose_file(false),
             Event::Preview(path) => self.ui.preview.open(path),
             Event::Canvas(lang, text) => self.ui.preview.canvas(lang, text),
             Event::BlankCanvas => self.ui.preview.reopen(),
-            Event::UsageTick => self.usage_read(),
+            Event::UsageTick(full) if full || self.budget.reserve.is_some() => self.usage_read(),
+            Event::Manage(a) => self.manage(a),
+            Event::Flow(a) => self.flow_action(a),
+            Event::Preferences => self.preferences_changed(),
+            Event::RemoteConflict => self.ui.remote.conflict(),
             Event::Answer(id, result)
                 if self.phase == Phase::Running && self.ui.questions.resolve(&id) =>
             {
@@ -682,13 +786,15 @@ impl Client {
                 self.server.send(json!({"id":id,"result":result}));
                 self.ui.message("Working…", false);
             }
-            Event::SetLimit(limit) if !self.web.active => self.limit(limit),
-            Event::BudgetSettings(mode, max, limit, display) => {
-                self.settings = budget::Settings { mode, max, display };
+            Event::Reserve(r) if !self.web.active => self.limit(self.budget.limit, r),
+            Event::BudgetSettings(mode, reserve, limit, display) => {
+                self.settings = budget::Settings { mode, display };
                 if !self.web.active {
-                    self.limit(limit);
+                    self.limit(limit, reserve);
                 }
-                self.ui.usage.display(display);
+                self.ui
+                    .usage
+                    .configure(display, self.budget.reserve, !self.web.active);
                 self.ui
                     .account
                     .set_tooltip_text(Some(&self.ui.usage.summary()));
@@ -804,6 +910,7 @@ impl Client {
             {
                 self.reset()
             }
+            Event::Send if self.phase == Phase::Running => self.flow_action(flow::Action::Steer),
             Event::Send => self.send(),
             Event::Action if self.phase == Phase::Running => self.interrupt(),
             Event::Action => self.send(),
@@ -830,7 +937,10 @@ impl Client {
                 self.web_render(true);
             }
             Event::Older if self.phase == Phase::Idle => self.history(true),
-            Event::Model => self.efforts(),
+            Event::Model => {
+                self.efforts();
+                self.preferences_changed();
+            }
             Event::Automatic if self.phase == Phase::Idle && self.id.is_none() => {
                 self.path.clear();
                 self.automatic = true;
@@ -842,6 +952,9 @@ impl Client {
                 self.ui.project(&self.path);
             }
             Event::Open(index) if self.phase == Phase::Idle && index < self.chats.len() => {
+                if self.archived_open(index) {
+                    return;
+                }
                 let row = self.chats[index].clone();
                 if !inbox::web(&row) && !self.ready {
                     self.ui
@@ -858,6 +971,7 @@ impl Client {
                 let thread = string(&row["id"]);
                 self.browser_registered = self.browser_threads.contains(thread);
                 self.id = Some(thread.to_owned());
+                self.receipts.opening(thread);
                 self.budget = budget::Budget::open(thread);
                 self.path = string(&row["cwd"]).into();
                 let path = std::path::Path::new(&self.path);
@@ -886,8 +1000,7 @@ impl Client {
                         self.answer(&mut review, false, true);
                         review.late = true;
                         self.reviews.push(review, &self.tx);
-                        if !self.incoming && self.phase == Phase::Running && !self.budget.blocked()
-                        {
+                        if !self.incoming && self.phase == Phase::Running && !self.blocked() {
                             self.steer(None);
                         }
                     } else {
@@ -919,6 +1032,10 @@ impl Client {
     }
     fn response(&mut self, req: Request, v: &Value) {
         match &req {
+            Request::Read(n, id, rev) => {
+                self.read_reply(*n, id, rev, &v["result"]);
+                return;
+            }
             Request::BudgetSteer(serial) => {
                 if !v["error"].is_null() {
                     self.expire(*serial);
@@ -940,7 +1057,9 @@ impl Client {
             Request::Usage(_) => {
                 let data = &v["result"];
                 if !data.is_null() {
+                    let was_blocked = self.blocked();
                     self.ui.usage.snapshot(data);
+                    self.usage_changed(was_blocked);
                     self.ui
                         .account
                         .set_tooltip_text(Some(&self.ui.usage.summary()));
@@ -955,6 +1074,14 @@ impl Client {
                 return;
             }
             _ => {}
+        }
+        if let Request::Manage(op) = req {
+            self.managed(op, v);
+            return;
+        }
+        if let Request::Flow(n) = req {
+            self.flow_reply(n, v);
+            return;
         }
         if let Request::Remote(op) = req {
             self.ui.remote.response(op, v);
@@ -1000,6 +1127,10 @@ impl Client {
                     return;
                 }
                 Request::Stop(..) if self.turn.is_some() => self.phase = Phase::Running,
+                Request::History(false) => {
+                    self.receipts.reset_view();
+                    self.finish();
+                }
                 _ => self.finish(),
             }
             self.ui.message(error, true);
@@ -1007,7 +1138,13 @@ impl Client {
         }
         let r = &v["result"];
         match req {
-            Request::Remote(_) | Request::Usage(_) | Request::Image(..) | Request::Steer { .. } => {
+            Request::Read(..)
+            | Request::Manage(_)
+            | Request::Flow(_)
+            | Request::Remote(_)
+            | Request::Usage(_)
+            | Request::Image(..)
+            | Request::Steer { .. } => {
                 unreachable!()
             }
             Request::Init => {
@@ -1017,9 +1154,9 @@ impl Client {
                 self.account_read();
                 self.list(false);
                 self.request(Request::Models, "model/list", json!({}));
-                emit(&self.tx, Event::Remote(remote::Action::Read));
             }
             Request::Account(_) => {
+                self.ui.remote.account(r);
                 self.ui.usage.plan(string(&r["account"]["planType"]));
                 self.identity = json!({"account":{"type":r["account"]["type"]},"userId":r["userId"],"workspaceRouting":{"chatgptAccountId":r["workspaceRouting"]["chatgptAccountId"]}});
                 self.desktop_read();
@@ -1045,15 +1182,19 @@ impl Client {
                         .map(|m| m["displayName"].as_str().unwrap_or(string(&m["model"]))),
                 );
                 self.ui.model.set_model(Some(&gtk::StringList::new(&names)));
-                self.ui.model.set_selected(0);
+                let choice = self.prefs.model_index(&self.models);
+                self.ui.model.set_selected(choice);
+                self.efforts();
             }
             Request::List(_, more) => {
                 if !more {
                     self.inbox.codex.clear();
                 }
+                self.receipts.page(r);
                 self.inbox.codex.extend_from_slice(items(&r["data"]));
                 self.cursor = r["nextCursor"].clone();
                 self.render_list();
+                self.viewed();
             }
             Request::History(more) => {
                 if items(&r["data"])
@@ -1079,6 +1220,7 @@ impl Client {
                 }
                 self.older = r["nextCursor"].clone();
                 self.finish();
+                self.viewed();
             }
             Request::Attach => {
                 if let Err(msg) =
@@ -1127,7 +1269,7 @@ impl Client {
                 self.plan_sent = r["collaborationMode"]["mode"] == "plan";
                 let new_chat = self.id.is_none();
                 self.id = Some(id.to_owned());
-                if new_chat && self.budget.limit.is_some() {
+                if new_chat && (self.budget.limit.is_some() || self.budget.reserve.is_some()) {
                     self.save_budget();
                 }
                 self.attached = true;
@@ -1141,7 +1283,10 @@ impl Client {
     }
     fn notify(&mut self, m: &str, p: &Value) {
         if m == "account/rateLimits/updated" {
+            let was_blocked = self.blocked();
             self.ui.usage.update(p);
+            self.usage_changed(was_blocked);
+            self.sync();
             self.ui
                 .account
                 .set_tooltip_text(Some(&self.ui.usage.summary()));
@@ -1154,6 +1299,10 @@ impl Client {
                 limit: 40,
                 ..Default::default()
             };
+            self.receipts = Default::default();
+            self.ui.remote.account(&Value::Null);
+            self.reset_management();
+            self.flow = flow::State::default();
             self.web.disconnect();
             if self.phase == Phase::Idle {
                 self.reset();
@@ -1166,14 +1315,23 @@ impl Client {
             self.sync();
             return;
         }
+        if m == "thread/readState/changed" {
+            let id = string(&p["threadId"]);
+            self.receipts.update(id, &p["readState"]);
+            self.repaint_receipt(false, id);
+            self.viewed();
+            return;
+        }
         if m == "remoteControl/status/changed" {
             self.ui.remote.status(p);
             return;
         }
-        if self.ui.remote.connected()
-            && (m == "thread/started"
-                || (m == "turn/completed" && self.id.as_deref() != p["threadId"].as_str()))
-        {
+        if m == "turn/completed" && self.id.as_deref() != p["threadId"].as_str() {
+            self.completed(p, false);
+            self.list(false);
+            return;
+        }
+        if self.ui.remote.connected() && m == "thread/started" {
             self.list(false);
             return;
         }
@@ -1238,8 +1396,7 @@ impl Client {
             }
             return;
         }
-        let adj = self.ui.history.vadjustment();
-        let near = adj.upper() - adj.page_size() - adj.value() < 90.;
+
         let i = &p["item"];
         match m {
             "item/agentMessage/delta" | "item/plan/delta" => {
@@ -1276,10 +1433,11 @@ impl Client {
                     .message(&format!("Auto review · {status}"), status != "approved");
             }
             "turn/completed" => {
-                self.finish();
+                self.completed(p, true);
+                self.flow_complete(p);
                 if let Some(err) = p["turn"]["error"]["message"].as_str() {
                     self.ui.message(err, true);
-                } else if !self.budget.blocked() && p["turn"]["status"] == "interrupted" {
+                } else if !self.blocked() && p["turn"]["status"] == "interrupted" {
                     self.ui.message("Stopped", false);
                 }
                 self.list(false);
@@ -1289,9 +1447,6 @@ impl Client {
         }
         if self.handoff.is_some() && self.phase == Phase::Running {
             self.ui.message("Chat budget reached · wrapping up…", false);
-        }
-        if near {
-            self.ui.bottom();
         }
     }
     fn approval(&mut self, m: &str, id: &Value, p: &Value) {
@@ -1305,8 +1460,6 @@ impl Client {
             return;
         }
         if m == "item/tool/requestUserInput" {
-            let adj = self.ui.history.vadjustment();
-            let pinned = adj.upper() - adj.page_size() - adj.value() < 40.;
             if !active
                 || self.phase != Phase::Running
                 || self.handoff.is_some()
@@ -1314,17 +1467,8 @@ impl Client {
             {
                 self.server
                     .send(json!({"id":id,"result":questions::skip()}));
-            } else if pinned {
-                // The question changes the viewport height on the next layout.
-                // Follow only when the reader was already at the bottom.
-                let first = std::cell::Cell::new(true);
-                self.ui.history.add_tick_callback(move |_, _| {
-                    if first.take() {
-                        return glib::ControlFlow::Continue;
-                    }
-                    adj.set_value((adj.upper() - adj.page_size()).max(0.));
-                    glib::ControlFlow::Break
-                });
+            } else {
+                Alert::Question.send(&self.ui.window);
             }
             return;
         }
@@ -1440,13 +1584,14 @@ impl Client {
         self.reviews.render(&self.ui.approvals, &self.tx);
     }
     fn offer(&mut self, mut review: Review) {
-        if self.budget.blocked() && !self.incoming {
+        if self.blocked() && !self.incoming {
             self.answer(&mut review, false, false);
         } else if !self.incoming && self.reviews.consume(&review) {
             self.answer(&mut review, true, false);
         } else if self.reviews.deferred(&review) {
             self.answer(&mut review, false, true);
         } else {
+            Alert::Approval.send(&self.ui.window);
             self.reviews.push(review, &self.tx);
             self.draw_reviews();
         }
@@ -1488,9 +1633,9 @@ impl Client {
         );
     }
     fn retry(&mut self, r: Review) {
-        if self.budget.blocked() {
+        if self.blocked() {
             self.reviews.push(r, &self.tx);
-            self.ui.message(budget::REACHED, true);
+            self.ui.message(self.budget_notice(), true);
             return;
         }
         if self.incoming
@@ -1525,6 +1670,7 @@ fn main() -> glib::ExitCode {
     app.connect_activate(|app| {
         let (tx, mut rx) = mpsc::unbounded();
         let ui = Ui::new(app, &tx);
+        app_icon::mount(&ui.window);
         ui.window.present();
         updates::start(&ui.window);
         ui.prompt.grab_focus();

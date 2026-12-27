@@ -1,5 +1,5 @@
-// Left rail is reported account usage. The independent right rail is a
-// per-conversation token budget. Only releasing the drag commits its value.
+// The right edge is the remaining account window. Its stopper is an absolute
+// percentage to preserve while this conversation is running.
 use crate::{Event, Sender, emit};
 use gtk::{
     accessible::{Property, State},
@@ -10,9 +10,9 @@ use serde_json::Value;
 use std::{cell::Cell, rc::Rc};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-struct Window {
-    used: u32,
-    minutes: Option<i64>,
+pub struct Window {
+    pub used: u32,
+    pub minutes: Option<i64>,
     reset: Option<i64>,
 }
 
@@ -35,7 +35,10 @@ impl Window {
         })
     }
 
-    fn detail(self, fallback: &str) -> String {
+    pub fn left(self) -> u32 {
+        100u32.saturating_sub(self.used)
+    }
+    pub fn detail(self, fallback: &str) -> String {
         let duration = match self.minutes {
             Some(10080) => "Weekly".to_owned(),
             Some(1440) => "Daily".to_owned(),
@@ -44,7 +47,7 @@ impl Window {
             Some(n) => format!("{n} min"),
             None => fallback.to_owned(),
         };
-        let mut line = format!("{duration} · {}% used", self.used);
+        let mut line = format!("{duration} · {}% left", self.left());
         if let Some(time) = self
             .reset
             .and_then(|t| glib::DateTime::from_unix_local(t).ok())
@@ -111,7 +114,7 @@ fn main_slot(values: Readings, pro: bool, mode: u32) -> usize {
         (None, Some(second)) if second < 10080 => 0,
         _ => 1,
     };
-    if mode == 1 || (mode == 0 && pro) {
+    if matches!(mode, 1 | 2) || (mode == 0 && pro) {
         weekly
     } else {
         1 - weekly
@@ -119,231 +122,253 @@ fn main_slot(values: Readings, pro: bool, mode: u32) -> usize {
 }
 
 fn show_both(mode: u32, pro: bool) -> bool {
-    mode == 2 || (mode == 0 && !pro)
+    matches!(mode, 2 | 4) || (mode == 0 && !pro)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reserve {
+    pub left: u32,
+    pub window: i64,
+}
+impl Reserve {
+    pub fn parse(v: &Value) -> Option<Self> {
+        let left = v["left"].as_u64().filter(|n| (1..=100).contains(n))? as u32;
+        Some(Self {
+            left,
+            window: v["window"].as_i64()?,
+        })
+    }
+    pub fn data(self) -> Value {
+        serde_json::json!({"left":self.left,"window":self.window})
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct Meter {
+    values: Readings,
+    pro: bool,
+    pub reserve: Option<Reserve>,
+}
+impl Meter {
+    fn key(&self, id: usize) -> i64 {
+        self.values[id]
+            .and_then(|w| w.minutes)
+            .unwrap_or(-(id as i64) - 1)
+    }
+    pub fn right(&self, mode: u32) -> Option<(Window, i64)> {
+        let id = main_slot(self.values, self.pro, mode);
+        Some((self.values[id]?, self.key(id)))
+    }
+    pub fn lookup(&self, key: i64) -> Option<Window> {
+        (0..2)
+            .find(|&i| self.key(i) == key)
+            .and_then(|i| self.values[i])
+    }
+    fn current(&self, mode: u32) -> (usize, Option<Window>) {
+        if let Some(r) = self.reserve {
+            if let Some(i) = (0..2).find(|&i| self.values[i].is_some() && self.key(i) == r.window) {
+                return (i, self.values[i]);
+            }
+            return (0, None);
+        }
+        let i = main_slot(self.values, self.pro, mode);
+        (i, self.values[i])
+    }
+    pub fn reached(self) -> bool {
+        self.reserve
+            .is_some_and(|r| self.current(0).1.is_none_or(|v| v.left() <= r.left))
+    }
+}
 pub struct Usage {
-    values: Cell<Readings>,
-    displayed: Rc<Cell<Readings>>,
+    meter: Cell<Meter>,
     mode: Cell<u32>,
-    pro: Cell<bool>,
+    left: Rc<Cell<Option<Window>>>,
     account: gtk::DrawingArea,
     slider: Rc<Slider>,
 }
-
 impl Usage {
     pub fn new(tx: &Sender) -> Self {
-        let values = Rc::new(Cell::new([None; 2]));
         let area = gtk::DrawingArea::new();
-        area.set_content_width(10);
+        area.set_content_width(11);
         area.set_halign(gtk::Align::Start);
         area.set_valign(gtk::Align::Fill);
         area.set_accessible_role(gtk::AccessibleRole::Meter);
         area.update_property(&[
-            Property::Label("Codex usage"),
+            Property::Label("Account allowance remaining"),
             Property::ValueMin(0.),
             Property::ValueMax(100.),
         ]);
-        let state = values.clone();
+        let left = Rc::new(Cell::new(None::<Window>));
+        let state = left.clone();
         area.set_draw_func(move |_, c, w, h| {
-            let [primary, secondary]: Readings = state.get();
-            draw(
-                c,
-                w,
-                h,
-                primary.map(|v| v.used as f64),
-                primary.is_some_and(|v| v.used >= 100),
-                false,
-            );
-            if let Some(window) = secondary {
-                let y = position(h, window.used);
-                c.move_to(0., y - 6.);
-                c.line_to(9., y);
-                c.line_to(0., y + 6.);
-                c.close_path();
-                c.set_line_width(2.);
+            if let Some(v) = state.get() {
+                draw(c, w, h, Some(v.left() as f64), v.left() <= 5, false);
+            } else {
                 c.set_source_rgb(0.012, 0.11, 0.063);
-                let _ = c.stroke_preserve();
-                c.set_source_rgb(1., 0.57, 0.51);
-                let _ = c.fill();
+                let _ = c.paint();
             }
         });
-        let usage = Self {
-            values: Cell::default(),
-            displayed: values,
-            mode: Cell::new(0),
-            pro: Cell::new(false),
+        let result = Self {
+            meter: Cell::default(),
+            mode: Cell::default(),
+            left,
             account: area,
             slider: Slider::new(tx),
         };
-        usage.unavailable();
-        usage
+        result.refresh();
+        result
     }
-
     pub fn mount(&self, parent: &gtk::Overlay) {
         parent.add_overlay(&self.account);
         parent.add_overlay(&self.slider.area);
         parent.add_overlay(&self.slider.tip);
     }
-
-    pub fn budget(&self, limit: Option<u64>, used: u64, max: u64, enabled: bool) {
-        let next = Budget {
-            limit,
-            used,
-            max,
-            enabled: enabled && max > 0,
-        };
-        if self.slider.committed.replace(next) != next {
-            if !next.enabled {
-                self.slider.drag.set(None);
-            }
-            self.slider.refresh();
-        }
+    pub fn meter(&self) -> Meter {
+        self.meter.get()
     }
-
-    pub fn display(&self, mode: u32) {
-        let mode = if mode <= 3 { mode } else { 0 };
-        if self.mode.replace(mode) != mode {
-            self.refresh();
+    pub fn configure(&self, mode: u32, reserve: Option<Reserve>, enabled: bool) {
+        let mut m = self.meter();
+        if self.mode.get() == mode && m.reserve == reserve && self.slider.allowed.get() == enabled {
+            return;
         }
+        m.reserve = reserve;
+        self.meter.set(m);
+        self.mode.set(mode);
+        self.slider.allowed.set(enabled);
+        self.refresh();
     }
-
     pub fn plan(&self, plan: &str) {
         if !plan.trim().is_empty() {
-            let pro = pro_plan(plan);
-            if self.pro.replace(pro) != pro {
-                self.refresh();
-            }
-        }
-    }
-
-    pub fn snapshot(&self, data: &Value) {
-        self.values.set(readings(data, [None; 2]));
-        if let Some(plan) = reported_plan(data) {
-            self.pro.set(pro_plan(plan));
-        }
-        self.refresh();
-    }
-
-    pub fn update(&self, data: &Value) {
-        let old = self.values.get();
-        let next = readings(data, old);
-        let pro = reported_plan(data)
-            .map(pro_plan)
-            .unwrap_or_else(|| self.pro.get());
-        if self.pro.replace(pro) != pro || old != next {
-            self.values.set(next);
+            let mut m = self.meter();
+            m.pro = pro_plan(plan);
+            self.meter.set(m);
             self.refresh();
         }
     }
-
-    pub fn unavailable(&self) {
-        self.values.set([None; 2]);
-        self.pro.set(false);
+    pub fn snapshot(&self, data: &Value) {
+        let mut m = self.meter();
+        m.values = readings(data, [None; 2]);
+        if let Some(plan) = reported_plan(data) {
+            m.pro = pro_plan(plan);
+        }
+        self.meter.set(m);
         self.refresh();
     }
-
+    pub fn update(&self, data: &Value) {
+        let mut m = self.meter();
+        m.values = readings(data, m.values);
+        if let Some(plan) = reported_plan(data) {
+            m.pro = pro_plan(plan);
+        }
+        self.meter.set(m);
+        self.refresh();
+    }
+    pub fn unavailable(&self) {
+        let mut m = self.meter();
+        m.values = [None; 2];
+        m.pro = false;
+        self.meter.set(m);
+        self.refresh();
+    }
     pub fn summary(&self) -> String {
-        let values = self.values.get();
-        let first = main_slot(values, self.pro.get(), self.mode.get());
-        let mark = if show_both(self.mode.get(), self.pro.get()) {
-            "Triangle"
+        let m = self.meter();
+        let (right, displayed) = m.current(self.mode.get());
+        let mut lines = vec!["Account allowance".to_owned()];
+        if let Some(w) = displayed {
+            lines.push(format!("Right · {}", w.detail("Codex")));
         } else {
-            "Other"
-        };
-        let mut lines = vec!["Codex usage".to_owned()];
-        for (index, label) in [(first, "Hatch"), (1 - first, mark)] {
-            if index != first && values[index].is_none() {
-                continue;
-            }
-            let name = ["Primary", "Secondary"][index];
-            let info = values[index]
-                .map(|w| w.detail(name))
-                .unwrap_or_else(|| format!("{name} · unavailable"));
-            lines.push(format!("{label}  ·  {info}"));
+            lines.push("Right · no reading for this window".into());
+        }
+        if let Some(w) = m.values[1 - right] {
+            let tag = if self.left.get().is_some() {
+                "Left"
+            } else {
+                "Other"
+            };
+            lines.push(format!("{tag} · {}", w.detail("Codex")));
         }
         lines.join("\n")
     }
-
     fn refresh(&self) {
-        let values = self.values.get();
-        let first = main_slot(values, self.pro.get(), self.mode.get());
-        let second = if show_both(self.mode.get(), self.pro.get()) {
-            values[1 - first]
+        let m = self.meter();
+        let (i, account) = m.current(self.mode.get());
+        let second = if show_both(self.mode.get(), m.pro) {
+            m.values[1 - i]
         } else {
             None
         };
-        let next = [values[first], second];
-        self.displayed.set(next);
-        let tip = self.summary();
-        self.account.set_tooltip_text(Some(&tip));
-        if let Some(window) = next[0] {
-            self.account
-                .update_property(&[Property::ValueNow(f64::from(window.used.min(100)))]);
+        self.left.set(second);
+        self.account.set_can_target(second.is_some());
+        self.account
+            .set_tooltip_text(second.map(|_| self.summary()).as_deref());
+        if let Some(v) = second {
+            self.account.update_property(&[
+                Property::ValueNow(f64::from(v.left())),
+                Property::ValueText(&v.detail("Other")),
+            ]);
         } else {
             self.account
                 .reset_property(gtk::AccessibleProperty::ValueNow);
         }
-        self.account.update_property(&[Property::ValueText(&tip)]);
         self.account.queue_draw();
+        let b = Budget {
+            value: account,
+            window: m.reserve.map_or_else(|| m.key(i), |r| r.window),
+            floor: m.reserve.map(|r| r.left),
+            enabled: self.slider.allowed.get() && (account.is_some() || m.reserve.is_some()),
+        };
+        let old = self.slider.committed.replace(b);
+        if !b.enabled || old.window != b.window {
+            self.slider.drag.set(None);
+        }
+        self.slider.refresh();
     }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct Budget {
-    limit: Option<u64>,
-    used: u64,
-    max: u64,
+    value: Option<Window>,
+    window: i64,
+    floor: Option<u32>,
     enabled: bool,
 }
-
 impl Budget {
     fn step(self) -> u32 {
-        self.limit.map_or(100, |limit| {
-            ((u128::from(limit) * 100 + u128::from(self.max) / 2) / u128::from(self.max.max(1)))
-                .clamp(1, 99) as u32
+        self.floor.unwrap_or_default()
+    }
+    fn reserve(self, step: u32) -> Option<Reserve> {
+        (step > 0).then_some(Reserve {
+            left: step.min(100),
+            window: self.window,
         })
     }
-
-    fn tokens(self, step: u32) -> Option<u64> {
-        (step < 100)
-            .then(|| ((u128::from(self.max) * u128::from(step.max(1))).div_ceil(100)) as u64)
-    }
-
     fn caption(self) -> String {
-        match self.limit {
-            None => "Unlimited".to_string(),
-            Some(limit) if limit > self.max => format!("{} tokens · above scale", grouped(limit)),
-            Some(limit) if self.tokens(self.step()) != Some(limit) => {
-                format!("{} tokens · exact limit", grouped(limit))
-            }
-            Some(limit) => format!("{} tokens · {}% of scale", grouped(limit), self.step()),
+        let Some(floor) = self.floor else {
+            return "No stopper · drag up to set one".into();
+        };
+        let Some(w) = self.value else {
+            return "Waiting for account usage · Home to clear".into();
+        };
+        let left = w.left();
+        if floor >= left {
+            return format!("{left}% left · stop now · keep {floor}%");
         }
+        format!(
+            "{left}% left · allow {} points · stop at {floor}%",
+            left - floor
+        )
     }
 }
-
-fn grouped(value: u64) -> String {
-    let digits = value.to_string();
-    let mut result = String::new();
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            result.push(' ');
-        }
-        result.push(c);
-    }
-    result
-}
-
 fn step_at(height: i32, y: f64) -> u32 {
     (100. * (f64::from(height) - 5. - y) / f64::from((height - 10).max(1)))
         .round()
-        .clamp(1., 100.) as u32
+        .clamp(0., 100.) as u32
 }
-
 struct Slider {
     area: gtk::DrawingArea,
     tip: gtk::Label,
     committed: Cell<Budget>,
+    allowed: Cell<bool>,
     // Pointer origin plus current step. This intentionally survives normal
     // app refreshes and token deltas which update the committed value.
     drag: Cell<Option<(f64, u32)>>,
@@ -357,9 +382,9 @@ impl Slider {
         area.set_valign(gtk::Align::Fill);
         area.set_accessible_role(gtk::AccessibleRole::Slider);
         area.update_property(&[
-            Property::Label("Chat token budget"),
+            Property::Label("Stop at this remaining percentage"),
             Property::Orientation(gtk::Orientation::Vertical),
-            Property::ValueMin(1.),
+            Property::ValueMin(0.),
             Property::ValueMax(100.),
         ]);
         let tip = gtk::Label::new(None);
@@ -372,6 +397,7 @@ impl Slider {
             area,
             tip,
             committed: Cell::default(),
+            allowed: Cell::default(),
             drag: Cell::default(),
         });
         let weak = Rc::downgrade(&slider);
@@ -452,11 +478,11 @@ impl Slider {
                 gdk::Key::Down | gdk::Key::Left => step.saturating_sub(1),
                 gdk::Key::Page_Up => step + 10,
                 gdk::Key::Page_Down => step.saturating_sub(10),
-                gdk::Key::Home => 1,
+                gdk::Key::Home | gdk::Key::Delete => 0,
                 gdk::Key::End => 100,
                 _ => return glib::Propagation::Proceed,
             };
-            s.commit(&sender, next.clamp(1, 100));
+            s.commit(&sender, next.clamp(0, 100));
             glib::Propagation::Stop
         });
         slider.area.add_controller(keyboard);
@@ -466,30 +492,29 @@ impl Slider {
     fn shown(&self) -> Budget {
         let mut budget = self.committed.get();
         if let Some((_, step)) = self.drag.get() {
-            budget.limit = budget.tokens(step);
+            budget.floor = budget.reserve(step).map(|r| r.left);
         }
         budget
     }
     fn commit(&self, tx: &Sender, step: u32) {
         let data = self.committed.get();
         if data.enabled && step != data.step() {
-            emit(tx, Event::SetLimit(data.tokens(step)));
+            emit(tx, Event::Reserve(data.reserve(step)));
         }
         self.refresh();
     }
     fn refresh(&self) {
         let b = self.shown();
         let active = self.drag.get().is_some();
-        let summary = if b.enabled {
-            format!(
-                "Chat budget · {}\n{} used · scale {} tokens\nDrag or use ↑ and ↓ · End for unlimited",
-                b.caption(),
-                grouped(b.used),
-                grouped(b.max)
-            )
-        } else {
-            "Chat token budget is available in Codex only".to_owned()
-        };
+        let mut summary = b.value.map_or_else(
+            || "Account usage unavailable".to_string(),
+            |w| w.detail("Codex"),
+        );
+        if b.enabled {
+            summary.push_str(&format!("\n{}\nDrag to set the reserve · Home or bottom to clear\nShared usage across all chats",b.caption()));
+        } else if !self.allowed.get() {
+            summary.push_str("\nStopper available in Codex chats only");
+        }
         self.area.set_focusable(b.enabled);
         self.area.set_cursor_from_name(Some(if b.enabled {
             "ns-resize"
@@ -521,28 +546,19 @@ impl Slider {
     }
     fn paint(&self, c: &cairo::Context, w: i32, h: i32, focus: bool) {
         let b = self.shown();
-        let used = b.enabled.then(|| 100. * b.used as f64 / b.max as f64);
-        let over = b.limit.is_some_and(|limit| b.used >= limit);
+        let over = b
+            .floor
+            .is_some_and(|minimum| b.value.is_some_and(|w| w.left() <= minimum));
         let width = f64::from(w);
-        if b.limit.is_none() && !focus && self.drag.get().is_none() {
-            // Cover the stock hatch on the paper beneath the overlay.
-            c.set_antialias(cairo::Antialias::None);
-            c.set_source_rgb(0.012, 0.11, 0.063);
-            let _ = c.paint();
-            c.translate(width, 0.);
-            c.scale(-1., 1.);
-        } else {
-            draw(c, w, h, used, over, true);
+        draw(c, w, h, b.value.map(|v| f64::from(v.left())), over, true);
+        // Keep the fill visible, but dim the portion below the stopper.
+        if let Some(floor) = b.floor {
+            let y = position(h, floor);
+            c.set_source_rgba(0.012, 0.11, 0.063, 0.48);
+            c.rectangle(0., y, width, f64::from(h) - y);
+            let _ = c.fill();
         }
         if !b.enabled {
-            c.set_source_rgb(0.28, 0.55, 0.37);
-            let y = f64::from(h) / 2.;
-            c.move_to(4., y - 4.);
-            c.line_to(12., y + 4.);
-            c.move_to(4., y + 4.);
-            c.line_to(12., y - 4.);
-            c.set_line_width(2.);
-            let _ = c.stroke();
             return;
         }
         let y = position(h, b.step());
@@ -560,8 +576,8 @@ impl Slider {
         c.set_line_width(2.);
         c.set_source_rgb(0.012, 0.11, 0.063);
         let _ = c.stroke_preserve();
-        if self.drag.get().is_some() {
-            c.set_source_rgb(0.525, 0.933, 0.463);
+        if b.floor.is_some() {
+            c.set_source_rgb(1., 0.66, 0.31);
         } else {
             c.set_source_rgb(0.957, 0.945, 0.851);
         }
@@ -641,7 +657,7 @@ fn draw(c: &cairo::Context, w: i32, h: i32, percent: Option<f64>, alert: bool, r
         }
         rect(x, y - size / 2., size, size);
     }
-    if !right && let Some(y) = cap {
+    if let Some(y) = cap {
         ink();
         rect(0., y - 2., width, 4.);
         paper();
@@ -677,7 +693,7 @@ mod tests {
             })
         );
         assert_eq!(new[1], old[1]);
-        assert_eq!(new[1].unwrap().detail("Secondary"), "Weekly · 0% used");
+        assert_eq!(new[1].unwrap().detail("Secondary"), "Weekly · 100% left");
         let other = json!({"rateLimits":{"limitId":"extra","primary":{"usedPercent":100}}});
         assert_eq!(readings(&other, new), new);
     }
@@ -705,25 +721,39 @@ mod tests {
             assert_eq!(step_at(505, position(505, n)), n);
         }
         assert_eq!(step_at(505, -30.), 100);
-        assert_eq!(step_at(505, 600.), 1);
+        assert_eq!(step_at(505, 600.), 0);
     }
     #[test]
-    fn finite_steps_and_unlimited_round_trip() {
-        let mut budget = Budget {
-            max: 123_450,
-            ..Default::default()
+    fn stopper_tracks_remaining_not_spent() {
+        let w = Window {
+            used: 23,
+            minutes: Some(10080),
+            reset: None,
         };
-        assert_eq!(budget.tokens(100), None);
-        assert_eq!(budget.tokens(1), Some(1235));
-        assert_eq!(budget.tokens(50), Some(61725));
-        for n in 1..=100 {
-            budget.limit = budget.tokens(n);
-            assert_eq!(budget.step(), n);
-        }
-        budget.max = u64::MAX;
-        assert!(budget.tokens(99).unwrap() < u64::MAX);
+        let b = Budget {
+            value: Some(w),
+            window: 10080,
+            enabled: true,
+            floor: Some(67),
+        };
+        assert_eq!(b.caption(), "77% left · allow 10 points · stop at 67%");
+        let mut m = Meter {
+            values: [None, Some(w)],
+            reserve: b.reserve(67),
+            pro: true,
+        };
+        assert!(!m.reached());
+        m.values[1].as_mut().unwrap().used = 33;
+        assert!(m.reached());
+        m.values.swap(0, 1);
+        assert!(m.reached());
+        m.values[0].as_mut().unwrap().used = 0;
+        assert!(!m.reached());
+        m.values[0].as_mut().unwrap().minutes = Some(300);
+        assert!(m.reached());
+        m.reserve = b.reserve(0);
+        assert!(!m.reached());
     }
-
     #[test]
     fn auto_prefers_the_weekly_window_on_pro_in_either_slot() {
         assert!(show_both(0, false));
@@ -745,7 +775,7 @@ mod tests {
             assert_eq!(windows[main_slot(windows, true, 0)], week);
             assert_eq!(windows[main_slot(windows, false, 0)], short);
             assert_eq!(windows[main_slot(windows, false, 1)], week);
-            assert_eq!(windows[main_slot(windows, true, 2)], short);
+            assert_eq!(windows[main_slot(windows, true, 2)], week);
             assert_eq!(windows[main_slot(windows, true, 3)], short);
         }
         assert_eq!(main_slot([None, short], true, 1), 1);

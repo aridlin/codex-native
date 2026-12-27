@@ -12,8 +12,17 @@ use std::time::Duration;
 impl Client {
     pub fn render_list(&mut self) {
         let rows = self.inbox.merge();
+        if self.ui.list.focus_child().is_some() {
+            self.ui.prompt.grab_focus();
+        }
+        self.ui.list.set_placeholder(None::<&gtk::Widget>);
         while let Some(row) = self.ui.list.first_child() {
             self.ui.list.remove(&row);
+        }
+        if self.inbox.archived && rows.is_empty() {
+            self.ui
+                .list
+                .set_placeholder(Some(&ui::label("No archived chats", "minor")));
         }
         let now = glib::DateTime::now_local()
             .map(|t| t.to_unix())
@@ -40,8 +49,16 @@ impl Client {
                 3600..86400 => format!("{}h", age / 3600),
                 _ => format!("{}d", age / 86400),
             };
-            line.append(&ui::label(&when, "muted"));
+            crate::management::row_menu(
+                &line,
+                &when,
+                row,
+                self.login,
+                self.inbox.archived,
+                &self.tx,
+            );
             self.ui.list.append(&line);
+            self.paint_receipt(index, web, string(&row["id"]));
             let selected = if web {
                 self.web.id.as_deref()
             } else {
@@ -313,6 +330,14 @@ impl Client {
             .list
             .select_row(self.ui.list.row_at_index(index as i32).as_ref());
         self.web_render(false);
+        if self
+            .web
+            .id
+            .as_ref()
+            .is_some_and(|id| !self.inbox.messages(id).is_empty())
+        {
+            self.viewed();
+        }
         if self.web.signed {
             self.web.run(Action::Open, "", &self.tx);
         }
@@ -363,6 +388,7 @@ impl Client {
             return;
         }
         self.web.pending = None;
+        let was_busy = self.web.busy;
         self.web.busy = false;
         if r["ok"] != true {
             if r["disconnected"] == true || op == Action::Connect {
@@ -437,6 +463,11 @@ impl Client {
             let adj = self.ui.history.vadjustment();
             let keep = op == Action::Read && adj.upper() - adj.page_size() - adj.value() > 80.;
             self.web_render(keep);
+        }
+        if !self.web.busy && (op == Action::Send || (op == Action::Read && was_busy)) {
+            self.web_completed();
+        } else if op == Action::Open {
+            self.viewed();
         }
         if reindex || !self.web.busy {
             self.render_list();

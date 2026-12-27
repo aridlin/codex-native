@@ -1,5 +1,5 @@
 // Plan quota is account-wide. Only thread/tokenUsage/updated is attributable
-// to this conversation. The cap starts when enabled, independent of the scale.
+// to this conversation. the cap starts when enabled.
 use crate::inbox::valid_id;
 use gtk::glib;
 use serde_json::{Value, json};
@@ -9,11 +9,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub const REACHED: &str = "Chat budget reached · raise the right handle or set Unlimited.";
+pub const REACHED: &str = "Token limit reached · change it in Chat budgets.";
 
 pub struct Settings {
     pub mode: u32,
-    pub max: u64,
     pub display: u32,
 }
 
@@ -54,31 +53,24 @@ impl Settings {
     fn parse(v: &Value) -> Self {
         Self {
             mode: v["mode"].as_u64().filter(|n| *n <= 2).unwrap_or(0) as u32,
-            max: v["max"]
-                .as_u64()
-                .filter(|n| (10_000..=100_000_000).contains(n))
-                .unwrap_or(1_000_000),
-            display: v["display"].as_u64().filter(|n| *n <= 3).unwrap_or(0) as u32,
+            display: v["display"].as_u64().filter(|n| *n <= 4).unwrap_or(0) as u32,
         }
     }
     pub fn load() -> Self {
         Self::parse(&read(&prefs()))
     }
     pub fn save(&self) -> Result<(), String> {
-        write(
-            &prefs(),
-            json!({"mode":self.mode,"max":self.max,"display":self.display}),
-        )
+        write(&prefs(), json!({"mode":self.mode,"display":self.display}))
     }
     pub fn handoff(&self) -> Option<(u64, &'static str)> {
         match self.mode {
             1 => Some((
                 60,
-                "This chat has reached its token budget. Stop starting new work. Leave any in-progress changes in a safe state, briefly summarize what is done and what remains, then stop now. You have at most 60 seconds.",
+                "This chat has reached its configured usage limit. Stop starting new work. Leave any in-progress changes in a safe state, briefly summarize what is done and what remains, then stop now. You have at most 60 seconds.",
             )),
             2 => Some((
                 20,
-                "This chat has reached its token budget. Finish only the single step already in progress if it can safely finish within 20 seconds. Start no other work. Give a brief status and stop immediately.",
+                "This chat has reached its configured usage limit. Finish only the single step already in progress if it can safely finish within 20 seconds. Start no other work. Give a brief status and stop immediately.",
             )),
             _ => None,
         }
@@ -87,6 +79,7 @@ impl Settings {
 
 pub struct Budget {
     pub limit: Option<u64>,
+    pub reserve: Option<crate::usage::Reserve>,
     pub used: u64,
     total: Option<u64>,
 }
@@ -94,6 +87,7 @@ impl Budget {
     pub fn draft() -> Self {
         Self {
             limit: None,
+            reserve: None,
             used: 0,
             total: Some(0),
         }
@@ -107,6 +101,7 @@ impl Budget {
             .filter(|n| (1..=100_000_000).contains(n));
         Self {
             limit,
+            reserve: crate::usage::Reserve::parse(&v["reserve"]),
             used: if limit.is_some() {
                 v["used"].as_u64().unwrap_or_default()
             } else {
@@ -120,7 +115,7 @@ impl Budget {
         write(&file, self.data())
     }
     fn data(&self) -> Value {
-        json!({"limit":self.limit,"used":self.used,"total":self.total})
+        json!({"limit":self.limit,"used":self.used,"total":self.total,"reserve":self.reserve.map(|r|r.data())})
     }
     pub fn set(&mut self, limit: Option<u64>) {
         if self.limit.is_none() || limit.is_none() {
@@ -194,13 +189,24 @@ mod tests {
         assert!(state("../x").is_none());
     }
     #[test]
+    fn reserve_roundtrip_and_migration() {
+        let mut b = Budget::parse(&json!({"limit":500,"used":25}));
+        assert_eq!(b.reserve, None);
+        b.reserve = Some(crate::usage::Reserve {
+            left: 67,
+            window: 10080,
+        });
+        assert_eq!(Budget::parse(&b.data()).reserve, b.reserve);
+        assert_eq!(b.used, 25);
+    }
+    #[test]
     fn mode_and_meter_are_independent() {
         let s = Settings::parse(&Value::Null);
-        assert_eq!((s.max, s.display, s.handoff()), (1_000_000, 0, None));
+        assert_eq!((s.display, s.handoff()), (0, None));
         for (m, t) in [(1, 60), (2, 20)] {
             let s = Settings::parse(&json!({"mode":m,"max":25000,"display":3}));
             assert_eq!(s.handoff().unwrap().0, t);
-            assert_eq!((s.max, s.display), (25000, 3));
+            assert_eq!(s.display, 3);
         }
     }
 }

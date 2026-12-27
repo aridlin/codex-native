@@ -355,7 +355,7 @@ impl Draft {
         text.set_max_width_chars(if index.is_some() { 22 } else { 44 });
         text.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
         inner.append(&text);
-        inner.append(&gtk::Image::from_icon_name("window-close-symbolic"));
+        inner.append(&crate::icons::icon("window-close-symbolic"));
         remove.set_tooltip_text(Some(&format!("{tip}\nClick to remove")));
         remove.set_child(Some(&inner));
         let weak = Rc::downgrade(self);
@@ -407,7 +407,7 @@ impl Attachments {
             &css,
             gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
         );
-        let button = gtk::Button::from_icon_name("mail-attachment-symbolic");
+        let button = crate::icons::button("mail-attachment-symbolic");
         button.set_tooltip_text(Some("Attach files · Ctrl+O\nDrop files here or paste an image. Small UTF-8 files are sent inline. PATH shares the local path only."));
         button.add_css_class("attach-button");
         tools.append(&button);

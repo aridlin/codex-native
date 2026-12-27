@@ -307,7 +307,7 @@ struct State {
     saving: Cell<bool>,
 }
 fn icon(name: &str, tip: &str) -> gtk::Button {
-    let b = gtk::Button::from_icon_name(name);
+    let b = crate::icons::button(name);
     b.set_tooltip_text(Some(tip));
     b
 }
@@ -373,7 +373,8 @@ impl Preview {
         let next = icon("go-next-symbolic", "Next page");
         let number = ui::label("", "minor");
         let zoom = gtk::ToggleButton::new();
-        zoom.set_icon_name("zoom-in-symbolic");
+        zoom.add_css_class("image-button");
+        zoom.set_child(Some(&crate::icons::icon("zoom-in-symbolic")));
         zoom.set_tooltip_text(Some("Toggle full resolution"));
         toolbar.append(&prev);
         toolbar.append(&number);

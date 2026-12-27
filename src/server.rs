@@ -29,8 +29,22 @@ impl Server {
             .env("CODEX_INTERNAL_APP_SERVER_REMOTE_CONTROL_DISABLED", "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(Stdio::piped())
             .spawn()?;
+        // The protocol reports only "errored". Surface the one actionable
+        // conflict without ever logging the raw line, IDs or websocket URL.
+        let stderr = child.stderr.take().unwrap();
+        let notices = events.clone();
+        thread::spawn(move || {
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                if line.contains("Remote app server already online")
+                    && line.contains("409")
+                    && notices.unbounded_send(Event::RemoteConflict).is_err()
+                {
+                    break;
+                }
+            }
+        });
         let mut stdin = child.stdin.take().unwrap();
         let stdout = child.stdout.take().unwrap();
         let (out, rx) = mpsc::channel::<Value>();

@@ -10,6 +10,8 @@ use std::{cell::Cell, path::PathBuf, rc::Rc};
 pub struct Ui {
     pub window: gtk::ApplicationWindow,
     pub list: gtk::ListBox,
+    pub archive: gtk::ToggleButton,
+    pub flow: crate::flow::Controls,
     pub search: gtk::SearchEntry,
     pub hero: gtk::Overlay,
     pub panel: gtk::Overlay,
@@ -43,8 +45,7 @@ pub struct Ui {
     pub browser: gtk::ToggleButton,
     pub unpin: gtk::Button,
     sidebar: gtk::Box,
-    follow: Rc<Cell<bool>>,
-    restore: Rc<Cell<Option<(f64, f64)>>>,
+    pub follow: crate::scroll::Follow,
     hints: gtk::Label,
     pub history: gtk::ScrolledWindow,
     pub older: gtk::Button,
@@ -70,7 +71,7 @@ pub fn label(text: &str, class: &str) -> gtk::Label {
     l
 }
 fn icon(name: &str, tip: &str) -> gtk::Button {
-    let b = gtk::Button::from_icon_name(name);
+    let b = crate::icons::button(name);
     b.set_tooltip_text(Some(tip));
     b
 }
@@ -91,47 +92,11 @@ fn on(b: &gtk::Button, tx: &Sender, action: fn() -> Event) {
 }
 
 pub fn product_icon(chat: bool) -> gtk::DrawingArea {
-    let a = gtk::DrawingArea::new();
-    a.add_css_class("product-icon");
-    a.set_content_width(17);
-    a.set_content_height(18);
-    a.set_valign(gtk::Align::Center);
-    a.set_draw_func(move |w, c, _, _| {
-        let color = w.color();
-        c.set_source_rgba(
-            color.red().into(),
-            color.green().into(),
-            color.blue().into(),
-            color.alpha().into(),
-        );
-        c.set_line_width(1.55);
-        c.set_line_join(gtk::cairo::LineJoin::Round);
-        if chat {
-            c.move_to(1.5, 4.);
-            c.line_to(3.5, 2.);
-            c.line_to(15.5, 2.);
-            c.line_to(15.5, 11.);
-            c.line_to(13.5, 13.);
-            c.line_to(7., 13.);
-            c.line_to(3., 16.);
-            c.line_to(3., 13.);
-            c.line_to(1.5, 13.);
-            c.close_path();
-            let _ = c.stroke();
-            for x in [4.5, 7.8, 11.1] {
-                c.rectangle(x, 6.8, 1.5, 1.5);
-            }
-            let _ = c.fill();
-        } else {
-            c.move_to(2., 4.);
-            c.line_to(7., 9.);
-            c.line_to(2., 14.);
-            c.move_to(8., 13.5);
-            c.line_to(15., 13.5);
-            let _ = c.stroke();
-        }
-    });
-    a
+    crate::icons::icon(if chat {
+        "product-chat"
+    } else {
+        "product-codex"
+    })
 }
 fn switcher(tx: &Sender) -> (gtk::Box, gtk::ToggleButton, gtk::ToggleButton) {
     let row = gtk::Box::new(H, 0);
@@ -237,7 +202,7 @@ impl Ui {
         body.append(&split);
         let footer = gtk::Box::new(H, 8);
         footer.add_css_class("footer");
-        footer.append(&gtk::Image::from_icon_name("avatar-default-symbolic"));
+        footer.append(&crate::icons::icon("avatar-default-symbolic"));
         let account = label("Connecting…", "");
         account.add_css_class("account");
         footer.append(&account);
@@ -259,7 +224,7 @@ impl Ui {
         let new = gtk::Button::new();
         new.add_css_class("new");
         let row = gtk::Box::new(H, 10);
-        row.append(&gtk::Image::from_icon_name("document-edit-symbolic"));
+        row.append(&crate::icons::icon("document-edit-symbolic"));
         row.add_css_class("key-inner");
         row.append(&short("NEW CHAT"));
         row.append(&label("＋", ""));
@@ -294,6 +259,12 @@ impl Ui {
         menu.set_child(Some(&options));
         dots.set_popover(Some(&menu));
         recent.append(&dots);
+        let archive = crate::management::toggle(tx);
+        let section = caption.clone();
+        archive.connect_toggled(move |b| {
+            section.set_text(if b.is_active() { "ARCHIVE" } else { "RECENT" })
+        });
+        recent.append(&archive);
         recent.append(&refresh);
         sidebar.append(&recent);
         let list = gtk::ListBox::new();
@@ -487,31 +458,20 @@ impl Ui {
         approvals.add_css_class("reviews");
         approvals.set_visible(false);
         col.append(&approvals);
-        let adj = history.vadjustment();
-        let follow = Rc::new(Cell::new(true));
-        let restore = Rc::new(Cell::new(None::<(f64, f64)>));
-        let pin = follow.clone();
-        let arrow = jump.downgrade();
-        adj.connect_value_changed(move |a| {
-            let gap = a.upper() - a.page_size() - a.value();
-            pin.set(gap < 40.);
-            if let Some(button) = arrow.upgrade() {
-                button.set_visible(gap > 80.);
+        let flow = crate::flow::Controls::new(tx);
+        col.append(&flow.strip);
+        let follow = crate::scroll::Follow::mount(&history, &jump);
+        let watch = tx.clone();
+        jump.connect_visible_notify(move |b| {
+            if !b.property::<bool>("visible") {
+                emit(&watch, Event::Viewed)
             }
         });
-        let pin = follow.clone();
-        let saved = restore.clone();
-        adj.connect_changed(move |a| {
-            if let Some((height, offset)) = saved.take() {
-                a.set_value((offset + a.upper() - height).max(0.));
-            } else if pin.get() {
-                a.set_value((a.upper() - a.page_size()).max(0.));
+        let watch = tx.clone();
+        window.connect_is_active_notify(move |w| {
+            if w.is_active() {
+                emit(&watch, Event::Viewed)
             }
-        });
-        let pin = follow.clone();
-        jump.connect_clicked(move |_| {
-            pin.set(true);
-            adj.set_value((adj.upper() - adj.page_size()).max(0.));
         });
         let feedback = gtk::Box::new(H, 8);
         feedback.set_margin_start(8);
@@ -538,6 +498,7 @@ impl Ui {
             .top_margin(4)
             .build();
         prompt.add_css_class("prompt");
+        crate::find::mount(&window, &col, &panel, &history, &transcript, &prompt);
         let scroll = gtk::ScrolledWindow::builder()
             .child(&prompt)
             .min_content_height(28)
@@ -553,42 +514,19 @@ impl Ui {
         placeholder.set_margin_top(4);
         placeholder.set_valign(gtk::Align::Start);
         overlay.add_overlay(&placeholder);
-        composer.append(&overlay);
+        let line = gtk::Box::new(V, 6);
+        overlay.set_hexpand(true);
+        line.append(&overlay);
+        composer.append(&line);
         col.append(&plate(&composer, &prompt, Style::Field));
         let tools = gtk::Box::new(H, 6);
-        composer.append(&tools);
+        line.append(&tools);
         let codex_tools = gtk::Box::new(H, 6);
         tools.append(&codex_tools);
         let attachments =
             crate::attachments::Attachments::new(&window, &composer, &codex_tools, &prompt, tx);
         let browser = gtk::ToggleButton::new();
-        let globe = gtk::DrawingArea::new();
-        globe.set_content_width(22);
-        globe.set_content_height(20);
-        globe.set_draw_func(|w, cr, x, y| {
-            let dark = w.parent().is_some_and(|b| {
-                b.state_flags().intersects(
-                    gtk::StateFlags::CHECKED
-                        | gtk::StateFlags::PRELIGHT
-                        | gtk::StateFlags::FOCUS_VISIBLE,
-                )
-            });
-            if dark {
-                cr.set_source_rgb(0.01, 0.11, 0.06);
-            } else {
-                cr.set_source_rgb(0.53, 0.93, 0.46);
-            }
-            cr.translate(x as f64 / 2., y as f64 / 2.);
-            cr.set_line_width(1.5);
-            cr.arc(0., 0., 8., 0., std::f64::consts::TAU);
-            cr.move_to(-8., 0.);
-            cr.line_to(8., 0.);
-            for direction in [-1., 1.] {
-                cr.move_to(0., -8.);
-                cr.curve_to(direction * 4.8, -5., direction * 4.8, 5., 0., 8.);
-            }
-            let _ = cr.stroke();
-        });
+        let globe = crate::icons::icon("globe");
         browser.set_child(Some(&globe));
         browser.connect_state_flags_changed(move |_, _| globe.queue_draw());
         browser.add_css_class("attach-button");
@@ -614,15 +552,13 @@ impl Ui {
         model.set_tooltip_text(Some("Model"));
         let effort = gtk::DropDown::from_strings(&["Reasoning"]);
         effort.set_tooltip_text(Some("Reasoning effort"));
-        codex_tools.append(&plate(&model, &model, Style::Field));
-        codex_tools.append(&plate(&effort, &effort, Style::Field));
+        flow.selectors.append(&plate(&model, &model, Style::Field));
+        flow.selectors
+            .append(&plate(&effort, &effort, Style::Field));
+        codex_tools.append(&flow.selectors);
         let chat_tip = short("Text only  ·  Files stay in Codex");
         chat_tip.add_css_class("minor");
-        codex_tools
-            .bind_property("visible", &chat_tip, "visible")
-            .invert_boolean()
-            .sync_create()
-            .build();
+        chat_tip.set_visible(false);
         tools.append(&chat_tip);
         let space = gtk::Box::new(H, 0);
         space.set_hexpand(true);
@@ -631,7 +567,195 @@ impl Ui {
         let action = label("▷  SEND", "action");
         press::key(&send, &action, Style::Primary);
         send.set_sensitive(false);
+        tools.append(&flow.buttons);
         tools.append(&send);
+        // Keep the full set of controls in a single header menu on short
+        // windows. Reuse the same widgets so a resize never changes a choice.
+        let options = gtk::MenuButton::new();
+        options.add_css_class("compact-options");
+        let name = gtk::Box::new(H, 7);
+        name.append(&crate::icons::icon("folder-symbolic"));
+        let summary = label("Read only", "minor");
+        name.append(&summary);
+        options.set_child(Some(&name));
+        options.set_always_show_arrow(true);
+        options.set_tooltip_text(Some("Project, access, review, model and reasoning"));
+        options.set_visible(false);
+        header.insert_child_after(&options, Some(&title));
+        let pop = gtk::Popover::new();
+        let fields = gtk::Box::new(V, 8);
+        fields.set_width_request(264);
+        fields.add_css_class("compact-fields");
+        fields.append(&label("CHAT SETTINGS", "section"));
+        pop.set_child(Some(&fields));
+        options.set_popover(Some(&pop));
+        let sync_label = {
+            let (summary, mode, review) =
+                (summary.downgrade(), mode.downgrade(), review.downgrade());
+            move || {
+                if let (Some(summary), Some(mode), Some(review)) =
+                    (summary.upgrade(), mode.upgrade(), review.upgrade())
+                {
+                    let folder = if mode.selected() == 1 {
+                        "Write"
+                    } else {
+                        "Read only"
+                    };
+                    let reviewer = if review.selected() == 1 {
+                        "Ask"
+                    } else {
+                        "Auto"
+                    };
+                    summary.set_text(&format!("{folder} · {reviewer}"));
+                }
+            }
+        };
+        sync_label();
+        for dropdown in [&mode, &review] {
+            let update = sync_label.clone();
+            dropdown.connect_selected_notify(move |_| update());
+        }
+        let compact = Rc::new(Cell::new(false));
+        let foot = {
+            let (foot, status, spinner, compact) = (
+                footer.downgrade(),
+                status.downgrade(),
+                spinner.downgrade(),
+                compact.clone(),
+            );
+            move || {
+                if let (Some(f), Some(s), Some(t)) =
+                    (foot.upgrade(), status.upgrade(), spinner.upgrade())
+                {
+                    f.set_visible(
+                        !compact.get()
+                            || s.property::<bool>("visible")
+                            || t.property::<bool>("visible"),
+                    );
+                }
+            }
+        };
+        let redraw_footer = foot.clone();
+        status.connect_visible_notify(move |_| redraw_footer());
+        let redraw_footer = foot.clone();
+        spinner.connect_visible_notify(move |_| redraw_footer());
+        let layout = {
+            let (win, panel, meta, fields, options, col, hero) = (
+                window.downgrade(),
+                panel.downgrade(),
+                meta.downgrade(),
+                fields.downgrade(),
+                options.downgrade(),
+                col.downgrade(),
+                hero.downgrade(),
+            );
+            let (line, tools, codex, selectors, space, chat_tip) = (
+                line.downgrade(),
+                tools.downgrade(),
+                codex_tools.downgrade(),
+                flow.selectors.downgrade(),
+                space.downgrade(),
+                chat_tip.downgrade(),
+            );
+            move |height: i32| {
+                let (
+                    Some(win),
+                    Some(panel),
+                    Some(meta),
+                    Some(fields),
+                    Some(options),
+                    Some(col),
+                    Some(hero),
+                    Some(line),
+                    Some(tools),
+                    Some(codex),
+                    Some(selectors),
+                    Some(space),
+                    Some(chat_tip),
+                ) = (
+                    win.upgrade(),
+                    panel.upgrade(),
+                    meta.upgrade(),
+                    fields.upgrade(),
+                    options.upgrade(),
+                    col.upgrade(),
+                    hero.upgrade(),
+                    line.upgrade(),
+                    tools.upgrade(),
+                    codex.upgrade(),
+                    selectors.upgrade(),
+                    space.upgrade(),
+                    chat_tip.upgrade(),
+                )
+                else {
+                    return;
+                };
+                let h = if height > 0 {
+                    height
+                } else {
+                    win.surface().map_or(0, |s| s.height())
+                };
+                let slim = h > 0 && (h <= 820 && panel.property::<bool>("visible") || h < 520);
+                options.set_visible(slim && meta.property::<bool>("visible"));
+                chat_tip.set_visible(!slim && !codex.property::<bool>("visible"));
+                if compact.replace(slim) == slim {
+                    return;
+                }
+                if slim {
+                    win.add_css_class("laptop");
+                    col.remove(&meta);
+                    codex.remove(&selectors);
+                    meta.set_orientation(V);
+                    selectors.set_orientation(V);
+                    fields.append(&meta);
+                    fields.append(&selectors);
+                    line.set_orientation(H);
+                    col.set_spacing(3);
+                    tools.set_spacing(4);
+                    tools.set_valign(gtk::Align::End);
+                    space.set_visible(false);
+                } else {
+                    options.popdown();
+                    win.remove_css_class("laptop");
+                    fields.remove(&meta);
+                    fields.remove(&selectors);
+                    meta.set_orientation(H);
+                    selectors.set_orientation(H);
+                    col.insert_child_after(&meta, Some(&hero));
+                    codex.append(&selectors);
+                    line.set_orientation(V);
+                    col.set_spacing(6);
+                    tools.set_spacing(6);
+                    tools.set_valign(gtk::Align::Fill);
+                    space.set_visible(true);
+                }
+                foot();
+            }
+        };
+        let change = layout.clone();
+        panel.connect_visible_notify(move |_| change(0));
+        let change = layout.clone();
+        meta.connect_visible_notify(move |_| change(0));
+        let change = layout.clone();
+        codex_tools.connect_visible_notify(move |_| change(0));
+        let caption = summary.downgrade();
+        let top = header.downgrade();
+        window.connect_realize(move |w| {
+            let change = layout.clone();
+            let caption = caption.clone();
+            let top = top.clone();
+            if let Some(surface) = w.surface() {
+                surface.connect_layout(move |_, width, height| {
+                    if let Some(top) = top.upgrade() {
+                        top.set_spacing(if width < 980 { 4 } else { 10 });
+                    }
+                    if let Some(caption) = caption.upgrade() {
+                        caption.set_visible(width >= 950);
+                    }
+                    change(height)
+                });
+            }
+        });
         let sidebar_ref = sidebar.clone();
         toggle.connect_clicked(move |_| sidebar_ref.set_visible(!sidebar_ref.is_visible()));
         let key = gtk::EventControllerKey::new();
@@ -668,7 +792,14 @@ impl Ui {
             if matches!(k, gdk::Key::Return | gdk::Key::KP_Enter)
                 && !mods.contains(gdk::ModifierType::SHIFT_MASK)
             {
-                emit(&keys, Event::Send);
+                emit(
+                    &keys,
+                    if mods.contains(gdk::ModifierType::CONTROL_MASK) {
+                        Event::Flow(crate::flow::Action::Queue)
+                    } else {
+                        Event::Send
+                    },
+                );
                 return glib::Propagation::Stop;
             }
             glib::Propagation::Proceed
@@ -685,6 +816,10 @@ impl Ui {
         list.connect_row_activated(move |_, r| emit(&t, Event::Open(r.index() as usize)));
         let t = tx.clone();
         model.connect_selected_notify(move |_| emit(&t, Event::Model));
+        for dropdown in [&effort, &review] {
+            let tx = tx.clone();
+            dropdown.connect_selected_notify(move |_| emit(&tx, Event::Preferences));
+        }
         let t = tx.clone();
         let place = placeholder.clone();
         prompt.buffer().connect_changed(move |b| {
@@ -747,7 +882,8 @@ impl Ui {
             browser,
             sidebar,
             follow,
-            restore,
+            archive,
+            flow,
             hints,
             history,
             older,
@@ -786,7 +922,7 @@ impl Ui {
     pub fn project(&self, path: &str) {
         let automatic = path.is_empty();
         let view = gtk::Box::new(H, 7);
-        view.append(&gtk::Image::from_icon_name("folder-symbolic"));
+        view.append(&crate::icons::icon("folder-symbolic"));
         let p = PathBuf::from(path);
         let name = if automatic {
             "No project"
@@ -838,15 +974,10 @@ impl Ui {
         });
     }
     pub fn bottom(&self) {
-        self.restore.set(None);
-        self.follow.set(true);
-        let adj = self.history.vadjustment();
-        adj.set_value((adj.upper() - adj.page_size()).max(0.));
+        self.follow.bottom(&self.history);
     }
     pub fn preserve_view(&self) {
-        let adj = self.history.vadjustment();
-        self.restore.set(Some((adj.upper(), adj.value())));
-        self.follow.set(false);
+        self.follow.preserve(&self.history);
     }
     pub fn reviewer(&self) -> crate::server::Reviewer {
         if self.review.selected() == 0 {
