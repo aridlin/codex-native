@@ -126,6 +126,11 @@ button.attach-button {min-width:24px;}
 .laptop .composer {margin:4px 7px;}
 .laptop .composer button {padding:3px 6px;}
 .laptop .composer button.press-key {padding:0;}
+.composer button.expand-draft, .laptop .composer button.expand-draft {padding:3px;min-width:16px;min-height:16px;color:#abcbab;}
+.composer button.expand-draft:hover, .composer button.expand-draft:focus-visible {color:#86ee76;}
+.draft-heading {padding:2px 6px 6px;border-bottom:1px solid #216c41;}
+.draft-heading button {color:#86ee76;border:1px solid #216c41;padding:3px 8px;}
+.draft-heading button label {font-size:13px;font-weight:700;}
 .laptop .footer {min-height:20px;}
 .laptop .action {margin:0 16px 0 10px;}
 .compact-options > button {padding:2px 5px; background:#092c1a; border:1px solid #216c41; color:#86ee76;}

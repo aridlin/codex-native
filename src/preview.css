@@ -77,3 +77,20 @@
 .preview .markdown-page { margin:9px 14px 14px 12px; }
 .preview .markdown-mode label.action { font-size:12px; margin:4px 14px 4px 10px; }
 .preview .markdown-page .code-body text { background:#041d12; }
+.preview .sheet-value { background:#103922; padding:0 6px 0 0; }
+.preview .sheet-value label { font-size:13px; color:#f4f1d9; }
+.preview .sheet-value .cell-address { background:#86ee76; color:#031c10; font-weight:700; padding:4px 8px; }
+.preview .table-grid, .preview .table-grid listview { background:#031c10; }
+.preview .table-grid header, .preview .table-grid header button { background:#155835; padding:0; border-radius:0; }
+.preview .table-grid header button { border-right:1px solid #33724d; padding:3px 8px; }
+.preview .table-grid header button label { color:#b5ffa5; font-size:12px; font-weight:700; }
+.preview .table-grid row, .preview .table-grid cell { padding:0; margin:0; border:0; outline:none; }
+.preview .table-grid row { background:#031c10; }
+.preview .table-grid row:nth-child(even) { background:#092c1a; }
+.preview .table-grid row label { font-size:13px; color:#f4f1d9; padding:5px 8px; border-right:1px solid #165535; border-bottom:1px solid #16412a; }
+.preview .table-grid row label.row-number { color:#abcbab; font-size:12px; background:#0b3120; }
+.preview .table-grid row label.first-row { color:#b5ffa5; background:#103922; font-weight:700; }
+.preview .table-grid row label:hover { background:#216c41; }
+.preview .table-grid row label.current-cell { color:#031c10; background:#86ee76; }
+.preview .table-grid { border:1px solid #216c41; }
+.preview .table-grid row label.in-range { background:#216c41; color:#f4f1d9; }

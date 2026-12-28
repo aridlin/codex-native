@@ -220,12 +220,15 @@ def exercise(app, screen, home):
         def event(kind, symbol):
             code = screen.keysym_to_keycode(XK.string_to_keysym(symbol))
             xtest.fake_input(screen, kind, code)
-        if modifier:
-            event(X.KeyPress, modifier)
+        mods = modifier or ()
+        if isinstance(mods, str):
+            mods = (mods,)
+        for key_name in mods:
+            event(X.KeyPress, key_name)
         event(X.KeyPress, name)
         event(X.KeyRelease, name)
-        if modifier:
-            event(X.KeyRelease, modifier)
+        for key_name in reversed(mods):
+            event(X.KeyRelease, key_name)
         screen.sync()
         time.sleep(0.14 if modifier or name == "Return" else 0.02)
 
@@ -361,10 +364,17 @@ def exercise(app, screen, home):
     wait(suggestion_selected, "visible skill choice")
     key("Return")
     wait(lambda: not suggestion_selected(), "skill picker close")
+    # Expanding with a mention and attachment must retain both. Enter
+    # adds a line, Esc restores the normal editor without submitting it.
+    key("Return", ("Control_L", "Shift_L"))
+    key("Return")
+    type_text("notes")
+    key("Escape")
+    time.sleep(0.15)
     assert not seen("turn/start")
     key("Return")
     turn = expect("turn/start", 1)
-    assert (turn["threadId"], turn["input"][0]["text"]) == ("branch", "snapshot @src/print.rs ")
+    assert (turn["threadId"], turn["input"][0]["text"]) == ("branch", "snapshot @src/print.rs \nnotes")
     assert turn["input"][1:] == [
         dict(type="skill", name="layout", path=str(home / "layout/SKILL.md")),
         dict(type="mention", name="src/print.rs", path=str(home / "src/print.rs")),

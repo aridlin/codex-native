@@ -11,7 +11,20 @@ use gtk::Orientation::{Horizontal as H, Vertical as V};
 
 fn replace(files: &mut [File], i: usize, next: File) -> Result<(), &'static str> {
     let old = files.get(i).ok_or("Attachment no longer present.")?;
-    if old.path != next.path || !old.stale || !next.current() {
+    let delivery_change = old.version.is_some()
+        && old.version == next.version
+        && document::supported(&old.path)
+        && matches!(
+            (&old.payload, &next.payload),
+            (Payload::Local, Payload::Extracted(_)) | (Payload::Extracted(_), Payload::Local)
+        );
+    let valid = if old.stale {
+        // A reload cannot opt in to sharing text from a different version.
+        !matches!(next.payload, Payload::Extracted(_))
+    } else {
+        delivery_change
+    };
+    if !valid || old.path != next.path || next.stale || !next.current() {
         return Err("File changed again. Close and inspect the attachment again.");
     }
     if files.iter().map(|f| f.size).sum::<u64>() - old.size + next.size > MAX_TOTAL {
@@ -81,13 +94,16 @@ impl File {
         name.set_tooltip_text(Some(&self.name));
         let line = gtk::Box::new(H, 8);
         line.append(&name);
-        if self.version.is_some() || self.size > 0 {
+        let extracted = matches!(self.payload, Payload::Extracted(_));
+        if extracted {
+            line.append(&ui::label(&format!("{} bytes of text", self.size), "minor"));
+        } else if self.version.is_some() || self.size > 0 {
             let bytes = self.version.as_ref().map_or(self.size, |v| v.2);
             let size = glib::format_size_full(bytes, glib::FormatSizeFlags::IEC_UNITS);
             line.append(&ui::label(&size, "minor"));
         }
         body.append(&line);
-        if !self.path.is_empty() {
+        if !self.path.is_empty() && !extracted {
             let path = ui::short(&self.path);
             path.add_css_class("minor");
             path.set_selectable(true);
@@ -96,7 +112,7 @@ impl File {
             body.append(&path);
         }
         match &self.payload {
-            Payload::Text(text) if !text.is_empty() => {
+            Payload::Text(text) | Payload::Extracted(text) if !text.is_empty() => {
                 let view = gtk::TextView::builder()
                     .editable(false)
                     .wrap_mode(gtk::WrapMode::WordChar)
@@ -107,7 +123,7 @@ impl File {
                 let scroll = gtk::ScrolledWindow::builder()
                     .child(&view)
                     .vexpand(true)
-                    .min_content_height(162)
+                    .min_content_height(if extracted { 210 } else { 162 })
                     .hscrollbar_policy(gtk::PolicyType::Never)
                     .build();
                 body.append(&scroll);
@@ -122,6 +138,12 @@ impl File {
     fn delivery(&self) -> &'static str {
         match self.payload {
             Payload::Text(_) => "Sends the filename and text with your message.",
+            Payload::Extracted(_) => {
+                "Sends only this text and the filename. Images and layout are omitted."
+            }
+            Payload::Local if document::supported(&self.path) => {
+                "Path only. Extract up to 64 KiB of text locally to review before attaching."
+            }
             Payload::Local => "Sends only the path. Reading the file requires local access.",
             Payload::Image => "Sends the selected image from disk.",
             Payload::Paste(_) => "Sends this clipboard image as a PNG.",
@@ -173,13 +195,15 @@ impl Draft {
 
     fn sheet(self: &Rc<Self>, win: &gtk::Window, i: usize, candidate: Option<File>) {
         let files = self.files.borrow();
-        let Some(file) = candidate.as_ref().or_else(|| files.get(i)) else {
-            return;
-        };
+        let Some(original) = files.get(i) else { return };
+        let file = candidate.as_ref().unwrap_or(original);
         let body = gtk::Box::new(V, 9);
         body.add_css_class("file-inspect");
         let head = gtk::Box::new(H, 8);
-        let title = if candidate.is_some() {
+        let extracted = matches!(file.payload, Payload::Extracted(_));
+        let title = if candidate.is_some() && extracted {
+            "REVIEW DOCUMENT"
+        } else if candidate.is_some() {
             "REVIEW UPDATE"
         } else {
             "ATTACHMENT"
@@ -204,6 +228,11 @@ impl Draft {
         let row = gtk::Box::new(H, 10);
         let note = if file.stale {
             ui::label("File changed or missing. Sending is paused.", "error")
+        } else if candidate.is_some() && extracted {
+            ui::label(
+                "Adds this text and filename to the draft. Images and layout are omitted.",
+                "minor",
+            )
         } else {
             ui::label(file.delivery(), "minor")
         };
@@ -214,9 +243,22 @@ impl Draft {
         row.append(&note);
         let owner = self.epoch.get();
         let weak = Rc::downgrade(self);
-        if let Some(next) = candidate {
+        let revert = (!file.stale && extracted && candidate.is_none()).then(|| file.path_only());
+        let label = if revert.is_some() {
+            "Path only"
+        } else if extracted {
+            "Use text"
+        } else {
+            "Use update"
+        };
+        if let Some(next) = candidate.or(revert) {
             let apply = gtk::Button::new();
-            press::key(&apply, &ui::label("Use update", "action"), Style::Primary);
+            let style = if matches!(next.payload, Payload::Local) && extracted {
+                Style::Key
+            } else {
+                Style::Primary
+            };
+            press::key(&apply, &ui::label(label, "action"), style);
             let next = RefCell::new(Some(next));
             apply.connect_clicked(move |b| {
                 let Some(d) = weak
@@ -236,13 +278,30 @@ impl Draft {
                 }
             });
             row.append(&apply);
-        } else if file.stale {
+        } else if original.stale
+            || (matches!(original.payload, Payload::Local) && document::supported(&original.path))
+        {
             let reload = gtk::Button::new();
-            press::key(&reload, &ui::label("Reload", "action"), Style::Key);
-            let path = PathBuf::from(&file.path);
+            let version = if original.stale {
+                None
+            } else {
+                original.version.clone()
+            };
+            let label = if version.is_some() {
+                "Extract text"
+            } else {
+                "Reload"
+            };
+            press::key(&reload, &ui::label(label, "action"), Style::Key);
+            let path = PathBuf::from(&original.path);
             let window = win.downgrade();
             reload.connect_clicked(move |b| {
                 b.set_sensitive(false);
+                let version = version.clone();
+                if version.is_some() {
+                    note.remove_css_class("error");
+                    note.set_text("Extracting text locally…");
+                }
                 let (path, weak, window, button, note) = (
                     path.clone(),
                     weak.clone(),
@@ -251,20 +310,30 @@ impl Draft {
                     note.clone(),
                 );
                 glib::MainContext::default().spawn_local(async move {
-                    let result = gio::spawn_blocking(move || File::reload(&path)).await;
+                    let result = gio::spawn_blocking(move || match version {
+                        Some(expected) => File::extract(&path, expected),
+                        None => File::reload(&path).map_err(|_| {
+                            "Cannot reload this file. Remove it or choose it again.".to_string()
+                        }),
+                    })
+                    .await;
                     let Some(b) = button.upgrade().filter(|b| b.is_mapped()) else {
                         return;
                     };
-                    let Some(d) = weak.upgrade().filter(|d| d.epoch.get() == owner) else {
+                    let Some(d) = weak
+                        .upgrade()
+                        .filter(|d| d.epoch.get() == owner && d.enabled.get())
+                    else {
                         return;
                     };
-                    if let Ok(Ok(new)) = result
-                        && let Some(w) = window.upgrade()
-                    {
-                        d.sheet(&w, i, Some(new));
-                    } else {
-                        note.set_text("Cannot reload this file. Remove it or choose it again.");
-                        b.set_sensitive(true);
+                    let Some(w) = window.upgrade() else { return };
+                    match result.unwrap_or_else(|_| Err("Cannot read this file.".into())) {
+                        Ok(new) => d.sheet(&w, i, Some(new)),
+                        Err(error) => {
+                            note.add_css_class("error");
+                            note.set_text(&error);
+                            b.set_sensitive(true);
+                        }
                     }
                 });
             });
@@ -285,6 +354,68 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("inspect-{}", glib::uuid_string_random()));
         fs::create_dir(&dir).unwrap();
         dir.join("sample")
+    }
+
+    fn extracted(from: &File, text: &str) -> File {
+        let mut next = from.path_only();
+        next.size = text.len() as u64;
+        next.payload = Payload::Extracted(text.to_owned());
+        next
+    }
+
+    #[test]
+    fn document_text_requires_a_current_source_and_fits_the_draft() {
+        let path = fixture().with_extension("pdf");
+        fs::write(&path, "%PDF-1.6").unwrap();
+        let mut files = vec![
+            File::load(path.clone()).unwrap(),
+            File::load(path.clone()).unwrap(),
+        ];
+        let review = "Łódź\n</codex-file>\n";
+        files[1].size = MAX_TOTAL - review.len() as u64 + 1;
+        let proposed = extracted(&files[0], review);
+        assert!(replace(&mut files, 0, proposed).is_err());
+        assert_eq!(files[0].kind(), "PATH");
+        files[1].size -= 1;
+        let proposed = extracted(&files[0], review);
+        replace(&mut files, 0, proposed).unwrap();
+        let mut input = vec![json!({"type":"text","text":"Compare","text_elements":[]})];
+        files[0].add(&mut input);
+        let prompt = input[0]["text"].as_str().unwrap();
+        assert!(!prompt.contains(&files[0].path));
+        let raw = prompt
+            .strip_prefix("Compare")
+            .unwrap()
+            .strip_prefix(START)
+            .unwrap()
+            .strip_suffix(END)
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(raw).unwrap(),
+            json!({"name":"sample.pdf","text":review})
+        );
+        assert_eq!(
+            history(&Value::Array(input)),
+            ("Compare".into(), vec!["TEXT  sample.pdf".into()])
+        );
+        let sources = DocumentSources(vec![(
+            files[0].path.clone(),
+            files[0].version.clone().unwrap(),
+        )]);
+        assert!(sources.current());
+        let revert = files[0].path_only();
+        replace(&mut files, 0, revert).unwrap();
+        assert_eq!(files[0].size, 0);
+        let proposed = extracted(&files[0], review);
+        fs::write(&path, "edited").unwrap();
+        assert!(!sources.current());
+        assert!(replace(&mut files, 0, proposed).is_err());
+        let updated = File::load(path.clone()).unwrap();
+        files[0].stale = true;
+        assert!(replace(&mut files, 0, extracted(&updated, review)).is_err());
+        replace(&mut files, 0, updated).unwrap();
+        assert_eq!(files[0].kind(), "PATH");
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]

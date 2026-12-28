@@ -7,6 +7,7 @@ mod markdown;
 mod pdf;
 pub(crate) use image::image_format;
 mod search;
+mod sheet;
 use crate::{explorer, patch, press, ui};
 use gtk::{
     Orientation::{Horizontal as H, Vertical as V},
@@ -27,7 +28,7 @@ use std::{
 const TEXT_MAX: usize = 512 * 1024;
 const MB: usize = 1024 * 1024;
 enum Page {
-    Text(String, String),
+    Text(String, String, Option<sheet::Parsed>),
     Pdf(Vec<u8>, u32, pdf::Source),
     Image(image::Raster),
 }
@@ -45,7 +46,12 @@ fn bounded(mut input: impl Read, limit: usize) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-fn run(file: &mut File, program: &str, args: &[&str], limit: usize) -> Result<Vec<u8>, String> {
+pub(crate) fn run(
+    file: &mut File,
+    program: &str,
+    args: &[&str],
+    limit: usize,
+) -> Result<Vec<u8>, String> {
     file.rewind().map_err(|e| e.to_string())?;
     convert(
         Stdio::from(file.try_clone().map_err(|e| e.to_string())?),
@@ -122,7 +128,7 @@ fn entities(text: &str, out: &mut String) {
         out.push_str(rest);
     }
 }
-fn office_text(bytes: &[u8]) -> Result<String, String> {
+pub(crate) fn office_text(bytes: &[u8]) -> Result<String, String> {
     let xml = std::str::from_utf8(bytes).map_err(|_| "Unreadable office document.")?;
     if xml.contains("<!DOCTYPE") {
         return Err("Document declarations are unsupported.".into());
@@ -231,7 +237,7 @@ fn load(path: &Path, page: u32, workspace: Option<explorer::Selection>) -> Resul
             &["-p", "/proc/self/fd/0", part],
             8 * MB,
         )?;
-        return Ok(Page::Text(office_text(&xml)?, "Document text".into()));
+        return Ok(Page::Text(office_text(&xml)?, "Document text".into(), None));
     }
     if let Some(format) = image_format(&sig) {
         file.rewind().map_err(|e| e.to_string())?;
@@ -243,7 +249,12 @@ fn load(path: &Path, page: u32, workspace: Option<explorer::Selection>) -> Resul
         .ok()
         .filter(|s| !s.contains('\0'))
         .ok_or("No text preview available for this binary format.")?;
-    Ok(Page::Text(s, format!("UTF-8 · {} bytes", meta.len())))
+    let sheet = sheet::parse(&s, &ext);
+    Ok(Page::Text(
+        s,
+        format!("UTF-8 · {} bytes", meta.len()),
+        sheet,
+    ))
 }
 
 fn file_name(language: &str) -> String {
@@ -278,6 +289,7 @@ struct State {
     search: search::Search,
     canvases: canvas::Documents,
     markdown: markdown::Markdown,
+    sheet: sheet::Sheet,
     scroll: gtk::ScrolledWindow,
     toolbar: gtk::Box,
     review: gtk::Box,
@@ -415,6 +427,7 @@ impl Preview {
         let line = gtk::Box::new(H, 4);
         line.append(&info);
         let markdown = markdown::Markdown::new(&root, &line);
+        let sheet = sheet::Sheet::new(&root, &line);
         root.append(&line);
         let toolbar = gtk::Box::new(H, 4);
         let pdf = pdf::Viewer::new();
@@ -447,6 +460,7 @@ impl Preview {
             search,
             canvases,
             markdown,
+            sheet,
             scroll,
             toolbar,
             review,
@@ -477,8 +491,13 @@ impl Preview {
         click(&s, &s.undo, |s| s.editor.buffer().undo());
         click(&s, &s.redo, |s| s.editor.buffer().redo());
         click(&s, &s.copy, |s| {
-            s.editor.clipboard().set_text(&ui::content(&s.editor));
-            s.status("Copied");
+            if let Some(view) = s.sheet.active() {
+                view.copy();
+                s.status("Selection copied");
+            } else {
+                s.editor.clipboard().set_text(&ui::content(&s.editor));
+                s.status("Copied");
+            }
         });
         click(&s, &s.edit, |s| {
             let ext = s
@@ -522,6 +541,7 @@ impl Preview {
         watch_buffer(&s, &s.editor.buffer());
         canvas::connect(&s);
         markdown::connect(&s);
+        click(&s, &s.sheet.button, |s| s.toggle_sheet());
         let weak = Rc::downgrade(&s);
         let keys = gtk::EventControllerKey::new();
         keys.connect_key_pressed(move |_, k, _, mods| {
@@ -709,6 +729,8 @@ impl State {
     fn prepare(&self, name: &str, canvas: bool) -> u64 {
         self.search.close();
         self.remember_canvas(!canvas);
+        self.sheet.clear();
+        self.copy.set_tooltip_text(Some("Copy text"));
         self.markdown.button.set_visible(canvas);
         let generation = self.epoch.get() + 1;
         self.epoch.set(generation);
@@ -807,7 +829,7 @@ impl State {
                     }
                 }
                 Ok(_) if turn_page.is_some() => s.status("The PDF changed. Reopen the file."),
-                Ok(Page::Text(text, meta)) => {
+                Ok(Page::Text(text, meta, table)) => {
                     s.set_text(&text);
                     if line == 0 {
                         s.status(&meta);
@@ -821,6 +843,9 @@ impl State {
                     s.markdown
                         .button
                         .set_visible(markdown::filename(&s.name.text()));
+                    if let Some(result) = table {
+                        s.install_sheet(result, line);
+                    }
                 }
                 Ok(Page::Image(data)) => {
                     if let Err(message) = pdf::show_image(&s, data) {

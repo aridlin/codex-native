@@ -1,5 +1,6 @@
-//! Server-side message search. Queries and snippets live only in this dialog.
+//! Codex app-server search and strictly in-memory ChatGPT search.
 //! The regular sidebar continues to filter titles and includes ChatGPT.
+mod local;
 mod occurrences;
 use crate::{
     Client, Event, Request, Sender, emit, icons, inbox,
@@ -199,6 +200,10 @@ struct State {
     tx: Sender,
     dialog: gtk::Window,
     field: gtk::Entry,
+    source: gtk::DropDown,
+    opening: Cell<bool>,
+    local: RefCell<Option<local::Results>>,
+    local_hit: RefCell<Option<local::Selection>>,
     find: gtk::Button,
     list: gtk::ListBox,
     scroll: gtk::ScrolledWindow,
@@ -239,6 +244,9 @@ impl State {
         if self.busy() || row.index() < 0 || !self.dialog.is_visible() {
             return;
         }
+        if self.is_local() {
+            return self.inspect_local(row);
+        }
         let mut focus = self.focus.borrow_mut();
         if let Some(f) = focus.as_mut() {
             if f.preview.is_some() || f.hits.get(row.index() as usize).is_none() {
@@ -263,6 +271,17 @@ impl State {
     }
     fn back(&self) {
         self.stop();
+        if self.is_local() {
+            let saved = self
+                .local
+                .borrow_mut()
+                .as_mut()
+                .and_then(|r| r.preview.take());
+            if let Some(saved) = saved {
+                self.restore(saved);
+            }
+            return;
+        }
         let mut focus = self.focus.borrow_mut();
         let Some(f) = focus.as_mut() else {
             return;
@@ -273,6 +292,9 @@ impl State {
             focus.take().unwrap().chats
         };
         drop(focus);
+        self.restore(saved);
+    }
+    fn restore(&self, saved: Saved) {
         self.clear();
         self.pages.replace(saved.pages);
         for row in saved.rows {
@@ -295,13 +317,17 @@ impl State {
     }
     fn sync(&self, text: &str) {
         let focus = self.focus.borrow();
-        let preview = focus.as_ref().is_some_and(|f| f.preview.is_some());
-        self.heading.set_text(
-            focus
-                .as_ref()
-                .map_or("CODEX   /   MESSAGE SEARCH", |f| &f.title),
-        );
-        self.back.set_visible(focus.is_some());
+        let local = self.local.borrow();
+        let preview = focus.as_ref().is_some_and(|f| f.preview.is_some())
+            || local.as_ref().is_some_and(|r| r.preview.is_some());
+        let title = if self.is_local() {
+            "CHATGPT   /   LOCAL MESSAGES"
+        } else {
+            "CODEX   /   MESSAGE SEARCH"
+        };
+        self.heading
+            .set_text(focus.as_ref().map_or(title, |f| &f.title));
+        self.back.set_visible(focus.is_some() || preview);
         self.back
             .set_label(if preview { "‹ Matches" } else { "‹ Chats" });
         self.previous.set_visible(!preview);
@@ -322,13 +348,20 @@ impl State {
         let busy = self.busy();
         self.find.set_label(if busy {
             "Stop"
-        } else if focus.is_some() {
+        } else if focus.is_some() || preview {
             "New search"
         } else {
             "Search"
         });
         self.find
             .set_sensitive(!self.field.text().trim().is_empty());
+        if self.is_local() {
+            self.previous
+                .set_sensitive(!busy && local.as_ref().is_some_and(|r| r.page > 0));
+            self.next
+                .set_sensitive(!busy && local.as_ref().is_some_and(|r| r.has_next()));
+            return;
+        }
         let pages = self.pages.borrow();
         self.previous
             .set_sensitive(!busy && !pages.cursors.is_empty());
@@ -344,13 +377,15 @@ impl State {
     fn invalidate(&self) {
         self.stop();
         self.focus.take();
+        self.local.take();
+        self.local_hit.take();
         self.scope.set(None);
         self.clicked.set(None);
         self.titles.borrow_mut().clear();
         self.destination.take();
         self.pages.replace(Pages::default());
         self.clear();
-        self.sync(HINT);
+        self.sync(if self.is_local() { local::HINT } else { HINT });
     }
     fn close(&self) {
         self.dialog.set_visible(false);
@@ -361,7 +396,20 @@ impl State {
         if self.busy() || self.field.text().trim().is_empty() {
             return;
         }
-        if let Some(forward) = forward {
+        if self.is_local() {
+            if let Some(forward) = forward {
+                if !self
+                    .local
+                    .borrow_mut()
+                    .as_mut()
+                    .is_some_and(|r| r.move_by(forward))
+                {
+                    return;
+                }
+            } else {
+                self.local.take();
+            }
+        } else if let Some(forward) = forward {
             if !self.pages.borrow_mut().move_by(forward) {
                 return;
             }
@@ -370,13 +418,20 @@ impl State {
         }
         self.clear();
         self.queued.set(true);
-        self.sync("Searching Codex messages…");
+        self.sync(if self.is_local() {
+            "Searching local ChatGPT messages…"
+        } else {
+            "Searching Codex messages…"
+        });
         self.field.grab_focus_without_selecting();
         emit(&self.tx, Event::HistorySearch);
     }
     fn select(&self, row: &gtk::ListBoxRow) {
         if self.busy() || row.index() < 0 || !self.dialog.is_visible() {
             return;
+        }
+        if self.is_local() {
+            return self.select_local(row);
         }
         let (id, target) = if let Some(f) = self.focus.borrow().as_ref() {
             let i = f.preview.as_ref().map_or(row.index(), |p| p.selection);
@@ -435,6 +490,26 @@ impl State {
             ));
         }
     }
+    fn preview(&self, message: &occurrences::Preview) {
+        let row = gtk::ListBoxRow::new();
+        let body = gtk::Box::new(V, 8);
+        body.append(&ui::label(message.role, "history-title"));
+        let label = ui::label(&message.text, "");
+        label.set_selectable(true);
+        label.set_wrap(true);
+        label.set_wrap_mode(pango::WrapMode::WordChar);
+        label.set_max_width_chars(55);
+        mark(
+            &label,
+            Some((message.span.start as u32, message.span.end as u32)),
+        );
+        body.append(&label);
+        row.set_child(Some(&body));
+        row.set_activatable(false);
+        self.list.append(&row);
+        self.list.select_row(Some(&row));
+        self.sync("Saved message excerpt  ·  Enter opens chat");
+    }
     fn fill_matches(self: &Rc<Self>, result: &Value) {
         let mut focus = self.focus.borrow_mut();
         let Some(f) = focus.as_mut() else {
@@ -447,25 +522,7 @@ impl State {
             let Some(message) = message else {
                 return self.sync("Could not locate this saved message. Refresh the search.");
             };
-            let row = gtk::ListBoxRow::new();
-            let body = gtk::Box::new(V, 8);
-            body.append(&ui::label(message.role, "history-title"));
-            let label = ui::label(&message.text, "");
-            label.set_selectable(true);
-            label.set_wrap(true);
-            label.set_wrap_mode(pango::WrapMode::WordChar);
-            label.set_max_width_chars(55);
-            mark(
-                &label,
-                Some((message.span.start as u32, message.span.end as u32)),
-            );
-            body.append(&label);
-            row.set_child(Some(&body));
-            row.set_activatable(false);
-            self.list.append(&row);
-            self.list.select_row(Some(&row));
-            self.sync("Saved message excerpt  ·  Enter opens chat");
-            return;
+            return self.preview(&message);
         }
         f.hits.clear();
         let Some(data) = result["data"].as_array() else {
@@ -522,8 +579,10 @@ impl Search {
     pub fn new(parent: &gtk::ApplicationWindow, tx: &Sender) -> Self {
         let button = icons::button("edit-find-symbolic");
         button.add_css_class("minor");
-        button.set_tooltip_text(Some("Search Codex messages  ·  Ctrl+Shift+F"));
-        button.update_property(&[gtk::accessible::Property::Label("Search Codex messages")]);
+        button.set_tooltip_text(Some(
+            "Search Codex or local ChatGPT messages  ·  Ctrl+Shift+F",
+        ));
+        button.update_property(&[gtk::accessible::Property::Label("Search messages")]);
         let dialog = gtk::Window::builder()
             .transient_for(parent)
             .destroy_with_parent(true)
@@ -560,6 +619,10 @@ impl Search {
         let plate = press::plate(&field, &field, Style::Field);
         plate.set_hexpand(true);
         controls.append(&plate);
+        let source = gtk::DropDown::from_strings(&["Codex", "ChatGPT"]);
+        source.update_property(&[gtk::accessible::Property::Label("Message source")]);
+        source.set_tooltip_text(Some("Switch source  ·  Ctrl+Tab  ·  Clears the search"));
+        controls.append(&source);
         let find = gtk::Button::with_label("Search");
         find.add_css_class("history-submit");
         controls.append(&find);
@@ -635,6 +698,10 @@ impl Search {
             tx: tx.clone(),
             dialog,
             field,
+            source,
+            opening: Cell::new(false),
+            local: RefCell::default(),
+            local_hit: RefCell::default(),
             find,
             list,
             scroll,
@@ -668,6 +735,20 @@ impl Search {
                 && let Some(r) = s.list.selected_row()
             {
                 s.select(&r);
+            }
+        });
+        let weak = Rc::downgrade(&state);
+        state.source.connect_selected_notify(move |_| {
+            if let Some(s) = weak.upgrade() {
+                // In particular, never carry a local term over to a Codex request.
+                s.field.set_text("");
+                s.invalidate();
+                s.dialog.set_title(Some(if s.is_local() {
+                    "Search ChatGPT messages"
+                } else {
+                    "Search Codex messages"
+                }));
+                s.field.grab_focus();
             }
         });
         let weak = Rc::downgrade(&state);
@@ -733,7 +814,10 @@ impl Search {
                 return glib::Propagation::Proceed;
             };
             match key {
-                gdk::Key::Escape if s.focus.borrow().is_some() => s.back(),
+                gdk::Key::Tab if mods.contains(gdk::ModifierType::CONTROL_MASK) => {
+                    s.source.set_selected(u32::from(!s.is_local()))
+                }
+                gdk::Key::Escape if s.back.is_visible() => s.back(),
                 gdk::Key::Escape => s.close(),
                 gdk::Key::Return | gdk::Key::KP_Enter
                     if mods.contains(gdk::ModifierType::ALT_MASK) =>
@@ -763,8 +847,8 @@ impl Search {
         let weak = Rc::downgrade(&state);
         button.connect_clicked(move |_| {
             if let Some(s) = weak.upgrade() {
-                s.dialog.present();
-                s.field.grab_focus();
+                s.opening.set(true);
+                emit(&s.tx, Event::HistorySearch);
             }
         });
         let search = Self { button, state };
@@ -787,6 +871,7 @@ impl Search {
         self.button.emit_clicked();
     }
     pub fn reset(&self) {
+        self.state.opening.set(false);
         self.state.destination.take();
         self.state.close();
     }
@@ -823,10 +908,21 @@ impl Client {
                 );
             }
         }
+        if state.opening.replace(false) {
+            state.source.set_selected(u32::from(self.web.active));
+            state.dialog.present();
+            state.field.grab_focus();
+        }
+        if let Some(hit) = state.local_hit.take() {
+            if hit.scope == (self.login, self.tasks.navigation) {
+                self.web_search_open(&hit.id, hit.index, &hit.query);
+            }
+            return;
+        }
         if !state.queued.replace(false) {
             return;
         }
-        if !self.ready {
+        if !state.is_local() && !self.ready {
             state.sync("Codex is offline. Reconnect with Ctrl+Shift+L.");
             return;
         }
@@ -839,6 +935,9 @@ impl Client {
             state.invalidate();
             state.sync("The active chat changed. Run the search again.");
             return;
+        }
+        if state.is_local() {
+            return state.scan_local(&self.inbox);
         }
         let n = self.serial + 1;
         state.pending.set(Some(n));

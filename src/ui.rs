@@ -7,6 +7,8 @@ use gtk::{
 };
 use std::{cell::Cell, path::PathBuf, rc::Rc};
 
+mod draft;
+
 type Layout = Rc<dyn Fn(i32, i32)>;
 
 pub struct Ui {
@@ -81,6 +83,7 @@ pub struct Page {
     pub history: gtk::ScrolledWindow,
     pub older: gtk::Button,
     pub prompt: gtk::TextView,
+    editor: draft::Editor,
     pub recall: crate::recall::Recall,
     pub picker: crate::palette::Picker,
     pub suggestions: crate::suggestions::Suggestions,
@@ -601,6 +604,11 @@ impl Ui {
             }
             if mods.contains(gdk::ModifierType::CONTROL_MASK) {
                 match k {
+                    gdk::Key::Return | gdk::Key::KP_Enter
+                        if mods.contains(gdk::ModifierType::SHIFT_MASK) =>
+                    {
+                        emit(&keys, Event::ExpandDraft)
+                    }
                     gdk::Key::period => emit(&keys, Event::Actions),
                     gdk::Key::grave => emit(&keys, Event::Console(crate::console::Action::Open)),
                     gdk::Key::S if mods.contains(gdk::ModifierType::SHIFT_MASK) => {
@@ -840,13 +848,7 @@ impl Ui {
         if self.col.parent().is_some() && self.sidebar.has_css_class("drawer") {
             self.sidebar.set_visible(false);
         }
-        self.hero.set_visible(!show);
-        self.panel.set_visible(show);
-        self.col.set_valign(if show {
-            gtk::Align::Fill
-        } else {
-            gtk::Align::Center
-        });
+        self.show_body(show);
     }
     pub fn bottom(&self) {
         self.follow.bottom(&self.history);
@@ -1041,7 +1043,9 @@ impl Page {
         overlay.set_hexpand(true);
         line.append(&overlay);
         composer.append(&line);
-        col.append(&plate(&composer, &prompt, Style::Field));
+        let shell = plate(&composer, &prompt, Style::Field);
+        col.append(&shell);
+        let editor = draft::Editor::new(shell, &composer, &overlay, &scroll, &prompt, tx);
         let tools = gtk::Box::new(H, 6);
         line.append(&tools);
         let codex_tools = gtk::Box::new(H, 6);
@@ -1173,6 +1177,7 @@ impl Page {
         let redraw_footer = foot.clone();
         spinner.connect_visible_notify(move |_| redraw_footer());
         let layout = {
+            let header = editor.bar.downgrade();
             let (win, panel, meta, fields, options, col, hero) = (
                 window.downgrade(),
                 panel.downgrade(),
@@ -1228,7 +1233,13 @@ impl Page {
                 } else {
                     win.surface().map_or(0, |s| s.height())
                 };
-                let slim = h > 0 && (h <= 820 && panel.property::<bool>("visible") || h < 520);
+                let editing = header
+                    .upgrade()
+                    .is_some_and(|b| b.property::<bool>("visible"));
+                let slim = h > 0
+                    && (h <= 820 && (editing || panel.property::<bool>("visible")) || h < 520);
+                line.set_orientation(if slim && !editing { H } else { V });
+                space.set_visible(!slim || editing);
                 options.set_visible(slim && meta.property::<bool>("visible"));
                 chat_tip.set_visible(!slim && !codex.property::<bool>("visible"));
                 if col.parent().is_some() {
@@ -1248,11 +1259,9 @@ impl Page {
                     selectors.set_orientation(V);
                     fields.append(&meta);
                     fields.append(&selectors);
-                    line.set_orientation(H);
                     col.set_spacing(3);
                     tools.set_spacing(4);
                     tools.set_valign(gtk::Align::End);
-                    space.set_visible(false);
                 } else {
                     options.popdown();
                     fields.remove(&meta);
@@ -1261,15 +1270,15 @@ impl Page {
                     selectors.set_orientation(H);
                     col.insert_child_after(&meta, Some(&hero));
                     codex.append(&selectors);
-                    line.set_orientation(V);
                     col.set_spacing(6);
                     tools.set_spacing(6);
                     tools.set_valign(gtk::Align::Fill);
-                    space.set_visible(true);
                 }
                 foot();
             }
         };
+        let change = layout.clone();
+        editor.bar.connect_visible_notify(move |_| change(0));
         let change = layout.clone();
         panel.connect_visible_notify(move |_| change(0));
         let change = layout.clone();
@@ -1295,8 +1304,17 @@ impl Page {
         let completions = suggestions.clone();
         let recall = crate::recall::Recall::new(&prompt);
         let past = recall.clone();
+        let bar = editor.bar.downgrade();
         key.connect_key_pressed(move |_, k, _, mods| {
-            if menu.handle(k, mods) || completions.handle(k, mods) || past.handle(k, mods) {
+            let expanded = bar.upgrade().is_some_and(|b| b.is_visible());
+            if (!expanded && menu.handle(k, mods))
+                || completions.handle(k, mods)
+                || (!expanded && past.handle(k, mods))
+            {
+                return glib::Propagation::Stop;
+            }
+            if k == gdk::Key::Escape && expanded {
+                emit(&keys, Event::ExpandDraft);
                 return glib::Propagation::Stop;
             }
             if k == gdk::Key::BackSpace && buffer.char_count() == 0 {
@@ -1305,6 +1323,9 @@ impl Page {
             if matches!(k, gdk::Key::Return | gdk::Key::KP_Enter)
                 && !mods.contains(gdk::ModifierType::SHIFT_MASK)
             {
+                if expanded && !mods.contains(gdk::ModifierType::CONTROL_MASK) {
+                    return glib::Propagation::Proceed;
+                }
                 emit(
                     &keys,
                     if mods.contains(gdk::ModifierType::CONTROL_MASK) {
@@ -1386,6 +1407,7 @@ impl Page {
             history,
             older,
             prompt,
+            editor,
             recall,
             picker,
             suggestions,

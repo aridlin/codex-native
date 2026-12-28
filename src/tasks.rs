@@ -469,6 +469,7 @@ impl Client {
         } else {
             self.retire_requests(key);
         }
+        self.ui.set_expanded(false);
         self.ui.mount();
     }
     fn collect_idle(&mut self) {
@@ -518,6 +519,7 @@ impl Client {
             return;
         }
         if web == self.web.active && id == self.current_id() {
+            self.ui.set_expanded(false);
             self.ui.dismiss_drawer();
             self.ui.prompt.grab_focus();
             self.active.receipts.revisit(web, id);
@@ -629,6 +631,7 @@ impl Client {
         // visible again even on a narrow screen where the preview filled it.
         self.ui.preview.widget().set_visible(false);
         if web == self.web.active && self.current_id() == Some(id) {
+            self.ui.set_expanded(false);
             // A notification or search hit for this chat takes precedence
             // over a pending Back lookup or scheduled reading position.
             self.tasks.navigation += 1;

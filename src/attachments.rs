@@ -1,6 +1,7 @@
 //! Draft-scoped attachments. Selected files travel with the submitted input.
 //! The app server accepts native images, but has no generic document upload
 //! input. Send small UTF-8 documents as data and label local-only paths.
+mod document;
 mod inspect;
 use crate::{Event, Sender, emit};
 use gtk::{gdk, gio, glib, prelude::*};
@@ -25,6 +26,7 @@ enum Payload {
     Image,
     Paste(String),
     Text(String),
+    Extracted(String),
     Local,
 }
 #[derive(Clone, PartialEq)]
@@ -40,6 +42,25 @@ impl From<&fs::Metadata> for Version {
             m.ctime(),
             m.ctime_nsec(),
         )
+    }
+}
+impl Version {
+    fn current(&self, path: &str) -> bool {
+        let path = Path::new(path);
+        path.canonicalize().is_ok_and(|p| p == path)
+            && path
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_file() && &Self::from(&m) == self)
+    }
+}
+
+/// Queued text still depends on the reviewed file version. Keep its source
+/// separate from paths the browser is allowed to upload.
+#[derive(Default, PartialEq)]
+pub struct DocumentSources(Vec<(String, Version)>);
+impl DocumentSources {
+    pub fn current(&self) -> bool {
+        self.0.iter().all(|(path, version)| version.current(path))
     }
 }
 struct File {
@@ -83,7 +104,8 @@ impl File {
         }
         let mut buf = Vec::new();
         // Inspect only the magic bytes of large files. Never read unbounded input.
-        let limit = if meta.len() > MAX_TEXT {
+        let document = document::supported(path);
+        let limit = if meta.len() > MAX_TEXT || document {
             16
         } else {
             MAX_TEXT + 1
@@ -104,7 +126,9 @@ impl File {
                 return Err("Image exceeds 20 MiB".into());
             }
             (Payload::Image, meta.len())
-        } else if meta.len() <= MAX_TEXT
+        } else if !document
+            && !buf.starts_with(b"%PDF-")
+            && meta.len() <= MAX_TEXT
             && buf.len() as u64 <= MAX_TEXT
             && !buf.contains(&0)
             && let Ok(text) = String::from_utf8(buf)
@@ -154,17 +178,13 @@ impl File {
         let Some(expected) = &self.version else {
             return self.path.is_empty() || matches!(self.payload, Payload::Skill | Payload::App);
         };
-        let path = Path::new(&self.path);
-        path.canonicalize().is_ok_and(|p| p == path)
-            && path
-                .symlink_metadata()
-                .is_ok_and(|m| m.is_file() && &Version::from(&m) == expected)
+        expected.current(&self.path)
     }
     fn retained_bytes(&self) -> usize {
         self.name.len()
             + self.path.len()
             + match &self.payload {
-                Payload::Text(s) | Payload::Paste(s) => s.len(),
+                Payload::Text(s) | Payload::Extracted(s) | Payload::Paste(s) => s.len(),
                 _ => 0,
             }
     }
@@ -172,7 +192,7 @@ impl File {
     fn kind(&self) -> &'static str {
         match self.payload {
             Payload::Image | Payload::Paste(_) => "IMG",
-            Payload::Text(_) => "TEXT",
+            Payload::Text(_) | Payload::Extracted(_) => "TEXT",
             Payload::Local => "PATH",
             Payload::Skill => "SKILL",
             Payload::App => "APP",
@@ -185,6 +205,12 @@ impl File {
         let note = match self.payload {
             Payload::Image | Payload::Paste(_) => "Send this image",
             Payload::Text(_) => "Send UTF-8 text with this message",
+            Payload::Extracted(_) => {
+                "Send reviewed document text. Click to inspect or switch to path only."
+            }
+            Payload::Local if document::supported(&self.path) => {
+                "Share the path only. Click to extract and review document text."
+            }
             Payload::Local => "Share the local path only. Codex needs permission to read the file.",
             Payload::Skill => "Use this installed skill for the message.",
             Payload::App => "Mention this connected app in the message.",
@@ -198,7 +224,7 @@ impl File {
             Payload::Image => input.push(json!({"type":"localImage","path":self.path})),
             Payload::Paste(url) => input.push(json!({"type":"image","url":url})),
             payload => {
-                let body = if let Payload::Text(text) = payload {
+                let body = if let Payload::Text(text) | Payload::Extracted(text) = payload {
                     json!({"name":self.name,"text":text})
                 } else {
                     json!({"localPath":self.path})
@@ -935,14 +961,28 @@ impl Attachments {
             })
             .collect()
     }
+    pub fn document_sources(&self) -> DocumentSources {
+        DocumentSources(
+            self.0
+                .files
+                .borrow()
+                .iter()
+                .filter(|file| matches!(file.payload, Payload::Extracted(_)))
+                .filter_map(|file| Some((file.path.clone(), file.version.clone()?)))
+                .collect(),
+        )
+    }
     pub fn paths(&self) -> Vec<String> {
         self.0
             .files
             .borrow()
             .iter()
             .filter(|f| {
-                !matches!(f.payload, Payload::Skill | Payload::App)
-                    && Path::new(&f.path).is_absolute()
+                // Choosing text never grants the browser the original document.
+                !matches!(
+                    f.payload,
+                    Payload::Skill | Payload::App | Payload::Extracted(_)
+                ) && Path::new(&f.path).is_absolute()
                     && !f.stale
                     && f.current()
             })

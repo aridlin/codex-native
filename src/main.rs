@@ -165,6 +165,7 @@ enum Event {
     Rpc(u64, Value),
     Offline(u64),
     New,
+    ExpandDraft,
     Send,
     RunCommand(&'static str),
     Action,
@@ -182,6 +183,7 @@ fn emit(tx: &Sender, e: Event) {
     let local = matches!(
         e,
         Event::Edit
+            | Event::ExpandDraft
             | Event::Suggest(_)
             | Event::Goal(_)
             | Event::Agents(_)
@@ -522,7 +524,7 @@ impl Client {
         u.suggestions
             .context(enabled && self.ready && (idle || busy), &self.active.path);
         u.picker
-            .enable(enabled && available && !self.branching_current());
+            .enable(enabled && available && !self.branching_current() && !u.expanded());
         u.workspaces.set_budget(
             s,
             u.usage.meter(),
@@ -588,6 +590,7 @@ impl Client {
         }
     }
     fn reset(&mut self) {
+        self.ui.set_expanded(false);
         self.active.interrupted = false;
         self.active.review_roots.clear();
         self.active.code_review = None;
@@ -1085,6 +1088,7 @@ impl Client {
                 .log
                 .attached(self.ui.attachments.paths(), self.ui.attachments.pasted());
             self.ui.attachments.clear();
+            self.ui.set_expanded(false);
             self.ui.prompt.buffer().set_text("");
         }
         self.active.staged.clear();
@@ -1449,6 +1453,7 @@ impl Client {
                                     self.inbox.imported.insert(key, r);
                                 }
                             }
+                            self.ui.history_search.local_changed();
                             self.render_list();
                             if self.web.active && !self.web.loaded {
                                 self.web_render(false);
@@ -1511,6 +1516,12 @@ impl Client {
             }
             Event::Reload => self.reload_interrupted(),
             Event::Acknowledge => self.active.interrupted = false,
+            Event::ExpandDraft => {
+                if self.foreground && self.ui.prompt.is_mapped() {
+                    self.ui.dismiss_drawer();
+                    self.ui.set_expanded(!self.ui.expanded());
+                }
+            }
             Event::New => self.navigate(None),
             Event::Reveal(web, id) => self.reveal(web, &id, None),
             Event::Cycle(back) => self.cycle(back),

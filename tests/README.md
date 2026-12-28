@@ -20,6 +20,8 @@ The test also checks orange unread markers through the outgoing read receipts. D
 
 ## Concurrent chats
 
+The test expands the composer with a file mention and a skill attached, adds a line with Enter and closes it with Esc. It checks that nothing was sent, then verifies the exact multiline text and both structured inputs on Send.
+
 The test opens and cancels `/model` without starting a turn or changing a running task. It opens `/status` with and without a token snapshot and checks both dialogs fit 850 × 565. It tries `/fork` on a busy chat, retries when idle and verifies a read-only branch with no automatic turn. Only the child gets renamed. In the new chat, it selects a file with `@` and a skill with `$`. It checks the search folder and verifies that the structured inputs accompany the first explicit send.
 
 The branch also receives twelve synthetic command results. The test opens `/mcp`, `/apps` and `/terminals`, checks discovery and pagination, then verifies that browsing alone never invokes a tool, stops a command or sends a turn. It opens Find three times and checks for the green highlight in the rendered transcript on the second page of results. This catches a GTK layout issue where the match counter updated while the line itself remained clipped.

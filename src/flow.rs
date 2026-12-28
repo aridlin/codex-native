@@ -184,6 +184,7 @@ struct Draft {
     labels: Vec<String>,
     paths: Vec<String>,
     versions: Vec<Version>,
+    sources: crate::attachments::DocumentSources,
     browser: bool,
     // Attachment spans are relative to the empty prompt, so editing the
     // message preserves every inline file and its original contents.
@@ -207,13 +208,15 @@ impl Draft {
             labels: a.labels(),
             paths,
             versions,
+            sources: a.document_sources(),
             browser: c.ui.browser.is_active(),
             files: args["input"].take(),
             references: a.references(&c.active.path),
         })
     }
     fn valid(&self) -> bool {
-        self.paths.len() == self.versions.len()
+        self.sources.current()
+            && self.paths.len() == self.versions.len()
             && self
                 .paths
                 .iter()
@@ -784,6 +787,7 @@ impl Client {
             }
             self.active.flow.enqueue(thread.clone(), draft);
             self.ui.attachments.clear();
+            self.ui.set_expanded(false);
             self.ui.prompt.buffer().set_text("");
             self.ui.prompt.grab_focus();
             self.ui.message(
@@ -878,10 +882,12 @@ impl Client {
         draft.log(self);
         // Keep the original browser grant and any active browser operation.
         if content(&self.ui.prompt) == draft.text {
+            self.ui.set_expanded(false);
             self.ui.prompt.buffer().set_text("");
         }
         if self.ui.attachments.ready()
             && self.ui.attachments.paths() == draft.paths
+            && self.ui.attachments.document_sources() == draft.sources
             && self.ui.attachments.labels() == draft.labels
             && self.ui.attachments.pasted() == draft.pasted()
         {
@@ -1021,6 +1027,7 @@ mod tests {
             labels: vec![],
             paths: vec![],
             versions: vec![],
+            sources: Default::default(),
             browser: false,
             references: vec![],
             files: json!([{"type":"text","text":"file","text_elements":[{"byteRange":{"start":0,"end":4}}]},

@@ -213,12 +213,14 @@ impl Client {
             .set_visible(self.web.busy || self.web.pending.is_some());
         u.new.set_sensitive(!sending);
         u.list.set_sensitive(!sending);
-        u.older.set_visible(
-            self.web
-                .id
-                .as_deref()
-                .is_some_and(|id| self.inbox.messages(id).len() > self.web.window),
-        );
+        u.older
+            .set_visible(self.web.id.as_deref().is_some_and(|id| {
+                self.web
+                    .window_end
+                    .unwrap_or(usize::MAX)
+                    .min(self.inbox.messages(id).len())
+                    > self.web.window
+            }));
         u.older.set_sensitive(!sending);
         let fresh = self.web.id.is_none();
         let started = self.web.started();
@@ -304,7 +306,9 @@ impl Client {
             }
             Input::Forget => {
                 self.inbox.imported.clear();
+                self.ui.history_search.local_changed();
                 if self.web.active && !self.web.loaded {
+                    self.web.window_end = None;
                     self.web_render(false);
                 }
                 self.render_list();
@@ -330,6 +334,8 @@ impl Client {
                 self.web.disconnect();
                 self.inbox.site.clear();
                 self.inbox.live.clear();
+                self.ui.history_search.local_changed();
+                self.web.window_end = None;
                 self.web_render(false);
                 self.render_list();
                 self.ui.message("Disconnected from ChatGPT.", false);
@@ -345,6 +351,18 @@ impl Client {
                 self.ui.message("", false);
                 self.web.run(op, "", &tx);
             }
+            Input::Newer(serial) if serial == self.web.serial && self.web.active => {
+                if let Some(end) = self.web.window_end
+                    && let Some(id) = self.web.id.as_deref()
+                {
+                    let next = end.saturating_add(32).min(self.inbox.messages(id).len());
+                    self.ui.follow.seek();
+                    self.web.window_end = Some(next);
+                    self.web.window += next.saturating_sub(end);
+                    self.web_render(true);
+                    self.web_sync();
+                }
+            }
             Input::Poll(serial)
                 if serial == self.web.serial && self.web.active && self.web.busy =>
             {
@@ -353,11 +371,60 @@ impl Client {
             _ => {}
         }
     }
+    pub(super) fn web_search_open(&mut self, id: &str, index: usize, query: &str) {
+        let Some(row) = self
+            .inbox
+            .live
+            .get(id)
+            .or_else(|| self.inbox.imported.get(id))
+        else {
+            return;
+        };
+        if index >= self.inbox.messages(id).len() {
+            return;
+        }
+        if !self.can_navigate() {
+            self.ui.message(
+                "Wait for the current chat to finish loading or sending, then try again.",
+                false,
+            );
+            return;
+        }
+        let same = self.web.active && self.web.id.as_deref() == Some(id);
+        // Use normal navigation for parked drafts, active Codex tasks, visits
+        // and receipts. Only this in-process projection carries a local target.
+        self.ui.preview.widget().set_visible(false);
+        self.navigate(Some(
+            json!({"product":"chatgpt","id":id,"name":title(row),"localSearch":index}),
+        ));
+        if !self.web.active || self.web.id.as_deref() != Some(id) {
+            return;
+        }
+        self.cancel_restore();
+        if same {
+            self.web.window_end = Some(index.saturating_add(17));
+            self.web.window = 32;
+            self.web_render(true);
+            self.web_sync();
+        }
+        self.ui.find.seek_local_message(
+            query,
+            &format!("message-chatgpt-{index}"),
+            &self.ui.follow,
+        );
+    }
     pub fn web_open(&mut self, row: &Value) {
         self.set_product(true);
         self.web.id = Some(string(&row["id"]).to_owned());
         self.ui.title.set_text(&title(row));
         self.ui.show_chat(true);
+        // An older result may be thousands of messages from the end. Render
+        // one window around it and offer both directions on demand.
+        let local = row["localSearch"]
+            .as_u64()
+            .and_then(|i| usize::try_from(i).ok());
+        self.web.window_end = local.map(|index| index.saturating_add(17));
+        self.web.window = 32;
         self.web_render(false);
         if self
             .web
@@ -367,7 +434,7 @@ impl Client {
         {
             self.viewed();
         }
-        if self.web.signed {
+        if self.web.signed && local.is_none() {
             self.web.run(Action::Open, "", &self.active.tx);
         }
     }
@@ -385,18 +452,33 @@ impl Client {
                 hint.set_margin_top(12);
                 self.ui.transcript.append(&hint);
             }
-            self.ui
-                .recall
-                .web(&list[list.len().saturating_sub(self.web.window)..]);
-            for m in &list[list.len().saturating_sub(self.web.window)..] {
+            let end = self.web.window_end.unwrap_or(list.len()).min(list.len());
+            if end == list.len() {
+                self.web.window_end = None;
+            }
+            let start = end.saturating_sub(self.web.window);
+            self.ui.recall.web(&list[start..end]);
+            for (index, m) in list[start..end].iter().enumerate() {
                 let text = string(&m["text"]);
                 if m["role"] == "user" {
                     self.active.log.user(text);
-                } else if m["role"] == "assistant" {
+                } else if m["role"] == "assistant" && !text.is_empty() {
                     self.active
                         .log
                         .item(&json!({"type":"agentMessage","text":text}));
+                } else {
+                    continue;
                 }
+                if let Some(row) = self.ui.transcript.last_child() {
+                    row.set_widget_name(&format!("message-chatgpt-{}", start + index));
+                }
+            }
+            if end < list.len() {
+                let button = gtk::Button::with_label("Load newer messages  ↓");
+                let tx = self.active.tx.clone();
+                let serial = self.web.serial;
+                button.connect_clicked(move |_| emit(&tx, Event::Chat(Input::Newer(serial))));
+                self.ui.transcript.append(&button);
             }
         }
         if !keep {
@@ -486,10 +568,17 @@ impl Client {
         let reindex = fresh || self.ui.title.text().as_str() != next || op == Action::Send;
         self.ui.title.set_text(&next);
         self.inbox.live.insert(id, r);
+        if changed {
+            self.ui.history_search.local_changed();
+        }
+        if op == Action::Open || op == Action::Send {
+            self.web.window_end = None;
+        }
         if fresh {
             self.ui.show_chat(true);
         }
         if op == Action::Send {
+            self.ui.set_expanded(false);
             self.ui.prompt.buffer().set_text("");
             self.ui.prompt.grab_focus();
         }

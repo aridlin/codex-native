@@ -71,27 +71,31 @@ impl Hit {
         let (a, b) = found.fetch_pos(0)?;
         let a = usize::try_from(a).ok()?;
         let b = usize::try_from(b).ok()?;
-        // Keep the selected text near the top even in a tall code block.
-        let context = text[..a]
-            .char_indices()
-            .rev()
-            .nth(320)
-            .map_or(0, |(i, _)| i);
-        let start = text[context..a]
-            .rmatch_indices('\n')
-            .nth(3)
-            .map_or(context, |(i, _)| context + i + 1);
-        let end = text[b..]
-            .char_indices()
-            .nth(1400)
-            .map_or(text.len(), |(i, _)| b + i);
-        let prefix = if start > 0 { "…" } else { "" };
-        let suffix = if end < text.len() { "…" } else { "" };
-        let span = (prefix.len() + a - start)..(prefix.len() + b - start);
-        let text = format!("{prefix}{}{suffix}", &text[start..end]);
-        Some(Preview { role, text, span })
+        Some(excerpt(role, &text, a, b))
     }
 }
+pub(super) fn excerpt(role: &'static str, text: &str, a: usize, b: usize) -> Preview {
+    // Keep the selected text near the top even in a tall code block.
+    let context = text[..a]
+        .char_indices()
+        .rev()
+        .nth(320)
+        .map_or(0, |(i, _)| i);
+    let start = text[context..a]
+        .rmatch_indices('\n')
+        .nth(3)
+        .map_or(context, |(i, _)| context + i + 1);
+    let end = text[b..]
+        .char_indices()
+        .nth(1400)
+        .map_or(text.len(), |(i, _)| b + i);
+    let prefix = if start > 0 { "…" } else { "" };
+    let suffix = if end < text.len() { "…" } else { "" };
+    let span = (prefix.len() + a - start)..(prefix.len() + b - start);
+    let text = format!("{prefix}{}{suffix}", &text[start..end]);
+    Preview { role, text, span }
+}
+#[derive(Clone)]
 pub(super) struct Preview {
     pub role: &'static str,
     pub text: String,

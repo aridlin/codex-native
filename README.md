@@ -51,7 +51,7 @@ Click the green project strip before sending to work in a particular folder. Use
 | Focus a question | Ctrl Shift A |
 | Reconnect when offline | Ctrl Shift L |
 | Filter Codex and ChatGPT titles | Ctrl K |
-| Search Codex messages across chats | Ctrl Shift F |
+| Search Codex or local ChatGPT messages across chats | Ctrl Shift F |
 | Find in this chat | Ctrl F, Enter or F3 for next, Shift Enter or Shift F3 for previous, Esc to close |
 | Toggle sidebar | Ctrl B |
 | Change chat text size | Ctrl + or Ctrl −, Ctrl scroll, Ctrl 0 to reset |
@@ -69,15 +69,16 @@ Click the green project strip before sending to work in a particular folder. Use
 | Review this chat’s memory options | Ctrl Shift Y or `/memory` |
 | Mention a file or select a skill | Type `@` or `$` in the composer |
 | Paste files, a screenshot or text | Ctrl V |
-| Send or steer the current task | Enter |
+| Send or steer the current task | Enter in the compact message field |
+| Expand or restore a draft | Ctrl Shift Enter, or Esc to return from the editor |
 | Queue a follow-up during a task | Ctrl Enter |
 | Manage a persistent Codex goal | Ctrl Shift G or the flag |
 | Ask Codex to review code | Ctrl Shift R or `/review` |
 | Recall an earlier prompt or return to the draft | Alt ↑ and Alt ↓, Esc to restore the draft |
-| Add a line | Shift Enter |
+| Add a line | Shift Enter, or Enter in the expanded editor |
 | Preview a local file | Ctrl P |
 | Open or return to Canvas | Ctrl Shift C |
-| Toggle Markdown preview | Ctrl M in Canvas or a Markdown file |
+| Toggle Markdown preview or switch a table to source | Ctrl M in Canvas, Markdown, CSV or TSV |
 | Switch Canvas documents | Ctrl Page Up or Ctrl Page Down with Preview focused |
 | Close one Canvas document | Ctrl W with Canvas focused |
 | Find and replace in Canvas | Ctrl H |
@@ -87,6 +88,10 @@ Click the green project strip before sending to work in a particular folder. Use
 The sidebar folds away below 980 pixels. In an open chat up to 820 pixels tall, the folder menu in the title bar holds project, sandbox, review, model and reasoning controls. The message field shares a row with its actions. The app remembers your model, the reasoning level for each model, and review choice. New chats keep browser access off and start in Read only. Only your messages use bubbles. Select the command count to inspect the individual steps. The view follows streaming replies and late-loading media until you scroll up. Scroll to the bottom or use the down arrow to resume. **Ctrl F** searches loaded messages, code and collapsed commands. Load older turns to include them. Empty Backspace is ignored and the GTK error bell is disabled for this process.
 
 ![Chat view on an 850-pixel-wide laptop window](screenshots/laptop.png)
+
+For longer prompts, click the diagonal arrows in the message field or press **Ctrl Shift Enter**. The editor takes over the conversation area. The counter shows lines and characters. **Enter** adds a line. Click **Send** when ready, or use **Done** or **Esc** to return with the same draft, attachments and undo history. While Codex is working, you can still steer, queue, answer questions and review requests. If the task finishes while the transcript is covered, the chat stays orange until you see the result.
+
+![Expanded draft with a pending question on an 850 by 565 display](screenshots/expanded-draft.png)
 
 ### Adjust chat text
 
@@ -135,7 +140,7 @@ To stop a background turn, choose **Stop** beside its title, then **Stop turn**.
 - **Branch into new chat** copies an idle Codex conversation through the server. Give the branch a name, then continue from its saved history. It opens read-only with Browser off. Branching sends no prompt and leaves drafts in the original chat. Both chats share the same folder and files.
 - [**Orange rows**](screenshots/unread.png) flag unread results. Bring the conversation into view and return to the latest message to clear the marker. When available, Codex supplies revisioned read state. A local marker for other completions contains no message text.
 - Right-click a conversation to [**Mark as unread** or **Mark as read**](screenshots/mark.png). You can leave the open chat orange as a reminder until you reopen it. Codex syncs manual changes when the server supports read state. For ChatGPT and older servers, manual changes last for this session.
-- **Settings → App** controls notifications for questions, manual approvals, completed tasks, failures, disconnects during work and limits. Background-only mode still alerts you about other chats and about the current chat when a full-width preview covers it. A completed result stays unread until you can see the latest message. Notifications omit prompts, commands and filenames. Click an alert to open its conversation, even if a search hides the row. This requires an open client and a Linux notification service that supports actions. Window focus also depends on the compositor.
+- **Settings → App** controls notifications for questions, manual approvals, completed tasks, failures, disconnects during work and limits. Background-only mode still alerts you about other chats and about the current chat when a full-width preview or expanded draft covers it. A completed result stays unread until you can see the latest message. Notifications omit prompts, commands and filenames. Click an alert to open its conversation, even if a search hides the row. This requires an open client and a Linux notification service that supports actions. Window focus also depends on the compositor.
 
 ### Return to a conversation
 
@@ -211,11 +216,16 @@ Use **Ctrl Shift N** in a Codex or ChatGPT transcript, or type `/jump` in Codex,
 
 ![Find matches in messages and code](screenshots/search.png)
 
-Use **Ctrl Shift F** or the magnifying glass in the sidebar to search message text. Enter a phrase and press Enter. Use Page Up and Page Down to browse results, then the arrow keys and Enter to open a chat. This uses the server’s `thread/search` for the current account’s unarchived Codex chats. It requires a compatible backend. The client keeps no separate search index.
+Use **Ctrl Shift F** or the magnifying glass in the sidebar to search message text. Enter a phrase and press Enter. Use Page Up and Page Down to browse results, then the arrow keys and Enter to open a chat. The dialog starts with the current chat’s source. Use the selector or **Ctrl Tab** to change it. Switching clears the query. The client keeps no separate search index.
+
+- **Codex** uses the server’s `thread/search` for the current account’s unarchived chats. It requires a compatible backend.
+- **ChatGPT** searches user and assistant messages from imported conversations and chats already loaded into this session. Title-only entries have no message text to search. Each result represents one message. **Alt Enter** previews its text. Press **Enter** to open the message in context and load earlier or newer messages as needed. Matching happens locally. Search does not open a browser or submit the query to Codex.
+
+![Local ChatGPT search results from a sample import](screenshots/local-search.png)
 
 ![Search results with highlighted phrases in Codex history](screenshots/messages.png)
 
-Choose **Matches** or press **Alt Enter** to list individual occurrences in a selected chat. The list includes both your messages and Codex replies. Browse with Page Up and Page Down. Select **Preview** or press **Alt Enter** again to read an excerpt of that exact saved message without opening the chat or marking it read. Esc returns to the previous list and selection.
+For Codex results, choose **Matches** or press **Alt Enter** to list individual occurrences in a selected chat. The list includes both your messages and Codex replies. Browse with Page Up and Page Down. Select **Preview** or press **Alt Enter** again to read an excerpt of that exact saved message without opening the chat or marking it read. Esc returns to the previous list and selection.
 
 ![Occurrences of the same term in a Codex conversation](screenshots/matches.png)
 
@@ -457,6 +467,12 @@ Click a generated image, an embedded attachment or an image in **Chat files** to
 
 ![A generated poster open beside the chat with zoom and rotation controls](screenshots/image-preview.png)
 
+Open a UTF-8 CSV or TSV file to see a read-only table. Choose a cell, move with the arrow keys and press **Ctrl C** to copy its full value. Hold **Shift** and click or use the arrow keys to select a range. Click a row number to select that row or press **Ctrl A** for the whole table. Copying a range puts tab-separated values on the clipboard. **Ctrl F** searches the cells. **Ctrl M** switches between the table and source. Formula text stays literal. A workspace search result opens at the matching source line.
+
+![Selecting a range in a local CSV in the side preview](screenshots/table-preview.png)
+
+The table supports up to 32 columns, 20,000 rows, 100,000 cells and 8 KiB per cell. Files within the text preview limit that exceed a table limit or have invalid quoting open as source.
+
 Press **Ctrl F** in a PDF or use the magnifier beside the page number. **Enter** or **F3** goes to the next text match, including on later pages. Hold **Shift** to go back. **Aa** toggles case matching and **Esc** closes search. Highlights cover the matching words, including when you zoom or rotate.
 
 ![A matching phrase on the second PDF page beside the transcript](screenshots/pdf-search.png)
@@ -522,6 +538,12 @@ Drop local files onto the composer, use the picker or paste. Click an attachment
 
 ![Inspecting a pasted image before sending the draft](screenshots/inspect.png)
 
+PDF, ODT and DOCX attachments start as **PATH**. Click the chip, choose **Extract text** and review the local result. **Use text** adds the filename and text to your draft. To reverse it, open the chip and select **Path only**. Reviewed text excludes page layout and images. Choosing text does not grant browser upload access to the original document.
+
+![Reviewing locally extracted document text before attaching it](screenshots/document-text.png)
+
+Extraction uses `pdftotext` for PDF and `unzip` for Office documents. It accepts files up to 128 MiB, office XML up to 8 MiB and extracted UTF-8 text up to 64 KiB. Scans need a text layer. If the file changes, review the new version before sending.
+
 | Chip | What Codex receives |
 | --- | --- |
 | IMG | An image input for PNG, JPEG, GIF, WebP or a pasted picture, up to 20 MiB each |
@@ -579,6 +601,10 @@ cargo clippy --locked --all-targets -- -D warnings
 ```
 
 ### Verification
+
+The multiline draft test adds a line with a file mention and a skill attached, closes the editor with Esc and checks the exact inputs received on Send. A separate 850 × 565 test verified undo, a pending question, and the orange unread marker until returning to the transcript. A synthetic ChatGPT import checked local search, excerpts, older results and isolation from the Codex backend.
+
+The document checks compared PDF, ODT and DOCX text and UTF-8 byte ranges with the submitted input. A modified PDF paused the queued item and preserved a separate draft. The table checks covered quoted multiline cells, original line endings and searching a 1,729-row file.
 
 Offscreen tests verified quoting selected text, table cells and code into an existing draft, undo, per-chat muting across restarts, retained orange results and restoring desktop alerts. Workspace text search checks included stale files, nested folders, matching line previews and whole-file attachments. Canvas checks covered selection, undo, switching documents and saving the original Markdown from preview.
 

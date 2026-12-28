@@ -25,6 +25,7 @@ pub enum Input {
     Forget,
     Import(std::path::PathBuf),
     Poll(u64),
+    Newer(u64),
 }
 #[derive(Default)]
 pub struct Web {
@@ -36,6 +37,7 @@ pub struct Web {
     pub serial: u64,
     pub pending: Option<Action>,
     pub window: usize,
+    pub window_end: Option<usize>,
     pipe: Option<mpsc::Sender<(u64, Action, Value)>>,
 }
 impl Web {
@@ -49,6 +51,7 @@ impl Web {
         self.busy = false;
         self.loaded = false;
         self.window = 32;
+        self.window_end = None;
     }
     pub fn disconnect(&mut self) {
         self.pipe = None;

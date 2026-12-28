@@ -207,8 +207,37 @@ impl Search {
         let mut end = start;
         end.forward_line();
         b.apply_tag(&self.line, &start, &end);
+        b.place_cursor(&start);
         b.move_mark(&self.mark, &start);
-        self.editor.scroll_to_mark(&self.mark, 0.05, true, 0.0, 0.5);
+        // The text view is laid out incrementally. An immediate scroll can
+        // stop near the first screenful of a long newly loaded document.
+        let mark = self.mark.clone();
+        let ticks = Cell::new(0);
+        self.editor.add_tick_callback(move |editor, _| {
+            let at = b.iter_at_mark(&mark);
+            if editor.buffer() != b || at.line() as usize + 1 != line || ticks.get() >= 60 {
+                return glib::ControlFlow::Break;
+            }
+            ticks.set(ticks.get() + 1);
+            let page = editor.visible_rect();
+            let top = editor.line_at_y(page.y()).0.line();
+            let bottom = editor.line_at_y(page.y() + page.height() - 1).0.line();
+            let Some(adjustment) = editor.vadjustment() else {
+                return glib::ControlFlow::Break;
+            };
+            let target = editor.iter_location(&at);
+            let low = adjustment.lower();
+            let high = (adjustment.upper() - adjustment.page_size()).max(low);
+            let desired = f64::from(target.y() - page.height() / 2).clamp(low, high);
+            if (top..=bottom).contains(&at.line())
+                && (desired - adjustment.value()).abs() < 1.
+                && ticks.get() > 2
+            {
+                return glib::ControlFlow::Break;
+            }
+            adjustment.set_value(desired);
+            glib::ControlFlow::Continue
+        });
         true
     }
 
@@ -294,7 +323,13 @@ impl Search {
 
 fn reveal(s: &Pane, scroll: bool) {
     let f = &s.search;
-    if s.pdf.pages.is_visible() {
+    if let Some(view) = s.sheet.active() {
+        let r = f.results.borrow();
+        if let Some(hit) = r.hits.get(r.index) {
+            f.show_count(&r);
+            view.reveal(hit.start);
+        }
+    } else if s.pdf.pages.is_visible() {
         let r = f.results.borrow();
         if let Some(hit) = r.hits.get(r.index) {
             f.show_count(&r);
@@ -315,7 +350,9 @@ pub(super) fn pdf_ready(s: &Pane) {
 }
 
 fn focus_document(s: &Pane) {
-    if s.pdf.pages.is_visible() {
+    if let Some(view) = s.sheet.active() {
+        view.focus();
+    } else if s.pdf.pages.is_visible() {
         pdf::focus(s);
     } else {
         s.editor.grab_focus();
@@ -407,7 +444,9 @@ fn schedule(s: &Pane, change: Change) {
         s.search.timer.take();
         let query = s.search.field.text();
         let exact = s.search.exact.is_active();
-        let (text, query) = if s.pdf.pages.is_visible() {
+        let (text, query) = if let Some(view) = s.sheet.active() {
+            (view.index(), query.to_string())
+        } else if s.pdf.pages.is_visible() {
             let query = query.split_whitespace().collect::<Vec<_>>().join(" ");
             if query.is_empty() {
                 s.search.count.set_text("");

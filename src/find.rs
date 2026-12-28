@@ -382,6 +382,53 @@ impl Find {
         // loading and offer an explicit next page for older matches.
         self.remaining.set(Some(2));
     }
+    pub fn seek_local_message(
+        self: &Rc<Self>,
+        query: &str,
+        key: &str,
+        follow: &crate::scroll::Follow,
+    ) {
+        self.seek_target(
+            query,
+            Some(crate::history_search::Destination {
+                key: key.to_owned(),
+                index: 0,
+            }),
+        );
+        self.load_next(false, follow);
+        // Link targets and Markdown fences may exist only in the source.
+        // Reveal the right row even when no literal can be highlighted.
+        if self.destination.borrow().is_none() {
+            return;
+        }
+        let mut candidate = self.rows.first_child();
+        while let Some(row) = candidate {
+            candidate = row.next_sibling();
+            if row.widget_name() != key {
+                continue;
+            }
+            let follow = follow.clone();
+            let generation = self.generation.get();
+            let weak = Rc::downgrade(self);
+            let first = Cell::new(true);
+            self.history.add_tick_callback(move |history, _| {
+                if weak
+                    .upgrade()
+                    .is_none_or(|f| f.generation.get() != generation)
+                    || row.parent().is_none()
+                {
+                    return glib::ControlFlow::Break;
+                }
+                if first.replace(false) {
+                    return glib::ControlFlow::Continue;
+                }
+                follow.jump(history, &row);
+                glib::ControlFlow::Break
+            });
+            break;
+        }
+    }
+
     pub fn load_next(self: &Rc<Self>, has_more: bool, follow: &crate::scroll::Follow) -> bool {
         let Some(n) = self.remaining.take() else {
             if !has_more {
