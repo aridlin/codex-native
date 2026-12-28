@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn literal(query: &str) -> Option<glib::Regex> {
+pub(crate) fn literal(query: &str) -> Option<glib::Regex> {
     if query.is_empty() {
         return None;
     }
@@ -240,6 +240,7 @@ struct Index {
     cursor: usize,
     mark: Option<Mark>,
     watches: Vec<Watch>,
+    requested: Option<std::ops::Range<usize>>,
 }
 impl Index {
     fn add(&mut self, target: Target, spans: Vec<Span>) {
@@ -330,7 +331,17 @@ impl Index {
         let mut child = w.first_child();
         while let Some(node) = child {
             child = node.next_sibling();
+            let first = self.count;
             self.collect(&node, pattern, owner);
+            if w == owner.rows.upcast_ref::<gtk::Widget>()
+                && owner
+                    .destination
+                    .borrow()
+                    .as_ref()
+                    .is_some_and(|d| d.key == node.widget_name())
+            {
+                self.requested = Some(first..self.count);
+            }
         }
     }
 }
@@ -344,6 +355,7 @@ pub struct Find {
     count: gtk::Label,
     earlier: gtk::Button,
     remaining: Cell<Option<u8>>,
+    destination: RefCell<Option<crate::history_search::Destination>>,
     buttons: [gtk::Button; 2],
     index: RefCell<Index>,
     typed: Cell<bool>,
@@ -351,12 +363,17 @@ pub struct Find {
     generation: Cell<u64>,
 }
 impl Find {
-    pub fn seek(self: &Rc<Self>, query: &str) {
+    pub fn seek_target(
+        self: &Rc<Self>,
+        query: &str,
+        target: Option<crate::history_search::Destination>,
+    ) {
         if query.is_empty() {
             return;
         }
         self.bar.set_visible(true);
         self.field.set_text(query);
+        self.destination.replace(target);
         self.field.grab_focus();
         self.field.select_region(0, -1);
         self.typed.set(true);
@@ -379,7 +396,15 @@ impl Find {
         self.changed();
         self.typed.set(true);
         self.refresh(0);
-        if self.index.borrow().count > 0 || !has_more {
+        if self.destination.borrow().is_some() {
+            if self.index.borrow().requested.is_some() || !has_more {
+                // Markdown may hide literal source (links, fences). Never
+                // highlight an unrelated message as the selected occurrence.
+                self.count.set_text("Not visible");
+                self.earlier.set_visible(false);
+                return false;
+            }
+        } else if self.index.borrow().count > 0 || !has_more {
             return false;
         }
         if n > 0 {
@@ -387,6 +412,9 @@ impl Find {
             self.count.set_text("Looking earlier…");
             true
         } else {
+            if self.destination.borrow().is_some() {
+                self.count.set_text("Try earlier");
+            }
             self.earlier.set_visible(true);
             false
         }
@@ -413,6 +441,7 @@ impl Find {
         self.generation.set(self.generation.get().wrapping_add(1));
         self.bar.set_visible(false);
         self.remaining.set(None);
+        self.destination.take();
         self.earlier.set_visible(false);
         self.field.set_text("");
         self.index.replace(Index::default());
@@ -451,6 +480,29 @@ impl Find {
         }
         let generation = self.generation.get().wrapping_add(1);
         self.generation.set(generation);
+        if direction != 0 {
+            self.destination.take();
+            self.remaining.set(None);
+        }
+        if let Some(target) = self.destination.take() {
+            let hit = index
+                .requested
+                .clone()
+                .and_then(|mut range| range.nth(target.index));
+            if let Some(hit) = hit {
+                index.cursor = hit;
+            } else {
+                self.destination.replace(Some(target));
+                self.count.set_text(if self.remaining.get().is_some() {
+                    "Locating…"
+                } else if self.earlier.is_visible() {
+                    "Try earlier"
+                } else {
+                    "Not visible"
+                });
+                return;
+            }
+        }
         if index.count == 0 {
             self.count.set_text(if self.field.text().is_empty() {
                 ""
@@ -548,6 +600,7 @@ pub fn mount(
         count,
         earlier,
         remaining: Cell::new(None),
+        destination: RefCell::default(),
         buttons: [previous, next],
         index: RefCell::default(),
         typed: Cell::new(false),
@@ -597,6 +650,7 @@ pub fn mount(
             && f.visible()
         {
             f.typed.set(true);
+            f.destination.take();
             f.remaining.set(None);
             f.earlier.set_visible(false);
             f.changed();

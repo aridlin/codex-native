@@ -456,8 +456,14 @@ def exercise(app, screen, home):
     expect("turn/start", 4)
     assert not any(r.get("id") == "ask-alpha" for r in requests())
 
-    # Alpha's queued follow-up received a question while Beta was visible.
-    key("Tab", "Control_L")
+    # Back and Forward should visit both live pages without reloading either,
+    # sending an answer or starting a turn. Return to Alpha to answer.
+    key("Left", "Alt_L")
+    key("Right", "Alt_L")
+    assert len(seen("thread/turns/list")) == 1
+    assert len(seen("turn/start")) == 4 and not seen("turn/steer")
+    assert not any(r.get("id") == "ask-alpha" for r in requests())
+    key("Left", "Alt_L")
     key("Tab", "Shift_L")  # Skip (Answer is disabled until text is entered)
     key("Tab", "Shift_L")
     type_text("green")
@@ -468,7 +474,7 @@ def exercise(app, screen, home):
                   "answer for alpha")
     assert answer["result"] == {"answers": {"color": {"answers": ["green"]}}}
 
-    key("Tab", "Control_L")
+    key("Right", "Alt_L")
     type_text("paused")
     key("Return", "Control_L")
     key("Tab")  # Attach

@@ -94,6 +94,7 @@ enum Event {
     From(u64, Box<Event>),
     Reveal(bool, String),
     Cycle(bool),
+    Travel(bool),
     Viewed,
     Chat(chat::Input),
     Web(u64, chat::Action, Value),
@@ -233,6 +234,7 @@ enum Request {
     StartReview,
     Pins(u64, u64),
     Locate(u64, String, u64, Option<String>),
+    Visit(tasks::Lookup),
     Read(receipts::Mark),
     Manage(management::Request),
     Flow(u64),
@@ -527,6 +529,7 @@ impl Client {
             enabled,
             self.tasks.navigation,
         );
+        self.sync_visits();
         u.list.set_sensitive(self.can_navigate());
         u.new.set_sensitive(self.can_navigate());
         u.folder.set_sensitive(idle && self.active.id.is_none());
@@ -1309,7 +1312,7 @@ impl Client {
             Event::Web(serial, op, data) => self.web_reply(serial, op, data),
             Event::ChoosePreview => self.choose_file(false),
             Event::HistorySearch => self.history_search(),
-            Event::HistoryHit(id, query) => self.reveal(false, &id, Some(query)),
+            Event::HistoryHit(id, query) => self.open_search_hit(id, query),
             Event::Suggest(n) if self.foreground && self.ready && !self.web.active => {
                 if let Some((method, params)) = self.ui.suggestions.query(n) {
                     self.request(Request::Suggest(n), method, params);
@@ -1508,6 +1511,7 @@ impl Client {
             Event::New => self.navigate(None),
             Event::Reveal(web, id) => self.reveal(web, &id, None),
             Event::Cycle(back) => self.cycle(back),
+            Event::Travel(back) => self.travel(back),
             Event::Send
                 if self.active.phase == Phase::Running
                     && !self.web.active
@@ -1736,6 +1740,7 @@ impl Client {
                 self.ui.history_search.response(*n, v);
                 return;
             }
+            Request::Visit(lookup) => return self.visit_reply(lookup, v),
             Request::Locate(login, id, epoch, query) => {
                 if *login == self.login {
                     self.located(id, *epoch, &v["result"], query.as_deref());
@@ -1854,6 +1859,7 @@ impl Client {
                     self.active.phase = Phase::Running
                 }
                 Request::History(_) | Request::Reload => {
+                    self.cancel_restore();
                     self.active.receipts.reset_view();
                     self.finish();
                 }
@@ -1873,6 +1879,7 @@ impl Client {
             | Request::Skills(_)
             | Request::Export(_)
             | Request::Sections(_)
+            | Request::Visit(_)
             | Request::Locate(..)
             | Request::Suggest(..)
             | Request::HistorySearch(..)
@@ -1998,6 +2005,9 @@ impl Client {
                     cursor.clone()
                 };
                 self.finish();
+                if self.restore_visit() {
+                    return;
+                }
                 if self.foreground
                     && self
                         .ui

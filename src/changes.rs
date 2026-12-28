@@ -1,4 +1,5 @@
 //! Current repository state, distinct from edits recorded in the chat.
+mod commit;
 mod git;
 use git::index::Edit;
 
@@ -68,11 +69,14 @@ impl Client {
         branch.add_css_class("title");
         let refresh = key("REFRESH", press::Style::Key);
         refresh.set_tooltip_text(Some("Refresh worktree  ·  F5"));
+        let commit = key("COMMIT…", press::Style::Key);
+        commit.set_sensitive(false);
         let stage = gtk::Button::new();
         let action = ui::label("STAGE", "action");
         press::key(&stage, &action, press::Style::Key);
         stage.set_sensitive(false);
         top.append(&branch);
+        top.append(&commit);
         top.append(&stage);
         top.append(&refresh);
         body.append(&top);
@@ -158,6 +162,9 @@ impl Client {
 
         let dialog = Rc::new(Dialog {
             folder,
+            commit,
+            mode: self.ui.mode.downgrade(),
+            message: gtk::TextBuffer::new(None),
             refresh,
             branch,
             stage,
@@ -172,6 +179,15 @@ impl Client {
             listing: RefCell::default(),
             selected: RefCell::default(),
             epoch: Cell::default(),
+        });
+        let link = Rc::downgrade(&dialog);
+        let weak = window.downgrade();
+        dialog.commit.connect_clicked(move |_| {
+            if let Some(d) = link.upgrade()
+                && let Some(w) = weak.upgrade()
+            {
+                d.review_commit(&w);
+            }
         });
         let link = Rc::downgrade(&dialog);
         let weak = window.downgrade();
@@ -281,6 +297,9 @@ fn key(text: &str, style: press::Style) -> gtk::Button {
 }
 struct Dialog {
     folder: PathBuf,
+    commit: gtk::Button,
+    mode: glib::WeakRef<gtk::DropDown>,
+    message: gtk::TextBuffer,
     refresh: gtk::Button,
     branch: gtk::Label,
     stage: gtk::Button,
@@ -335,6 +354,7 @@ impl Dialog {
     }
     fn reload_with(self: &Rc<Self>, notice: Option<String>) {
         let n = self.next();
+        self.commit.set_sensitive(false);
         self.listing.take();
         self.store.remove_all();
         self.refresh.set_sensitive(false);
@@ -354,6 +374,7 @@ impl Dialog {
             d.refresh.set_sensitive(true);
             match result {
                 Ok(snapshot) => {
+                    d.commit_state(&snapshot);
                     let root = git::label(&snapshot.root);
                     let base = root.rsplit('/').next().unwrap_or(&root);
                     d.branch
@@ -555,6 +576,7 @@ impl Dialog {
             return;
         };
         let n = self.next();
+        self.commit.set_sensitive(false);
         self.listing.take();
         self.store.remove_all();
         self.refresh.set_sensitive(false);

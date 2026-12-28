@@ -1,6 +1,6 @@
 //! File search and Canvas replacement. Only the current hit gets a tag,
 //! even for dense matches. Searching never modifies the document.
-use super::{H, Pane, V, click, icon};
+use super::{H, Pane, V, click, icon, pdf};
 use crate::find::{Span, text_matches};
 use gtk::{gdk, glib, prelude::*};
 use std::{
@@ -265,11 +265,6 @@ impl Search {
         self.exact.set_active(false);
     }
 
-    fn navigate(&self, backward: bool) {
-        self.results.borrow_mut().step(backward);
-        self.reveal(true);
-    }
-
     fn reveal(&self, scroll: bool) {
         let r = self.results.borrow();
         let Some(hit) = r.hits.get(r.index) else {
@@ -277,9 +272,7 @@ impl Search {
         };
         self.clear_tag();
         self.raise();
-        let count = format!("{}/{}", r.index + 1, r.hits.len());
-        self.count.set_text(&count);
-        self.count.set_tooltip_text(Some(&count));
+        self.show_count(&r);
         let b = self.editor.buffer();
         let start = b.iter_at_offset(hit.start);
         b.apply_tag(&self.tag, &start, &b.iter_at_offset(hit.end));
@@ -291,6 +284,41 @@ impl Search {
             b.move_mark(&mark, &start);
             self.editor.scroll_to_mark(&mark, 0.05, true, 0.0, 0.5);
         }
+    }
+    fn show_count(&self, r: &Results) {
+        let count = format!("{}/{}", r.index + 1, r.hits.len());
+        self.count.set_text(&count);
+        self.count.set_tooltip_text(Some(&count));
+    }
+}
+
+fn reveal(s: &Pane, scroll: bool) {
+    let f = &s.search;
+    if s.pdf.pages.is_visible() {
+        let r = f.results.borrow();
+        if let Some(hit) = r.hits.get(r.index) {
+            f.show_count(&r);
+            pdf::highlight(s, *hit);
+        }
+    } else {
+        f.reveal(scroll);
+    }
+}
+
+fn navigate(s: &Pane, backward: bool) {
+    s.search.results.borrow_mut().step(backward);
+    reveal(s, true);
+}
+
+pub(super) fn pdf_ready(s: &Pane) {
+    schedule(s, Change::Query);
+}
+
+fn focus_document(s: &Pane) {
+    if s.pdf.pages.is_visible() {
+        pdf::focus(s);
+    } else {
+        s.editor.grab_focus();
     }
 }
 
@@ -325,7 +353,7 @@ fn replace(s: &Pane, all: bool) {
     drop(r); // Editing synchronously invalidates the search results.
     if output == source.as_str() {
         if !all {
-            f.navigate(false);
+            navigate(s, false);
         }
         s.update_actions();
         return;
@@ -361,6 +389,7 @@ fn schedule(s: &Pane, change: Change) {
     }
     let old = f.results.borrow().index;
     f.reset();
+    pdf::reset_hit(s);
     if f.field.text().is_empty() {
         return;
     }
@@ -378,9 +407,33 @@ fn schedule(s: &Pane, change: Change) {
         s.search.timer.take();
         let query = s.search.field.text();
         let exact = s.search.exact.is_active();
-        let b = s.editor.buffer();
-        let (a, z) = b.bounds();
-        let text = b.text(&a, &z, false);
+        let (text, query) = if s.pdf.pages.is_visible() {
+            let query = query.split_whitespace().collect::<Vec<_>>().join(" ");
+            if query.is_empty() {
+                s.search.count.set_text("");
+                return;
+            }
+            match pdf::index(&s) {
+                Some(Ok(index)) => (index.text.clone(), query),
+                Some(Err(message)) => {
+                    s.search
+                        .count
+                        .set_text(if message.starts_with("No searchable") {
+                            "No text"
+                        } else {
+                            "Unavailable"
+                        });
+                    s.search.count.set_tooltip_text(Some(message));
+                    s.status(message);
+                    return;
+                }
+                None => return,
+            }
+        } else {
+            let b = s.editor.buffer();
+            let (a, z) = b.bounds();
+            (b.text(&a, &z, false), query.to_string())
+        };
         glib::MainContext::default().spawn_local(async move {
             let hits = gtk::gio::spawn_blocking(move || locate(text.as_gstr(), &query, exact))
                 .await
@@ -408,7 +461,7 @@ fn schedule(s: &Pane, change: Change) {
                 Change::Replaced(next) => hits.partition_point(|h| h.start < next) % hits.len(),
             };
             f.results.replace(Results { index, hits });
-            f.reveal(!matches!(change, Change::Editor));
+            reveal(&s, !matches!(change, Change::Editor));
         });
     });
     f.timer.replace(Some(id));
@@ -432,24 +485,35 @@ pub(super) fn connect(s: &Pane, win: &gtk::ApplicationWindow) {
         .bind_property("visible", &f.button, "visible")
         .sync_create()
         .build();
-    let weak = Rc::downgrade(s);
-    s.copy.connect_visible_notify(move |b| {
-        if let Some(s) = weak.upgrade() {
-            if b.property::<bool>("visible") {
-                s.root.add_css_class(TARGET);
-            } else {
-                s.root.remove_css_class(TARGET);
+    for widget in [s.copy.upcast_ref::<gtk::Widget>(), s.pdf.pages.upcast_ref()] {
+        let weak = Rc::downgrade(s);
+        widget.connect_visible_notify(move |_| {
+            if let Some(s) = weak.upgrade() {
+                if s.copy.property::<bool>("visible") || s.pdf.pages.property::<bool>("visible") {
+                    s.root.add_css_class(TARGET);
+                } else {
+                    s.root.remove_css_class(TARGET);
+                }
             }
+        });
+    }
+    let weak = Rc::downgrade(s);
+    f.bar.connect_visible_notify(move |b| {
+        if !b.is_visible()
+            && let Some(s) = weak.upgrade()
+        {
+            pdf::reset_hit(&s);
         }
     });
     click(s, &f.button, |s| s.search.open(false));
+    click(s, &s.pdf.find, |s| s.search.open(false));
     click(s, &f.dismiss, |s| {
         s.search.close();
-        s.editor.grab_focus();
+        focus_document(s);
     });
     for (i, b) in f.arrows.iter().enumerate() {
         click(s, b, move |s| {
-            s.search.navigate(i == 0);
+            navigate(s, i == 0);
             s.search.field.grab_focus_without_selecting();
         });
     }
@@ -498,7 +562,7 @@ pub(super) fn connect(s: &Pane, win: &gtk::ApplicationWindow) {
             && key == gdk::Key::Tab
             && f.expand.is_active()
             && f.field.focus_child().is_some();
-        if !f.button.is_mapped()
+        if !(f.button.is_mapped() || s.pdf.find.is_mapped())
             || (!crate::find::search_key(key, mods) && !replace_key && !next_field)
         {
             return pass;
@@ -520,8 +584,11 @@ pub(super) fn connect(s: &Pane, win: &gtk::ApplicationWindow) {
         } else if !f.bar.is_visible() {
             return pass;
         } else if key == gdk::Key::Escape {
+            if s.pdf.pages.focus_child().is_some() {
+                return pass;
+            }
             f.close();
-            s.editor.grab_focus();
+            focus_document(&s);
         } else if next_field {
             f.replacement.grab_focus();
         } else if matches!(key, gdk::Key::Return | gdk::Key::KP_Enter)
@@ -534,7 +601,7 @@ pub(super) fn connect(s: &Pane, win: &gtk::ApplicationWindow) {
             || (matches!(key, gdk::Key::Return | gdk::Key::KP_Enter)
                 && (f.field.has_focus() || f.field.focus_child().is_some()))
         {
-            f.navigate(shift);
+            navigate(&s, shift);
         } else {
             return pass;
         }

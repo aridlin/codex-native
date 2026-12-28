@@ -1,11 +1,13 @@
 //! Shared controls for a single bounded image or PDF page. Zoom, fit and
-//! rotation reuse the raster. Only page changes start a preview worker.
+//! rotation reuse the raster. Text extraction runs separately on first search.
 use super::{H, Pane, click, icon};
+mod text;
 use gtk::{cairo, gdk, glib, prelude::*};
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
 };
+pub(super) use text::{EDGE, Source, Version, highlight, index, rendered, reset_hit};
 
 const MIN: f64 = 0.1;
 const MAX: f64 = 2.5;
@@ -44,6 +46,7 @@ fn target(raw: &str, count: u32) -> Option<u32> {
 pub(super) struct Viewer {
     pub pages: gtk::Box,
     pub tools: gtk::Box,
+    pub find: gtk::Button,
     previous: gtk::Button,
     next: gtk::Button,
     number: gtk::Entry,
@@ -63,6 +66,8 @@ pub(super) struct Viewer {
     rotation: Cell<u8>,
     zoom: Cell<Zoom>,
     scale: Cell<f64>,
+    document: RefCell<Option<text::Document>>,
+    serial: Cell<u64>,
 }
 
 impl Viewer {
@@ -79,6 +84,8 @@ impl Viewer {
         number.set_tooltip_text(Some("Page number · Ctrl L, then Enter"));
         gtk::prelude::EditableExt::set_alignment(&number, 0.5);
         let count = gtk::Label::new(None);
+        let find = icon("edit-find-symbolic", "Find text in PDF · Ctrl F");
+        pages.append(&find);
         pages.append(&previous);
         pages.append(&number);
         pages.append(&count);
@@ -109,6 +116,7 @@ impl Viewer {
         Self {
             pages,
             tools,
+            find,
             previous,
             next,
             number,
@@ -128,10 +136,14 @@ impl Viewer {
             rotation: Cell::new(0),
             zoom: Cell::default(),
             scale: Cell::new(1.0),
+            document: RefCell::default(),
+            serial: Cell::new(0),
         }
     }
 
     pub fn clear(&self) {
+        self.serial.set(self.serial.get().wrapping_add(1));
+        self.document.take();
         self.pages.set_visible(false);
         self.pages.set_sensitive(true);
         self.tools.set_visible(false);
@@ -149,7 +161,9 @@ impl Viewer {
         {
             return false;
         }
-        self.area.grab_focus();
+        if self.pages.focus_child().is_some() {
+            self.area.grab_focus();
+        }
         self.pages.set_sensitive(false);
         true
     }
@@ -183,6 +197,7 @@ impl Viewer {
             };
             cr.source().set_filter(filter);
             let _ = cr.paint();
+            text::draw(self, cr);
         }
     }
 }
@@ -239,15 +254,22 @@ fn layout(s: &Pane) {
         }
     } else {
         s.status(&format!("PDF · {zoom}"));
+        text::center(s);
     }
 }
 
-pub(super) fn show(s: &Pane, bytes: Vec<u8>, page: u32, total: u32) -> Result<(), &'static str> {
+pub(super) fn show(
+    s: &Pane,
+    bytes: Vec<u8>,
+    page: u32,
+    total: u32,
+    source: Source,
+) -> Result<(), &'static str> {
     let error = "Could not display this page.";
     let image = gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes)).map_err(|_| error)?;
     let (w, h) = (image.width(), image.height());
     // Poppler rounds the scaled dimensions up to the next whole pixel.
-    if !(1..=1441).contains(&w) || !(1..=1441).contains(&h) {
+    if !(1..=EDGE + 1).contains(&w) || !(1..=EDGE + 1).contains(&h) {
         return Err(error);
     }
     let mut buffer = vec![0u8; (4 * w * h) as usize];
@@ -255,6 +277,7 @@ pub(super) fn show(s: &Pane, bytes: Vec<u8>, page: u32, total: u32) -> Result<()
     let surface = cairo::ImageSurface::create_for_data(buffer, cairo::Format::ARgb32, w, h, 4 * w)
         .map_err(|_| error)?;
     let v = &s.pdf;
+    text::accept(v, source)?;
     v.page.set(page);
     v.total.set(total);
     v.number.set_text(&page.to_string());
@@ -307,9 +330,9 @@ fn display(s: &Pane, surface: cairo::ImageSurface, original: Option<(u32, u32)>)
             v.area.grab_focus();
         }
     }
-    layout(s);
     s.scroll.hadjustment().set_value(0.0);
     s.scroll.vadjustment().set_value(0.0);
+    layout(s);
 }
 
 pub(super) fn connect(s: &Pane) {
@@ -324,6 +347,12 @@ pub(super) fn connect(s: &Pane) {
     // blank when the window crosses the compact layout breakpoint.
     let pending = Rc::new(Cell::new(false));
     for adjustment in [s.scroll.hadjustment(), s.scroll.vadjustment()] {
+        let weak = Rc::downgrade(s);
+        adjustment.connect_upper_notify(move |_| {
+            if let Some(s) = weak.upgrade() {
+                text::center(&s);
+            }
+        });
         let weak = Rc::downgrade(s);
         let pending = pending.clone();
         adjustment.connect_page_size_notify(move |_| {
@@ -469,6 +498,10 @@ pub(super) fn connect(s: &Pane) {
         glib::Propagation::Stop
     });
     s.root.add_controller(keys);
+}
+
+pub(super) fn focus(s: &Pane) {
+    s.pdf.area.grab_focus();
 }
 
 #[cfg(test)]

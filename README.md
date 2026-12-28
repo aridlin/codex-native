@@ -36,6 +36,7 @@ Click the green project strip before sending to work in a particular folder. Use
 | Find an action or keyboard shortcut | F1, Ctrl . or `/actions` |
 | Revisit alerts | Ctrl Shift X or `/activity` |
 | New chat | Ctrl N |
+| Return to the previous chat or go forward | Alt ← or Alt →, or the title bar arrows |
 | Cycle through open Codex tasks | Ctrl Tab or Ctrl Shift Tab |
 | See which chats need attention | Ctrl Shift K or `/tasks` |
 | Manage queued follow-ups | Ctrl Shift Q or `/queue` |
@@ -132,6 +133,14 @@ To stop a background turn, choose **Stop** beside its title, then **Stop turn**.
 - Right-click a conversation to [**Mark as unread** or **Mark as read**](screenshots/mark.png). You can leave the open chat orange as a reminder until you reopen it. Codex syncs manual changes when the server supports read state. For ChatGPT and older servers, manual changes last for this session.
 - **Settings → App** controls notifications for questions, manual approvals, completed tasks, failures, disconnects during work and limits. Background-only mode still alerts you about other chats and about the current chat when a full-width preview covers it. A completed result stays unread until you can see the latest message. Notifications omit prompts, commands and filenames. Click an alert to open its conversation, even if a search hides the row. This requires an open client and a Linux notification service that supports actions. Window focus also depends on the compositor.
 
+### Return to a conversation
+
+Use **Alt ←** and **Alt →** or the arrows in the title bar to retrace your visits to Codex, ChatGPT and New chat. Opening a different chat starts a new path forward. When a question has focus, Alt and the arrow keys switch between questions. **Ctrl Tab** still cycles through open Codex tasks.
+
+You can return to a conversation while a sidebar filter hides it. Unsent drafts and running tasks stay with their chats. If you scrolled up in a saved Codex chat, the client tries to restore the visible message, looking up to four additional pages back. A missing message falls back to the latest reply. The window remembers up to 64 visits in each direction and clears them when accounts change.
+
+![Returning to an earlier chapter with the draft restored and new results still orange](screenshots/visits.png)
+
 ### Revisit alerts
 
 Press **Ctrl Shift X** or type `/activity` to see the last 100 alerts in this window. Filter by chat or event, or choose **Questions**, **Permissions** or **Results**. Select a row to open the chat. A question that still needs an answer gets focus. Opening an alert never submits an answer or approves a request.
@@ -190,7 +199,11 @@ Use **Ctrl Shift F** or the magnifying glass in the sidebar to search message te
 
 ![Search results with highlighted phrases in Codex history](screenshots/messages.png)
 
-The chat opens with **Find** set to your phrase. It looks for a literal match in the rendered chat and automatically checks up to two more pages of older turns. Select **Earlier** to look further back. The server identifies a conversation, so the first visible match can differ from the snippet, especially in formatted text.
+Choose **Matches** or press **Alt Enter** to list individual occurrences in a selected chat. The list includes both your messages and Codex replies. Browse with Page Up and Page Down. Select **Preview** or press **Alt Enter** again to read an excerpt of that exact saved message without opening the chat or marking it read. Esc returns to the previous list and selection.
+
+![Occurrences of the same term in a Codex conversation](screenshots/matches.png)
+
+**Enter** opens the conversation with **Find** set to your phrase. Choosing an occurrence targets that turn, message and match within the message. Opening a chat directly from the first list instead highlights the first rendered match. The client automatically checks up to two more pages of older turns. Select **Earlier** to look further back. Markdown formatting can hide the literal source text in the rendered view. Preview still shows the source excerpt when available.
 
 ## Persistent goals
 
@@ -325,7 +338,13 @@ Press **Ctrl Shift H** or type **/changes** to inspect the Git working tree cont
 
 ![Git changes in the current working tree](screenshots/changes.png)
 
-Select an eligible file, choose **Stage** or **Unstage**, and review the confirmation. **Stage** replaces the staged version with the whole working file, including edits you previously left unstaged. **Unstage** removes all staged edits for that path. Unstaging a rename affects both paths. Working files and unrelated staged content stay in place. These actions create no commits. If the branch, file or selected staging entry has changed, refresh and review it again.
+Select an eligible file, choose **Stage** or **Unstage**, and review the confirmation. **Stage** replaces the staged version with the whole working file, including edits you previously left unstaged. **Unstage** removes all staged edits for that path. Unstaging a rename affects both paths. Working files and unrelated staged content stay in place. Staging leaves the branch history unchanged. If the branch, file or selected staging entry has changed, refresh and review it again.
+
+To create a local commit, open a repository root in **Workspace write**, choose **Commit…** and review the staged changes and author. Enter your message, then choose **Commit locally**. The client checks the branch, identity and staged patch again before calling Git. Unstaged edits remain in your working tree. Nothing is pushed.
+
+![Reviewing a staged patch and commit message before a local commit](screenshots/commit.png)
+
+Use Git directly for repositories with active hooks, signing requirements, unsupported filters, linked worktrees or a merge or rebase in progress. The dialog requires a checked-out branch and configured identity. It handles up to 512 files, 50,000 lines, a 2 MiB staged patch, a 64 MiB index and an 8 KiB message. Renames appear as a deletion and an addition.
 
 Git changes requires Git and coreutils. It skips submodule contents, limits snapshots to 10,000 entries and Git output to 2 MiB, and declines repositories with locally configured clean or process filters. Conflict entries, special files and unsupported attributes remain available for inspection only. The staging limit is 16 MiB per working file.
 
@@ -350,7 +369,7 @@ Select **Review changes** below a turn. Pick a file, jump between hunks with the
 
 ![Two-file change with additions and deletions in the side preview](screenshots/review.png)
 
-Live review uses the server’s combined diff when available. Reopened chats show the recorded edits in order, so repeated changes can count more than once. Patches over 2 MiB exceed the viewer limit. Staging and reverting still require separate tools.
+Live review uses the server’s combined diff when available. Reopened chats show the recorded edits in order, so repeated changes can count more than once. Patches over 2 MiB exceed the viewer limit. Use **Ctrl Shift H** to stage files. Reverting a patch still requires a separate tool.
 
 Expand a command group to inspect the command, output, duration and exit status that Codex reported. **Ctrl F** searches retained output even inside a collapsed group. The client keeps up to the last 64 KiB per command and 1 MiB per group. It shows a progress checklist when the server sends plan steps. **Copy reply** copies a completed answer as Markdown.
 
@@ -415,6 +434,12 @@ Codex can display generated images, local image links, audio and video in the co
 Click a generated image, an embedded attachment or an image in **Chat files** to open Preview. Drag to pan. With Preview focused, use **+** and **−** to zoom, **0** for Fit, **W** for Width, **1** for 1:1 and **R** to rotate. Rotation affects only the preview. PNG, JPEG, GIF and WebP previews use the first frame and a maximum edge of 2,560 pixels. The 1:1 view uses preview pixels. Hover over the size for original dimensions when scaled down. Use **Save as** in Chat files for the original.
 
 ![A generated poster open beside the chat with zoom and rotation controls](screenshots/image-preview.png)
+
+Press **Ctrl F** in a PDF or use the magnifier beside the page number. **Enter** or **F3** goes to the next text match, including on later pages. Hold **Shift** to go back. **Aa** toggles case matching and **Esc** closes search. Highlights cover the matching words, including when you zoom or rotate.
+
+![A matching phrase on the second PDF page beside the transcript](screenshots/pdf-search.png)
+
+Search uses the PDF’s existing text layer and Poppler’s `pdftotext -tsv`. Scans without text need OCR first. Limits are 1 MiB of extracted text, 160,000 words and 12 MiB of intermediate data.
 
 With the PDF pane focused, use **Page Up** and **Page Down**, **Home** and **End**, or **Ctrl L** to enter a page number. Press **+** or **−** to zoom, **0** to fit the page, **W** to fit the width or **R** to rotate clockwise. Drag to pan. Zoom and rotation carry over to the next page. Zoom enlarges the existing 1,440-pixel rendering, so fine print may soften at high magnification.
 
@@ -514,7 +539,7 @@ A regular launch requests thread metadata from your Codex profile. Live messages
 
 The executable needs GTK 4.12 or later and compatible Linux system libraries. Archivo Black and IBM Plex Mono provide the intended typography. Phone QR rendering uses `/usr/bin/qrencode`. The optional browser uses Node, the installed ChatGPT package's Playwright Core at `/usr/lib/chatgpt/resources/cua_node/lib/node_modules/playwright-core`, and an installed Playwright Chromium or Firefox, or a supported system Chromium. The helper scripts are embedded in the binary.
 
-Optional Linux tools include `sqlite3` for desktop titles, `unzip` for ZIP and office text, Poppler’s `pdfinfo` and `pdftocairo` for PDFs, ImageMagick, `prlimit` and `timeout` for previews, and a working GTK media backend with suitable GStreamer codecs for playback. Compile from source if your distribution has older runtime libraries. Use Rust 1.90 or later with Cargo, pkg-config, a C toolchain and GTK 4 development headers.
+Optional Linux tools include `sqlite3` for desktop titles, `unzip` for ZIP and office text, Poppler’s `pdfinfo`, `pdftocairo` and `pdftotext` for PDFs, ImageMagick, `prlimit` and `timeout` for previews, and a working GTK media backend with suitable GStreamer codecs for playback. Compile from source if your distribution has older runtime libraries. Use Rust 1.90 or later with Cargo, pkg-config, a C toolchain and GTK 4 development headers.
 
 Recovery's mast, fold, track and rule artwork is compiled from `art/`. Dither Press contours, registration marks and six screen patterns at nine densities are drawn in Rust. Live text updates are batched by frame. The progress meter only listens to the frame clock while busy.
 

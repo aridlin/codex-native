@@ -1,5 +1,6 @@
 //! Small worktree snapshots. Preserve raw Git paths through lookup.
 //! Only labels are escaped for presentation. Never parse a filename from a diff.
+pub(super) mod commit;
 pub(super) mod index;
 use crate::{explorer, patch};
 use std::{

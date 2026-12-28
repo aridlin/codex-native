@@ -3,6 +3,9 @@ window, button, entry, dropdown, textview, label {font-family:"IBM Plex Mono",mo
 windowhandle {background:#031c10;box-shadow:none;padding:0;border:0;}
 .masthead {margin:1px 14px 9px 70px;min-height:33px;}
 .brand,.display,.project-name {font-family:"Archivo Black",sans-serif;font-weight:400;}
+.visits button.image-button {min-width:16px; padding:2px 5px; color:#86ee76;}
+.visits button.image-button:disabled {color:#41764d; opacity:1;}
+.visits button.image-button:active {color:#031c10;}
 .brand {font-size:18px;letter-spacing:-0.9px;color:#f4f1d9;}
 .title {font-size:14px;font-weight:700;color:#f4f1d9;}
 .workspace {margin:7px 20px 7px;}

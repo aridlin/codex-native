@@ -952,6 +952,7 @@ impl Client {
                 }
             }
             Edit::Archive => {
+                self.forget_visit(id);
                 if current && self.active.phase == Phase::Idle && !self.draft_present() {
                     self.reset();
                 }

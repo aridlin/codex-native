@@ -1,6 +1,7 @@
 //! One app-server connection, one GTK window. Each running conversation owns
 //! its widgets, request timers and tool state. Only the visible page mounts in
 //! the window. All routing and page changes run on the GTK main context.
+mod visits;
 use crate::{
     Client, Conversation, Event, Phase, Request, budget, chat, inbox,
     transcript::{string, title},
@@ -9,6 +10,7 @@ use crate::{
 use gtk::prelude::*;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
+pub use visits::Lookup;
 
 struct Hidden {
     task: Conversation,
@@ -27,6 +29,7 @@ pub struct Tasks {
     pages: BTreeMap<u64, Hidden>,
     next: u64,
     pub navigation: u64,
+    visits: visits::Visits,
     reveal_pending: Option<(bool, String, Option<String>)>,
     pub badges: Vec<gtk::Label>,
 }
@@ -208,6 +211,7 @@ impl Client {
         self.export.reset();
         self.sections.reset();
         self.ui.history_search.reset();
+        self.tasks.visits = Default::default();
         self.tasks.reveal_pending = None;
         self.tasks.navigation += 1;
         self.index_serial += 1;
@@ -426,6 +430,7 @@ impl Client {
     }
 
     pub fn discard_transport_requests(&mut self) {
+        self.cancel_restore();
         self.tasks.navigation += 1;
         self.tasks.requests.clear();
         self.tasks.server_requests.clear();
@@ -489,6 +494,10 @@ impl Client {
         }
     }
     pub fn navigate(&mut self, row: Option<Value>) {
+        let web = row.as_ref().is_some_and(inbox::web);
+        self.change_page(row, web, None);
+    }
+    fn change_page(&mut self, row: Option<Value>, web: bool, direction: Option<bool>) {
         self.board.close();
         self.stats.close();
         if !self.can_navigate() {
@@ -496,7 +505,6 @@ impl Client {
             return;
         }
         self.tasks.navigation += 1;
-        let web = row.as_ref().is_some_and(inbox::web);
         let id = row.as_ref().and_then(|r| r["id"].as_str());
         if !web
             && !self.ready
@@ -521,6 +529,7 @@ impl Client {
         } else {
             id.and_then(|id| self.tasks.by_thread(id))
         };
+        let previous = self.departure();
         let keep = !self.parkable();
         if !keep {
             if !self.drafts.park(self) {
@@ -529,6 +538,11 @@ impl Client {
             }
             self.reset();
         }
+        self.tasks.visits.commit(
+            previous,
+            direction,
+            target.is_none() && !web && id.is_some(),
+        );
         self.web.active = false;
         if let Some(target) = target.and_then(|k| self.tasks.pages.remove(&k)) {
             self.enter_page(target, keep);
@@ -544,7 +558,7 @@ impl Client {
             if let Some(row) = row {
                 self.load_row(row);
             } else {
-                self.set_product(false);
+                self.set_product(web);
                 self.drafts.clone().restore(self);
                 self.ui.show_chat(false);
                 self.ui.prompt.grab_focus();
@@ -589,7 +603,10 @@ impl Client {
             return;
         }
         if let Some(term) = query {
-            self.ui.find.seek(term);
+            self.cancel_restore();
+            self.ui
+                .find
+                .seek_target(term, self.ui.history_search.take_target(id, term));
             if self.active.phase == Phase::Idle
                 && !self.active.goal.running()
                 && self
@@ -612,6 +629,10 @@ impl Client {
         // visible again even on a narrow screen where the preview filled it.
         self.ui.preview.widget().set_visible(false);
         if web == self.web.active && self.current_id() == Some(id) {
+            // A notification or search hit for this chat takes precedence
+            // over a pending Back lookup or scheduled reading position.
+            self.tasks.navigation += 1;
+            self.cancel_restore();
             self.ui.dismiss_drawer();
             self.ui.bottom();
             self.highlight(id, query.as_deref());

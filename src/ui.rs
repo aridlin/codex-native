@@ -13,6 +13,9 @@ pub struct Ui {
     pub connection: crate::connection::Banner,
     pub window: gtk::ApplicationWindow,
     pub switcher: crate::task_menu::Switcher,
+    pub travel: gtk::Box,
+    pub back: gtk::Button,
+    pub forward: gtk::Button,
     pub list: gtk::ListBox,
     pub archive: gtk::ToggleButton,
     pub section_bar: gtk::Box,
@@ -247,6 +250,17 @@ impl Ui {
         header.append(&brand);
         let toggle = icon("sidebar-show-symbolic", "Toggle sidebar  ·  Ctrl+B");
         header.append(&toggle);
+        let travel = gtk::Box::new(H, 0);
+        travel.add_css_class("visits");
+        travel.set_visible(false);
+        let back = icon("go-previous-symbolic", "Previous chat  ·  Alt ←");
+        let forward = icon("go-next-symbolic", "Next chat  ·  Alt →");
+        for (button, previous) in [(&back, true), (&forward, false)] {
+            travel.append(button);
+            let send = tx.clone();
+            button.connect_clicked(move |_| emit(&send, Event::Travel(previous)));
+        }
+        header.append(&travel);
         let switcher = crate::task_menu::Switcher::new(&window, tx);
         header.append(&switcher.button);
         let head = gtk::Box::new(H, 0);
@@ -547,7 +561,34 @@ impl Ui {
         let key = gtk::EventControllerKey::new();
         key.set_propagation_phase(gtk::PropagationPhase::Capture);
         let (keys, bar, find) = (tx.clone(), sidebar.clone(), search.clone());
-        key.connect_key_pressed(move |_, k, _, mods| {
+        key.connect_key_pressed(move |controller, k, _, mods| {
+            if mods.contains(gdk::ModifierType::ALT_MASK)
+                && !mods.intersects(
+                    gdk::ModifierType::SHIFT_MASK
+                        | gdk::ModifierType::CONTROL_MASK
+                        | gdk::ModifierType::SUPER_MASK,
+                )
+                && matches!(
+                    k,
+                    gdk::Key::Left | gdk::Key::Right | gdk::Key::KP_Left | gdk::Key::KP_Right
+                )
+            {
+                // Alt arrows step between questions while answering a form.
+                let focus = controller
+                    .widget()
+                    .and_downcast::<gtk::Window>()
+                    .and_then(|window| GtkWindowExt::focus(&window));
+                if std::iter::successors(focus, |w| w.parent())
+                    .any(|w| w.has_css_class("questions"))
+                {
+                    return glib::Propagation::Proceed;
+                }
+                emit(
+                    &keys,
+                    Event::Travel(matches!(k, gdk::Key::Left | gdk::Key::KP_Left)),
+                );
+                return glib::Propagation::Stop;
+            }
             if k == gdk::Key::F1
                 && !mods.intersects(
                     gdk::ModifierType::CONTROL_MASK
@@ -660,6 +701,9 @@ impl Ui {
             connection,
             window,
             switcher,
+            travel,
+            back,
+            forward,
             list,
             archive,
             section_bar,

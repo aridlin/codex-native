@@ -21,6 +21,24 @@ pub fn string(v: &Value) -> &str {
 pub fn items(v: &Value) -> &[Value] {
     v.as_array().map(Vec::as_slice).unwrap_or_default()
 }
+
+// A response item ID need only be unique within its turn. Give each saved
+// message an opaque stable name so loading older pages never shifts a target.
+pub(crate) fn message_key(turn: &str, item: &str) -> Option<String> {
+    if [turn, item]
+        .iter()
+        .any(|id| id.is_empty() || id.len() > 1024 || id.contains('\0'))
+    {
+        return None;
+    }
+    let data = format!("{turn}\0{item}");
+    let hash = glib::compute_checksum_for_data(glib::ChecksumType::Sha256, data.as_bytes())?;
+    Some(format!("message-{hash}"))
+}
+pub(crate) fn row_key(row: &gtk::Widget) -> Option<String> {
+    let key = row.widget_name();
+    key.starts_with("message-").then(|| key.to_string())
+}
 pub fn title(v: &Value) -> String {
     let name = string(&v["name"]).trim();
     let text = if name.is_empty() {
@@ -629,6 +647,11 @@ impl Transcript {
                     None
                 };
                 self.prompt(&text, &files, draft);
+                if let Some(key) = message_key(&self.media.turn, string(&i["id"]))
+                    && let Some(row) = self.rows.last_child()
+                {
+                    row.set_widget_name(&key);
+                }
                 self.media.history(&self.rows, i);
             }
             "imageGeneration" | "imageView" => {
@@ -664,16 +687,16 @@ impl Transcript {
                 let text = string(&i["text"]);
                 let proposal = i["type"] == "plan";
                 let actions = proposal || i["phase"] != "commentary";
-                if let Some(reply) = self.live.remove(string(&i["id"])) {
+                let id = string(&i["id"]);
+                if let Some(reply) = self
+                    .live
+                    .remove(id)
+                    .or_else(|| (!text.is_empty()).then(|| Reply::new(&self.rows)))
+                {
+                    if let Some(key) = message_key(&self.media.turn, id) {
+                        reply.body.set_widget_name(&key);
+                    }
                     reply.complete(text, &self.media, proposal, actions, self.thread.as_deref());
-                } else if !text.is_empty() {
-                    Reply::new(&self.rows).complete(
-                        text,
-                        &self.media,
-                        proposal,
-                        actions,
-                        self.thread.as_deref(),
-                    );
                 }
             }
             "commandExecution" | "webSearch" | "mcpToolCall" | "dynamicToolCall" => {

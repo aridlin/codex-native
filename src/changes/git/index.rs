@@ -33,7 +33,7 @@ fn regular(mode: &str) -> bool {
     matches!(mode, "100644" | "100755")
 }
 
-fn oid(value: &str) -> bool {
+pub(super) fn oid(value: &str) -> bool {
     matches!(value.len(), 40 | 64)
         && value.bytes().all(|b| b.is_ascii_hexdigit())
         && value.bytes().any(|b| b != b'0')

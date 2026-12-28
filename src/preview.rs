@@ -27,7 +27,7 @@ const TEXT_MAX: usize = 512 * 1024;
 const MB: usize = 1024 * 1024;
 enum Page {
     Text(String, String),
-    Pdf(Vec<u8>, u32),
+    Pdf(Vec<u8>, u32, pdf::Source),
     Image(image::Raster),
 }
 
@@ -188,6 +188,7 @@ fn load(path: &Path, page: u32, workspace: Option<explorer::Selection>) -> Resul
         .unwrap_or_default()
         .to_ascii_lowercase();
     if sig.starts_with(b"%PDF-") {
+        let version = pdf::Version::from(&meta);
         let info = run(&mut file, "/usr/bin/pdfinfo", &["-"], 128 * 1024)?;
         let count = String::from_utf8_lossy(&info)
             .lines()
@@ -204,7 +205,7 @@ fn load(path: &Path, page: u32, workspace: Option<explorer::Selection>) -> Resul
                 "-png",
                 "-singlefile",
                 "-scale-to",
-                "1440",
+                &pdf::EDGE.to_string(),
                 "-f",
                 &n,
                 "-l",
@@ -214,7 +215,7 @@ fn load(path: &Path, page: u32, workspace: Option<explorer::Selection>) -> Resul
             ],
             12 * MB,
         )?;
-        return Ok(Page::Pdf(data, count));
+        return Ok(Page::Pdf(data, count, pdf::Source::new(file, version)?));
     }
     if sig.starts_with(b"PK\x03\x04") {
         let part = match ext.as_str() {
@@ -658,6 +659,7 @@ impl State {
             .set(self.workspace_id.get().wrapping_add(1));
         if let Some(browser) = self.browser.take() {
             self.search.close();
+            self.pdf.clear();
             self.shelf.remove(&browser.widget);
             self.shelf.set_visible(false);
             self.root.set_visible(false);
@@ -790,9 +792,12 @@ impl State {
             }
             match result {
                 Err(e) => s.status(&e),
-                Ok(Page::Pdf(data, count)) => {
-                    if let Err(message) = pdf::show(&s, data, turn_page.unwrap_or(1), count) {
+                Ok(Page::Pdf(data, count, source)) => {
+                    if let Err(message) = pdf::show(&s, data, turn_page.unwrap_or(1), count, source)
+                    {
                         s.status(message);
+                    } else {
+                        pdf::rendered(&s);
                     }
                 }
                 Ok(_) if turn_page.is_some() => s.status("The PDF changed. Reopen the file."),
