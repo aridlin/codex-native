@@ -84,10 +84,19 @@ fn command_preview(raw: &str) -> &str {
 }
 
 pub fn activity(i: &Value) -> String {
+    tool_label(i, true)
+}
+
+pub fn tool_label(i: &Value, live: bool) -> String {
     let text = match string(&i["type"]) {
-        "commandExecution" => format!("Running  {}", command_preview(string(&i["command"]))),
+        "commandExecution" => format!(
+            "{}  {}",
+            if live { "Running" } else { "Command" },
+            command_preview(string(&i["command"]))
+        ),
         "fileChange" => format!(
-            "Updating  {}",
+            "{}  {}",
+            if live { "Updating" } else { "File" },
             items(&i["changes"])
                 .iter()
                 .map(|c| string(&c["path"]))
@@ -95,10 +104,28 @@ pub fn activity(i: &Value) -> String {
                 .join(", ")
         ),
         "mcpToolCall" => format!("{}  /  {}", string(&i["server"]), string(&i["tool"])),
-        "dynamicToolCall" => format!("Using  {}", string(&i["tool"])),
-        "webSearch" => format!("Searching  {}", string(&i["query"])),
-        "imageGeneration" => "Generating image…".to_owned(),
-        "imageView" => "Viewing image…".to_owned(),
+        "dynamicToolCall" => format!(
+            "{}  {}",
+            if live { "Using" } else { "Tool" },
+            string(&i["tool"])
+        ),
+        "webSearch" => format!(
+            "{}  {}",
+            if live { "Searching" } else { "Search" },
+            string(&i["query"])
+        ),
+        "imageGeneration" => if live {
+            "Generating image…"
+        } else {
+            "Image generation"
+        }
+        .to_owned(),
+        "imageView" => if live {
+            "Viewing image…"
+        } else {
+            "Image preview"
+        }
+        .to_owned(),
         _ => return String::new(),
     };
     let mut line: String = text.chars().take(72).collect();

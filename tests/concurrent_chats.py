@@ -270,7 +270,7 @@ def exercise(app, screen, home):
         if search:
             type_text(search)
             time.sleep(0.35)
-        for _ in range(5):  # history menu, archive, refresh, search messages, first row
+        for _ in range(6):  # Recent filter, history menu, archive, refresh, search messages, first row
             key("Tab")
         key("Home")  # GTK can return focus to the previously opened branch
         key("Return")

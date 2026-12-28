@@ -9,6 +9,9 @@ use gtk::{gio, glib, prelude::*};
 use serde_json::{Value, json};
 use std::time::Duration;
 
+mod filter;
+pub use filter::RecentFilter;
+
 impl Client {
     pub fn render_list(&mut self) {
         self.ui.section_bar.set_visible(self.inbox.scope.is_some());
@@ -16,7 +19,18 @@ impl Client {
             self.ui.section_label.set_text(&scope.name);
             self.ui.section_label.set_tooltip_text(Some(&scope.name));
         }
-        let mut rows = self.inbox.merge();
+        if self.inbox.archived
+            || (self.inbox.scope.is_some()
+                && matches!(
+                    self.inbox.filter,
+                    inbox::Filter::Codex | inbox::Filter::ChatGpt
+                ))
+        {
+            self.inbox.filter = inbox::Filter::All;
+        }
+        self.ui.recent_filter.configure(&self.inbox);
+        let (mut rows, extra) = self.inbox.project(|row| self.recent_match(row));
+        self.inbox.extra = extra;
         self.add_live_rows(&mut rows);
         self.tasks.badges.clear();
         if self.ui.list.focus_child().is_some() {
@@ -26,7 +40,9 @@ impl Client {
         while let Some(row) = self.ui.list.first_child() {
             self.ui.list.remove(&row);
         }
-        if self.inbox.scope.is_some() && rows.is_empty() {
+        if self.inbox.filter != inbox::Filter::All
+            || (self.inbox.scope.is_some() && rows.is_empty())
+        {
             self.ui
                 .list
                 .set_placeholder(Some(&ui::label("No matching chats", "minor")));
@@ -70,6 +86,7 @@ impl Client {
                 _ => format!("{}d", age / 86400),
             };
             if index > 0
+                && self.inbox.filter == inbox::Filter::All
                 && self.inbox.query.is_empty()
                 && self.inbox.scope.as_ref().is_some_and(|s| s.id.is_some())
             {
@@ -91,9 +108,10 @@ impl Client {
         }
         self.chats = rows;
         self.refresh_badges();
-        self.ui
-            .more
-            .set_visible(self.inbox.extra || !self.cursor.is_null());
+        self.ui.more.set_visible(
+            self.inbox.extra
+                || (self.inbox.filter != inbox::Filter::ChatGpt && !self.cursor.is_null()),
+        );
         self.ui.more.set_sensitive(true);
         self.ui.forget.set_visible(!self.inbox.imported.is_empty());
         let index = if self.inbox.catalog_error.is_empty() {

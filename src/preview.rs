@@ -29,6 +29,7 @@ const TEXT_MAX: usize = 512 * 1024;
 const MB: usize = 1024 * 1024;
 enum Page {
     Text(String, String, Option<sheet::Parsed>),
+    Workbook(sheet::workbook::Book),
     Pdf(Vec<u8>, u32, pdf::Source),
     Image(image::Raster),
 }
@@ -226,7 +227,10 @@ fn load(path: &Path, page: u32, workspace: Option<explorer::Selection>) -> Resul
     }
     if sig.starts_with(b"PK\x03\x04") {
         let part = match ext.as_str() {
-            "odt" | "ods" | "odp" | "ott" => "content.xml",
+            "xlsx" | "ods" => {
+                return sheet::workbook::load(&mut file, ext == "ods").map(Page::Workbook);
+            }
+            "odt" | "odp" | "ott" => "content.xml",
             "docx" => "word/document.xml",
             "pptx" => "ppt/slides/slide*.xml",
             _ => return Err("No inline preview for this archive.".into()),
@@ -428,6 +432,7 @@ impl Preview {
         line.append(&info);
         let markdown = markdown::Markdown::new(&root, &line);
         let sheet = sheet::Sheet::new(&root, &line);
+        root.insert_child_after(&sheet.header, Some(&shelf));
         root.append(&line);
         let toolbar = gtk::Box::new(H, 4);
         let pdf = pdf::Viewer::new();
@@ -507,9 +512,11 @@ impl Preview {
                 .and_then(|p| p.extension()?.to_str().map(str::to_owned))
                 .unwrap_or_default();
             s.write_copy(
-                if matches!(
+                if s.sheet.header.is_visible() {
+                    "tsv"
+                } else if matches!(
                     ext.to_ascii_lowercase().as_str(),
-                    "odt" | "ott" | "ods" | "odp" | "docx" | "pptx"
+                    "odt" | "ott" | "odp" | "docx" | "pptx"
                 ) {
                     "txt"
                 } else {
@@ -829,6 +836,7 @@ impl State {
                     }
                 }
                 Ok(_) if turn_page.is_some() => s.status("The PDF changed. Reopen the file."),
+                Ok(Page::Workbook(book)) => s.install_workbook(book, scoped),
                 Ok(Page::Text(text, meta, table)) => {
                     s.set_text(&text);
                     if line == 0 {

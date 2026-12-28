@@ -451,6 +451,7 @@ impl Client {
         !self.active.retain(&self.ui.page)
     }
     fn enter_page(&mut self, mut target: Hidden, keep_current: bool) {
+        self.ui.progress.dismiss();
         self.active.picker.close();
         self.active.terminals.reset();
         self.active.git_changes.reset();
@@ -630,6 +631,7 @@ impl Client {
         // Keep any unsaved Canvas edits. Hiding the pane makes the transcript
         // visible again even on a narrow screen where the preview filled it.
         self.ui.preview.widget().set_visible(false);
+        self.ui.progress.dismiss();
         if web == self.web.active && self.current_id() == Some(id) {
             self.ui.set_expanded(false);
             // A notification or search hit for this chat takes precedence
@@ -797,6 +799,7 @@ impl Client {
             }
             badge.set_visible(!state.is_empty());
         }
+        self.refresh_recent();
     }
     pub fn fill_models(&mut self) {
         let mut names = vec!["Default model"];

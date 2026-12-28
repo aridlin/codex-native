@@ -3,11 +3,25 @@ use crate::transcript::{items, string, title};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum Filter {
+    #[default]
+    All,
+    Unread,
+    Pinned,
+    NeedsYou,
+    Running,
+    Drafts,
+    Codex,
+    ChatGpt,
+}
+
 #[derive(Default)]
 pub struct Inbox {
     pub codex: Vec<Value>,
     pub pins: crate::pins::Pins,
     pub archived: bool,
+    pub filter: Filter,
     pub scope: Option<crate::sections::Filter>,
     pub catalog: Vec<Value>,
     pub imported: HashMap<String, Value>,
@@ -62,7 +76,17 @@ impl Inbox {
             .map(|r| items(&r["messages"]))
             .unwrap_or_default()
     }
+    #[cfg(test)]
     pub fn merge(&mut self) -> Vec<Value> {
+        let (rows, extra) = self.project(|_| true);
+        self.extra = extra;
+        rows
+    }
+
+    // Keep the original page for the task board and navigation. If filtering
+    // would hide a match below that page, include it too. Both the base page
+    // and the filtered page are bounded even for a large ChatGPT export.
+    pub fn project(&self, matches: impl Fn(&Value) -> bool) -> (Vec<Value>, bool) {
         let query = self.query.trim().to_lowercase();
         let mut rows = Vec::new();
         let mut seen = HashSet::new();
@@ -118,14 +142,60 @@ impl Inbox {
         if self.scope.is_none() {
             rows.sort_by_key(|r| (r["pinned"] != true, std::cmp::Reverse(when(r))));
         }
-        self.extra = rows.len() > visible;
-        rows.truncate(visible);
-        rows
+        if self.filter == Filter::All {
+            let extra = rows.len() > visible;
+            rows.truncate(visible);
+            return (rows, extra);
+        }
+        let mut selected = 0;
+        let mut index = 0;
+        rows.retain(|row| {
+            let base = index < visible;
+            index += 1;
+            if selected > visible || !matches(row) {
+                return base;
+            }
+            selected += 1;
+            selected <= visible
+        });
+        (rows, selected > visible)
     }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn filter_includes_matches_beyond_first_page_without_hiding_board_data() {
+        let mut b = Inbox {
+            filter: Filter::ChatGpt,
+            limit: 2,
+            ..Default::default()
+        };
+        for i in 0..3 {
+            b.codex
+                .push(json!({"id":i.to_string(),"name":"Build","updatedAt":20-i}));
+            b.catalog
+                .push(json!({"id":i.to_string(),"name":"Travel","updatedAt":10-i}));
+        }
+        let (rows, extra) = b.project(web);
+        assert!(extra);
+        assert_eq!(rows.iter().filter(|r| web(r)).count(), 2);
+        assert_eq!(rows.iter().filter(|r| !web(r)).count(), 2);
+        let (rows, extra) = b.project(|r| !web(r) && r["id"] == "2");
+        assert!(!extra);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[2]["name"], "Build");
+        b.query = "travel".into();
+        let (rows, extra) = b.project(|r| !web(r));
+        assert!(!extra);
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(web));
+        b.limit += 2;
+        let (rows, extra) = b.project(web);
+        assert!(!extra);
+        assert_eq!(rows.len(), 3);
+    }
+
     #[test]
     fn pins_precede_recent_rows_and_remain_searchable_beyond_normal_page() {
         let mut b = Inbox {

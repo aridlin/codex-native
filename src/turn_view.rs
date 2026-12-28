@@ -19,13 +19,13 @@ fn clean(s: &str, max: usize) -> String {
 }
 
 #[derive(Default, Debug, PartialEq)]
-struct Steps {
+pub(crate) struct Steps {
     rows: Vec<(&'static str, String)>,
-    done: usize,
-    current: String,
+    pub done: usize,
+    pub current: String,
 }
 impl Steps {
-    fn parse(list: &Value) -> Self {
+    pub fn parse(list: &Value) -> Self {
         let mut steps = Self::default();
         for entry in items(list) {
             let text = clean(string(&entry["step"]).trim(), 2048);
@@ -129,17 +129,27 @@ impl Checklist {
         });
         self.widget
             .set_tooltip_text(Some("Show or hide the steps reported by Codex"));
-        while let Some(w) = self.steps.first_child() {
-            self.steps.remove(&w);
+        s.render(&self.steps, &clean(string(&params["explanation"]), 2048));
+    }
+}
+
+impl Steps {
+    pub fn count(&self) -> usize {
+        self.rows.len()
+    }
+    pub fn render(&self, body_box: &gtk::Box, explanation: &str) {
+        let count = self.count();
+        while let Some(w) = body_box.first_child() {
+            body_box.remove(&w);
         }
-        let explanation = clean(string(&params["explanation"]), 2048);
+
         if !explanation.trim().is_empty() {
-            let note = ui::label(&explanation, "minor");
+            let note = ui::label(explanation, "minor");
             note.set_wrap(true);
             note.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-            self.steps.append(&note);
+            body_box.append(&note);
         }
-        for (index, (status, text)) in s.rows.iter().take(128).enumerate() {
+        for (index, (status, text)) in self.rows.iter().take(128).enumerate() {
             let row = gtk::Box::new(H, 9);
             let (mark, style) = match *status {
                 "done" => ("✓", "section"),
@@ -155,11 +165,10 @@ impl Checklist {
             body.set_selectable(true);
             body.set_hexpand(true);
             row.append(&body);
-            self.steps.append(&row);
+            body_box.append(&row);
         }
         if count > 128 {
-            self.steps
-                .append(&ui::label("Showing the first 128 steps", "minor"));
+            body_box.append(&ui::label("Showing the first 128 steps", "minor"));
         }
     }
 }

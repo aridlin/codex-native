@@ -242,7 +242,7 @@ def exercise(app, screen, home, mock):
         assert not seen(receipt), "reconnect must not acknowledge unseen history"
         if run == "loading":
             key("k", "Control_L")
-            for _ in range(5):  # history menu, archive, refresh, search messages, first row
+            for _ in range(6):  # Recent filter, history menu, archive, refresh, search messages, first row
                 key("Tab")
             key("Return")
             wait(lambda: seen("thread/turns/list"), "opening unread history")

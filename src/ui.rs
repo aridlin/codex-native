@@ -20,6 +20,7 @@ pub struct Ui {
     pub forward: gtk::Button,
     pub list: gtk::ListBox,
     pub archive: gtk::ToggleButton,
+    pub recent_filter: crate::library::RecentFilter,
     pub section_bar: gtk::Box,
     pub section_label: gtk::Label,
     pub search: gtk::SearchEntry,
@@ -95,6 +96,7 @@ pub struct Page {
     pub folder: gtk::Button,
     pub status: gtk::Label,
     pub spinner: gtk::DrawingArea,
+    pub progress: crate::progress::Progress,
 
     header: gtk::Box,
     footer: gtk::Box,
@@ -345,7 +347,8 @@ impl Ui {
         let recent = gtk::Box::new(H, 4);
         let caption = label("RECENT", "section");
         caption.set_hexpand(true);
-        recent.append(&caption);
+        let recent_filter = crate::library::RecentFilter::new(&caption, tx);
+        recent.append(&recent_filter.button);
         let refresh = icon("view-refresh-symbolic", "Refresh chats");
         refresh.add_css_class("minor");
         let dots = gtk::MenuButton::new();
@@ -369,7 +372,7 @@ impl Ui {
             ("Sections  ·  Ctrl Shift O", || {
                 Event::Sections(crate::sections::Action::Open)
             }),
-            ("Export Codex chat…", || Event::ShowExport),
+            ("Export chat to Markdown…", || Event::ShowExport),
             ("Chat files  ·  Ctrl Shift J", || Event::ChatFiles),
         ] {
             let b = gtk::Button::with_label(text);
@@ -433,6 +436,7 @@ impl Ui {
         section_bar.append(&clear);
         section_bar.set_visible(false);
         sidebar.append(&section_bar);
+        sidebar.append(&recent_filter.bar);
         let list = gtk::ListBox::new();
         list.set_selection_mode(gtk::SelectionMode::Single);
         let side_scroll = gtk::ScrolledWindow::builder()
@@ -592,14 +596,21 @@ impl Ui {
                 );
                 return glib::Propagation::Stop;
             }
-            if k == gdk::Key::F1
+            if matches!(k, gdk::Key::F1 | gdk::Key::F4)
                 && !mods.intersects(
                     gdk::ModifierType::CONTROL_MASK
                         | gdk::ModifierType::ALT_MASK
                         | gdk::ModifierType::SHIFT_MASK,
                 )
             {
-                emit(&keys, Event::Actions);
+                emit(
+                    &keys,
+                    if k == gdk::Key::F4 {
+                        Event::Progress
+                    } else {
+                        Event::Actions
+                    },
+                );
                 return glib::Propagation::Stop;
             }
             if mods.contains(gdk::ModifierType::CONTROL_MASK) {
@@ -714,6 +725,7 @@ impl Ui {
             forward,
             list,
             archive,
+            recent_filter,
             section_bar,
             section_label,
             search,
@@ -1000,6 +1012,7 @@ impl Page {
         let spinner = press::meter();
         spinner.set_visible(false);
         feedback.append(&spinner);
+        let progress = crate::progress::Progress::new(&feedback, tx);
         let status = label("", "minor");
         status.set_ellipsize(gtk::pango::EllipsizeMode::End);
         status.set_hexpand(true);
@@ -1419,6 +1432,7 @@ impl Page {
             folder,
             status,
             spinner,
+            progress,
             header,
             footer,
             layout: resize,

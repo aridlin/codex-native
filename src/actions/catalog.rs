@@ -46,6 +46,7 @@ use Target::{Codex, Open};
 const ITEMS: &[Item] = &[
     entry("Tasks needing attention", "/tasks", "Ctrl Shift K", "running waiting approvals permission unread done", Open(||Event::Board(board::Action::Open))),
     entry("Notification history", "/activity", "Ctrl Shift X", "alerts questions permissions completed tasks", Open(||Event::Activity)),
+    entry("Turn progress", "/progress", "F4", "timer elapsed running plan steps tools", Codex(||Event::Progress)),
     entry("Unsent drafts", "/drafts", "Ctrl Shift D", "recover restore saved messages", Open(||Event::Drafts)),
     entry("Search chat messages", "", "Ctrl Shift F", "find across chats history codex chatgpt", Target::Search),
     entry("Expand or restore draft", "", "Ctrl Shift Enter", "large editor composer multiline prompt", Open(||Event::ExpandDraft)),
@@ -72,7 +73,7 @@ const ITEMS: &[Item] = &[
     entry("Connected apps", "/apps", "", "mention connectors", Codex(||Event::Tools(tools::Action::Open(tools::Kind::Apps)))),
     entry("Plugins and skills", "/plugins", "", "installed extensions", Codex(||Event::Tools(tools::Action::Open(tools::Kind::Plugins)))),
     entry("Organize Codex chats", "/sections", "Ctrl Shift O", "filter sidebar", Open(||Event::Sections(sections::Action::Open))),
-    entry("Export chat to Markdown", "/export", "", "save copy conversation", Codex(||Event::ShowExport)),
+    entry("Export chat to Markdown", "/export", "", "save copy conversation codex chatgpt", Open(||Event::ShowExport)),
     entry("New chat", "/new", "Ctrl N", "conversation", Open(||Event::New)),
     entry("Remote and phone access", "", "", "mobile pair devices", Open(||Event::Remote(remote::Action::Open))),
     entry("Settings", "", "", "chat budgets workspace storage disk folder app alerts automatic updates", Target::Settings),

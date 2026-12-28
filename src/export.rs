@@ -1,5 +1,5 @@
-//! An export reads saved history independently of the visible transcript.
-//! No receipt, navigation, mutation or file write accompanies the read.
+//! Codex exports read saved turns. ChatGPT exports use only text already in
+//! this session. Neither read sends a receipt, navigates or writes a file.
 mod markdown;
 use crate::{
     Client, Event, Phase, Request as Rpc, emit, icons,
@@ -25,7 +25,8 @@ pub enum Action {
 pub struct Request(u64);
 struct Export {
     id: u64,
-    thread: String,
+    // Only the Codex branch holds a thread id usable in an RPC.
+    thread: Option<String>,
     reading: Option<u64>,
     doc: Document,
     window: gtk::Window,
@@ -56,10 +57,18 @@ fn markdown(view: &gtk::TextView) -> String {
 }
 
 impl Export {
-    fn new(c: &Client, thread: String) -> Self {
-        let id = c.serial + 1;
+    fn new(c: &mut Client, thread: Option<String>) -> Self {
+        // Opening a local preview has no request to advance the serial.
+        // A delayed Close for a previous preview must not close this one.
+        c.serial += 1;
+        let id = c.serial;
+        let web = thread.is_none();
         let window = gtk::Window::builder()
-            .title("Export Codex chat")
+            .title(if web {
+                "Export ChatGPT chat"
+            } else {
+                "Export Codex chat"
+            })
             .transient_for(&c.ui.window)
             .modal(true)
             .destroy_with_parent(true)
@@ -73,7 +82,14 @@ impl Export {
         body.set_margin_top(12);
         body.set_margin_bottom(32);
         let head = gtk::Box::new(H, 12);
-        head.append(&ui::label("EXPORT   /   MARKDOWN", "section"));
+        head.append(&ui::label(
+            if web {
+                "CHATGPT   /   MARKDOWN"
+            } else {
+                "EXPORT   /   MARKDOWN"
+            },
+            "section",
+        ));
         let title = ui::short(&c.ui.title.text());
         title.add_css_class("title");
         head.append(&title);
@@ -88,7 +104,11 @@ impl Export {
         head.append(&close);
         body.append(&head);
         let help = ui::label(
-            "Saved messages only. Drafts and attached files stay out of the export.",
+            if web {
+                "Local text only. Drafts, images and file attachments stay out of the export."
+            } else {
+                "Saved messages only. Drafts and attached files stay out of the export."
+            },
             "minor",
         );
         help.set_wrap(true);
@@ -116,6 +136,7 @@ impl Export {
         let tools =
             gtk::CheckButton::with_label("Include tool summaries, file paths, commands and output");
         tools.set_sensitive(false);
+        tools.set_visible(!web);
         let tx = c.active.tx.for_page(0);
         tools.connect_toggled(move |_| emit(&tx, Event::Export(Action::Render(id))));
         body.append(&tools);
@@ -159,7 +180,11 @@ impl Export {
             glib::MainContext::default().spawn_local(async move {
                 let dialog = gtk::FileDialog::builder()
                     .title("Save Markdown")
-                    .initial_name("codex-chat.md")
+                    .initial_name(if web {
+                        "chatgpt-chat.md"
+                    } else {
+                        "codex-chat.md"
+                    })
                     .build();
                 let result = dialog.save_future(Some(&w)).await;
                 // Disconnecting or changing accounts closes the preview,
@@ -229,22 +254,27 @@ impl Export {
             buttons,
         }
     }
-    fn render(&self) {
-        let text = self.doc.render(self.tools.is_active());
+    fn present_text(&self, text: &str, description: &str) {
         let b = self.preview.buffer();
-        b.set_text(&text);
+        b.set_text(text);
         b.place_cursor(&b.start_iter());
         self.preview.scroll_mark_onscreen(&b.get_insert());
+        self.status.set_text(&format!(
+            "{description}  ·  {} bytes",
+            crate::status::number(text.len() as u64)
+        ));
+        self.buttons.set_sensitive(true);
+    }
+    fn render(&self) {
         let noun = if self.doc.turns() == 1 {
             "turn"
         } else {
             "turns"
         };
-        self.status.set_text(&format!(
-            "{} saved {noun}  ·  {} bytes",
-            self.doc.turns(),
-            crate::status::number(text.len() as u64)
-        ));
+        self.present_text(
+            &self.doc.render(self.tools.is_active()),
+            &format!("{} saved {noun}", self.doc.turns()),
+        );
     }
     fn error(&mut self, reason: &str) {
         self.reading = None;
@@ -259,7 +289,33 @@ impl Client {
         if !self.foreground {
             return;
         }
-        let Some(thread) = self.active.id.clone().filter(|_| !self.web.active) else {
+        if self.web.active {
+            if self.web.busy || self.web.pending.is_some() {
+                self.ui.message(
+                    "Wait until ChatGPT finishes loading or replying to export.",
+                    false,
+                );
+                return;
+            }
+            let Some(id) = self.web.id.as_deref() else {
+                self.ui
+                    .message("Open a ChatGPT conversation to export its messages.", false);
+                return;
+            };
+            let result = markdown::chatgpt(&self.inbox, id);
+            self.export.reset();
+            let mut s = Export::new(self, None);
+            match result {
+                Ok((text, count)) => {
+                    let noun = if count == 1 { "message" } else { "messages" };
+                    s.present_text(&text, &format!("{count} {noun}"));
+                }
+                Err(reason) => s.error(reason),
+            }
+            self.export.0 = Some(s);
+            return;
+        }
+        let Some(thread) = self.active.id.clone() else {
             self.ui
                 .message("Open a saved Codex chat to export it.", false);
             return;
@@ -272,7 +328,7 @@ impl Client {
             return;
         }
         self.export.reset();
-        self.export.0 = Some(Export::new(self, thread));
+        self.export.0 = Some(Export::new(self, Some(thread)));
         self.read_export(Value::Null);
     }
 
@@ -281,7 +337,10 @@ impl Client {
             return;
         };
         let seq = self.serial + 1;
-        let args = server::history(&s.thread, &cursor);
+        let Some(thread) = &s.thread else {
+            return;
+        };
+        let args = server::history(thread, &cursor);
         s.reading = Some(seq);
         self.request(Rpc::Export(Request(seq)), "thread/turns/list", args);
         let tx = self.active.tx.for_page(0);
@@ -313,7 +372,6 @@ impl Client {
                     s.tools
                         .set_label(Some("Tool details exceed 8 MiB and were omitted."));
                 }
-                s.buttons.set_sensitive(true);
                 s.render();
             }
         }
@@ -330,7 +388,9 @@ impl Client {
                 }
                 self.export.0 = None;
             }
-            Action::Render(id) if s.id == id && s.buttons.is_sensitive() => s.render(),
+            Action::Render(id) if s.id == id && s.thread.is_some() && s.buttons.is_sensitive() => {
+                s.render()
+            }
             Action::Timeout(seq) if s.reading == Some(seq) => {
                 self.pending.remove(&seq);
                 s.error("Reading history timed out. Close and try again.");

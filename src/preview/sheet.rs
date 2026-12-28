@@ -1,6 +1,7 @@
 //! Local delimited text. The text buffer remains authoritative for Source and
 //! Edit Copy. The grid only ever displays literal values, including formulas.
-use super::{H, State, V, press, ui};
+pub(super) mod workbook;
+use super::{H, Pane, State, V, press, ui};
 use gtk::{gdk, glib, prelude::*};
 use std::{
     cell::{Cell, RefCell},
@@ -203,6 +204,7 @@ fn letter(col: usize) -> String {
 }
 
 pub(super) struct Sheet {
+    pub header: gtk::Box,
     pane: gtk::Box,
     pub button: gtk::Button,
     label: gtk::Label,
@@ -212,6 +214,8 @@ pub(super) struct Sheet {
 impl Sheet {
     pub fn new(parent: &gtk::Box, line: &gtk::Box) -> Self {
         let pane = gtk::Box::new(V, 4);
+        let header = gtk::Box::new(H, 6);
+        header.set_visible(false);
         pane.set_visible(false);
         parent.append(&pane);
         let label = ui::label("TABLE", "action");
@@ -221,6 +225,7 @@ impl Sheet {
         press::key(&button, &label, press::Style::Key);
         line.append(&button);
         Self {
+            header,
             pane,
             button,
             label,
@@ -229,6 +234,14 @@ impl Sheet {
     }
 
     pub fn clear(&self) {
+        self.header.set_visible(false);
+        while let Some(child) = self.header.first_child() {
+            self.header.remove(&child);
+        }
+        self.clear_grid();
+    }
+
+    fn clear_grid(&self) {
         self.view.take();
         self.pane.set_visible(false);
         self.button.set_visible(false);
@@ -246,12 +259,21 @@ impl Sheet {
     }
 
     fn describe(&self, table: bool) {
-        let hint = if table {
+        let tsv = table && self.header.is_visible();
+        let hint = if tsv {
+            "Show sheet as tab-separated values · Ctrl M"
+        } else if table {
             "Show source · Ctrl M"
         } else {
             "Show table · Ctrl M"
         };
-        self.label.set_text(if table { "SOURCE" } else { "TABLE" });
+        self.label.set_text(if tsv {
+            "TSV"
+        } else if table {
+            "SOURCE"
+        } else {
+            "TABLE"
+        });
         self.button.set_tooltip_text(Some(hint));
         self.button
             .update_property(&[gtk::accessible::Property::Label(hint)]);
@@ -259,19 +281,74 @@ impl Sheet {
 }
 
 impl State {
+    pub(super) fn install_workbook(self: &Pane, book: workbook::Book, scoped: bool) {
+        let labels: Vec<_> = book.iter().map(|(name, _)| name.as_str()).collect();
+        let menu = ui::searchable_menu(&labels, "Worksheet");
+        menu.set_hexpand(true);
+        let header = &self.sheet.header;
+        let count = ui::label("", "section");
+        count.set_tooltip_text(Some(
+            "Values only. Formulas use saved results when available.",
+        ));
+        header.append(&count);
+        let picker = press::plate(&menu, &menu, press::Style::Field);
+        picker.set_hexpand(true);
+        header.append(&picker);
+        let previous = super::icon("go-previous-symbolic", "Previous sheet");
+        let next = super::icon("go-next-symbolic", "Next sheet");
+        header.append(&previous);
+        header.append(&next);
+        header.set_visible(true);
+        self.copy.set_visible(true);
+        self.edit.set_visible(!scoped);
+
+        for (button, step) in [(&previous, -1), (&next, 1)] {
+            let weak = menu.downgrade();
+            button.connect_clicked(move |_| {
+                if let Some(menu) = weak.upgrade() {
+                    menu.set_selected(menu.selected().saturating_add_signed(step));
+                }
+            });
+        }
+        let tables: Vec<_> = book.into_iter().map(|(_, table)| Rc::new(table)).collect();
+        let weak = Rc::downgrade(self);
+        let show = move |menu: &gtk::DropDown| {
+            let n = menu.selected() as usize;
+            let (Some(s), Some(data)) = (weak.upgrade(), tables.get(n)) else {
+                return;
+            };
+            count.set_text(&format!("SHEET {}/{}", n + 1, tables.len()));
+            previous.set_sensitive(n > 0);
+            next.set_sensitive(n + 1 < tables.len());
+            s.search.close();
+            s.sheet.clear_grid();
+            s.set_text(&data.clipboard(Selection {
+                anchor: (0, 0),
+                end: (data.rows.len() - 1, data.widths.len() - 1),
+            }));
+            s.show_grid(data.clone(), true);
+        };
+        show(&menu);
+        menu.connect_selected_notify(show);
+    }
+
+    fn show_grid(&self, data: Rc<Table>, show: bool) {
+        self.sheet
+            .view
+            .replace(Some(View::new(data, &self.sheet.pane)));
+        self.sheet.describe(false);
+        self.sheet.button.set_visible(true);
+        if show {
+            self.toggle_sheet();
+        }
+    }
+
     pub(super) fn install_sheet(&self, table: Parsed, line: usize) {
         match table {
             Ok(data) => {
-                self.sheet
-                    .view
-                    .replace(Some(View::new(data, &self.sheet.pane)));
-                self.sheet.describe(false);
-                self.sheet.button.set_visible(true);
                 // Workspace search targets physical source lines, which need
                 // not match row numbers when a quoted value contains CR/LF.
-                if line == 0 {
-                    self.toggle_sheet();
-                }
+                self.show_grid(Rc::new(data), line == 0);
             }
             Err(why) => {
                 if line == 0 {
@@ -302,7 +379,11 @@ impl State {
             view.focus();
         } else {
             self.copy.set_tooltip_text(Some("Copy text"));
-            self.status("UTF-8 · Source");
+            self.status(if self.sheet.header.is_visible() {
+                "TSV · Sheet values"
+            } else {
+                "UTF-8 · Source"
+            });
             self.editor.grab_focus();
         }
     }
@@ -311,7 +392,7 @@ impl State {
 // GtkColumnView recycles off-screen rows. Keep only the bound labels so that
 // selection only needs to update the visible cells and GTK’s overscan area.
 pub(super) struct View {
-    data: Table,
+    data: Rc<Table>,
     grid: gtk::ColumnView,
     scroll: gtk::ScrolledWindow,
     address: gtk::Label,
@@ -321,7 +402,7 @@ pub(super) struct View {
 }
 
 impl View {
-    fn new(data: Table, pane: &gtk::Box) -> Rc<Self> {
+    fn new(data: Rc<Table>, pane: &gtk::Box) -> Rc<Self> {
         let detail = ui::short("");
         detail.set_single_line_mode(true);
         detail.set_selectable(true);

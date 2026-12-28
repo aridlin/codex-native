@@ -50,6 +50,7 @@ mod model_picker;
 mod preferences;
 mod press;
 mod preview;
+mod progress;
 mod questions;
 mod remote;
 mod reviews;
@@ -146,6 +147,7 @@ enum Event {
     FocusAnswer,
     Drafts,
     Activity,
+    Progress,
     Actions,
     OpenAlert(u64),
     RestoreDraft(drafts::Target),
@@ -155,6 +157,7 @@ enum Event {
     Reserve(Option<usage::Reserve>),
     BudgetSettings(u64, u32, Option<usage::Reserve>, Option<u64>, u32),
     BudgetExpired(u64),
+    Filter(inbox::Filter),
     Search,
     Automatic,
     BrowserToggle,
@@ -183,6 +186,7 @@ fn emit(tx: &Sender, e: Event) {
     let local = matches!(
         e,
         Event::Edit
+            | Event::Progress
             | Event::ExpandDraft
             | Event::Suggest(_)
             | Event::Goal(_)
@@ -557,6 +561,11 @@ impl Client {
             .set_sensitive(available && !self.active.efforts.is_empty());
         u.prompt.set_editable(idle || busy);
         u.spinner.set_visible(!idle);
+        u.progress.attention(
+            u.questions.count(),
+            self.active.reviews.counts().0,
+            self.active.phase == Phase::Stopping,
+        );
 
         u.send.set_sensitive(
             stopping_available
@@ -590,6 +599,7 @@ impl Client {
         }
     }
     fn reset(&mut self) {
+        self.ui.progress.reset();
         self.ui.set_expanded(false);
         self.active.interrupted = false;
         self.active.review_roots.clear();
@@ -728,6 +738,10 @@ impl Client {
                 } else {
                     self.show_activity();
                 }
+            }
+            Command::Progress => {
+                self.ui.prompt.buffer().set_text("");
+                self.show_progress();
             }
             Command::Drafts => {
                 self.ui.prompt.buffer().set_text("");
@@ -1035,6 +1049,20 @@ impl Client {
         }
         self.request(Request::Turn, "turn/start", args);
     }
+    fn show_progress(&self) {
+        if self.foreground
+            && !self.web.active
+            && !self
+                .ui
+                .progress
+                .open(&self.ui.window, &self.ui.title.text(), &self.active.tx)
+        {
+            self.ui.message(
+                "Progress appears after you start a turn in this chat.",
+                false,
+            );
+        }
+    }
     fn running(&mut self, id: &str) {
         if self.active.phase != Phase::Starting || id.is_empty() {
             return;
@@ -1048,6 +1076,7 @@ impl Client {
             .log
             .context(Some(&self.active.path), &self.active.tx);
         self.active.log.turn(id);
+        self.ui.progress.begin();
         if self.active.code_review.is_some() {
             self.review_running();
             return;
@@ -1097,6 +1126,7 @@ impl Client {
         self.enforce();
     }
     fn finish(&mut self) {
+        self.ui.progress.finish("ENDED");
         self.active.picker.reset();
         self.active.code_review = None;
         self.active.goal.outcome = None;
@@ -1367,6 +1397,7 @@ impl Client {
             Event::Drafts => self.show_drafts(),
             Event::Actions => self.show_actions(),
             Event::Activity => self.show_activity(),
+            Event::Progress => self.show_progress(),
             Event::OpenAlert(id) => self.open_alert(id),
             Event::RestoreDraft(target) => self.open_draft(target),
             Event::Recover(login, action) => self.recovery_action(login, action),
@@ -1546,6 +1577,7 @@ impl Client {
                         | Command::Tasks
                         | Command::Actions
                         | Command::Activity
+                        | Command::Progress
                         | Command::Drafts
                         | Command::Files
                         | Command::Jump
@@ -1591,6 +1623,7 @@ impl Client {
                 self.interrupt()
             }
             Event::Action => self.send(),
+            Event::Filter(filter) => self.filter_recent(filter),
             Event::Search => self.list(false),
             Event::Refresh if !self.ready => self.connect(false),
             Event::Refresh => {
@@ -1603,7 +1636,7 @@ impl Client {
             }
             Event::More => {
                 self.inbox.limit += 40;
-                if !self.cursor.is_null() {
+                if !self.cursor.is_null() && self.inbox.filter != inbox::Filter::ChatGpt {
                     self.list(true);
                 } else {
                     self.render_list();
@@ -2228,6 +2261,7 @@ impl Client {
             // Phone-originated turns must not consume the local draft.
             if self.active.phase == Phase::Idle && self.ui.remote.connected() && !id.is_empty() {
                 self.active.log.turn(id);
+                self.ui.progress.begin();
                 self.active.incoming = true;
                 self.active.turn = Some(id.into());
                 self.active.phase = Phase::Running;
@@ -2284,6 +2318,7 @@ impl Client {
             return;
         }
 
+        self.ui.progress.notify(m, p);
         let i = &p["item"];
         match m {
             "item/agentMessage/delta" | "item/plan/delta" => self

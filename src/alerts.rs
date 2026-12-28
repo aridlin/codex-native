@@ -124,9 +124,7 @@ impl Alert {
         let generation = router.borrow().generation;
         let routes = Rc::downgrade(router);
         glib::MainContext::default().spawn_local(async move {
-            let Ok(bus) = gio::bus_get_future(gio::BusType::Session).await else {
-                return;
-            };
+            let bus = gio::bus_get_future(gio::BusType::Session).await;
             let Some(registry) = routes.upgrade() else {
                 return;
             };
@@ -136,7 +134,11 @@ impl Alert {
             {
                 return;
             }
-            Routes::listen(&registry, &bus, tx, weak);
+            let Ok(bus) = bus else {
+                self.hyprland_banner();
+                return;
+            };
+            Routes::listen(&registry, &bus, tx, weak.clone());
             let epoch = registry.borrow().generation;
             bus.call(
                 Some(SERVICE),
@@ -149,19 +151,64 @@ impl Alert {
                 3000,
                 gio::Cancellable::NONE,
                 move |answer| {
-                    if let Some((id,)) = answer.ok().and_then(|v| v.get::<(u32,)>())
-                        && let Some(registry) = routes.upgrade()
-                    {
-                        registry.borrow_mut().register(epoch, id, target);
+                    let Some(registry) = routes.upgrade() else {
+                        return;
+                    };
+                    let mut registry = registry.borrow_mut();
+                    match answer {
+                        Ok(v) => {
+                            if let Some((id,)) = v.get::<(u32,)>() {
+                                registry.register(epoch, id, target);
+                            }
+                        }
+                        Err(error)
+                            if no_service(&error)
+                                && registry.generation == epoch
+                                && weak.upgrade().is_some()
+                                && !registry.mutes.contains(web, &target.id) =>
+                        {
+                            self.hyprland_banner();
+                        }
+                        _ => {}
                     }
                 },
             );
         });
     }
 
+    // Hyprland can show a short, non-interactive banner on minimal desktops
+    // without a notification daemon. Only generic, fixed strings leave GTK.
+    fn hyprland_banner(self) {
+        if !["HYPRLAND_INSTANCE_SIGNATURE", "WAYLAND_DISPLAY"]
+            .iter()
+            .all(|key| std::env::var_os(key).is_some_and(|s| !s.is_empty()))
+        {
+            return;
+        }
+        let (icon, color) = match self {
+            Self::Done | Self::GoalDone => ("5", "rgb(86ee76)"),
+            Self::Disconnected | Self::Failed => ("3", "rgb(ff856e)"),
+            _ => ("0", "rgb(ffad62)"),
+        };
+        let message = format!(
+            "Codex Native · {} · Ctrl Shift X for Activity",
+            self.message().1
+        );
+        let args = ["hyprctl", "notify", icon, "6500", color, &message];
+        let _ = gio::Subprocess::newv(
+            &args.map(std::ffi::OsStr::new),
+            gio::SubprocessFlags::STDOUT_SILENCE | gio::SubprocessFlags::STDERR_SILENCE,
+        );
+    }
+
     fn enabled(self, prefs: &Value, visible: bool) -> bool {
         prefs[self.message().0] != false && !(prefs["background"] == true && visible)
     }
+}
+
+// Never duplicate a slow, rejected or deliberately silenced notification.
+fn no_service(error: &glib::Error) -> bool {
+    error.matches(gio::DBusError::ServiceUnknown) || error.matches(gio::DBusError::NameHasNoOwner)
 }
 
 // One subscription per shared window, not per notification. The daemon sees
@@ -374,6 +421,16 @@ mod routing_tests {
             id: id.into(),
             token: None,
         }
+    }
+
+    #[test]
+    fn only_a_missing_service_allows_a_second_delivery_path() {
+        let missing = |code| no_service(&glib::Error::new(code, "notify"));
+        assert!(missing(gio::DBusError::ServiceUnknown));
+        assert!(missing(gio::DBusError::NameHasNoOwner));
+        assert!(!missing(gio::DBusError::AccessDenied));
+        assert!(!missing(gio::DBusError::NoReply));
+        assert!(!missing(gio::DBusError::TimedOut));
     }
 
     #[test]

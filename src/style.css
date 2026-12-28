@@ -11,6 +11,14 @@ windowhandle {background:#031c10;box-shadow:none;padding:0;border:0;}
 .workspace {margin:7px 20px 7px;}
 .footer {min-height:26px;margin:0 21px;color:#86ee76;}
 .hints {color:#abcbab;font-size:12px;}
+.footer button.turn-clock {border:1px solid #216c41;min-height:16px;padding:0 6px;}
+.footer .turn-clock label {font-size:12px;font-weight:700;color:#86ee76;}
+.turn-summary {margin:9px 14px;}
+.turn-summary .title {font-size:18px;}
+.turn-event {background:#092c1a;padding:6px 9px;border-left:3px solid #216c41;}
+.turn-event label {font-size:13px;}
+.turn-progress .turn-return {color:#86ee76;border:1px solid #216c41;}
+.turn-progress .turn-return label {font-weight:700;font-size:13px;}
 .account,.section {color:#86ee76;font-weight:700;font-size:13px;}
 .hero {margin:4px 0 16px;min-height:120px;}
 .display {font-size:73px;letter-spacing:-3.3px;}

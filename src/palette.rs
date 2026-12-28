@@ -26,6 +26,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("/plugins", "Browse installed plugins and skills"),
     ("/actions", "Find actions and keyboard shortcuts"),
     ("/activity", "Revisit alerts in this window"),
+    (
+        "/progress",
+        "View elapsed time, task steps and recent tools",
+    ),
     ("/tasks", "See waiting, active and unread chats"),
     ("/queue", "Manage queued follow-ups"),
     ("/jump", "Jump to a message in this chat"),

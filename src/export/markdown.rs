@@ -7,7 +7,8 @@ use serde_json::Value;
 use std::{borrow::Cow, collections::HashSet};
 
 const HEADER: &str = "# Codex conversation\n";
-const MAX_BYTES: usize = 8 * 1024 * 1024 - HEADER.len();
+const MAX_FILE: usize = 8 * 1024 * 1024;
+const MAX_BYTES: usize = MAX_FILE - HEADER.len();
 const MAX_TURNS: usize = 10_000;
 const INVALID: &str = "Incomplete history. Close and try again.";
 const TOO_BIG: &str = "Export limit reached (10,000 turns or 8 MiB).";
@@ -126,6 +127,63 @@ fn user_text(content: &Value) -> String {
         parts.push(OMITTED.into());
     }
     parts.join("\n")
+}
+
+/// Use the same session snapshot as the transcript, including older messages
+/// outside the current view. Never merge an import with a newer partial copy.
+pub(super) fn chatgpt(
+    inbox: &crate::inbox::Inbox,
+    id: &str,
+) -> Result<(String, usize), &'static str> {
+    const EMPTY: &str =
+        "No local messages to export. Load the chat or import a ChatGPT export first.";
+    const LARGE: &str = "Export limit reached (10,000 messages or 8 MiB).";
+    if !crate::inbox::valid_id(id) {
+        return Err(EMPTY);
+    }
+    let mut output = String::from("# ChatGPT conversation\n\n");
+    if inbox.live.contains_key(id) {
+        output.push_str("> Only messages loaded in this session are included. Earlier messages may be missing.\n");
+    } else {
+        output.push_str("> Imported conversation · Visible messages on the selected branch.\n");
+    }
+    let mut count = 0;
+    for m in inbox.messages(id) {
+        let role = string(&m["role"]);
+        if !matches!(role, "user" | "assistant") || !recall::visible(m) {
+            continue;
+        }
+        let text = string(&m["text"]);
+        if text.trim().is_empty() {
+            continue;
+        }
+        count += 1;
+        if count > 10_000 || text.len() > MAX_FILE - output.len() {
+            return Err(LARGE);
+        }
+        if role == "user" {
+            output.push_str("\n## You\n\n");
+            let visible = redact(m, text);
+            output.push_str(&fence(visible.as_deref().unwrap_or(OMITTED)));
+        } else {
+            output.push_str("\n## ChatGPT\n\n");
+            output.push_str(text);
+        }
+        output.push('\n');
+        if output.len() > MAX_FILE {
+            return Err(LARGE);
+        }
+    }
+    if count == 0 {
+        return Err(EMPTY);
+    }
+    if output.contains('\0') {
+        output = output.replace('\0', "�");
+        if output.len() > MAX_FILE {
+            return Err(LARGE);
+        }
+    }
+    Ok((output, count))
 }
 
 fn field(i: &Value) -> Option<Entry> {
@@ -406,6 +464,68 @@ mod tests {
         assert!(text.contains("keep this") && text.contains("second") && text.contains(OMITTED));
         assert!(text.contains("visible.txt"));
         assert!(!text.contains("private"));
+    }
+
+    #[test]
+    fn local_chatgpt_snapshot_distinguishes_the_active_source() {
+        let mut inbox = crate::inbox::Inbox::default();
+        inbox.imported.insert(
+            "one".into(),
+            json!({
+            "id":"one","name":"private",
+            "messages":[
+              {"role":"user","text":"Łódź\n```\ncode\n```"},
+              {"role":"assistant","text":"**Lublin**"},
+              {"role":"assistant","metadata":{"hidden":true},"text":"private"},
+              {"role":"tool","text":"private"},
+              {"role":"assistant","text":"   "},
+              {"role":"user","text":"<codex-file>private"},
+              {"role":"system","text":"private"}
+            ]}),
+        );
+        let (text, n) = chatgpt(&inbox, "one").unwrap();
+        assert_eq!(n, 3);
+        assert!(text.contains("Imported conversation"));
+        assert!(
+            text.contains("\n````text\nŁódź\n```\ncode\n```\n````\n\n## ChatGPT\n\n**Lublin**\n")
+        );
+        assert!(text.contains(OMITTED));
+        assert!(!text.contains("private"));
+        inbox.live.insert(
+            "one".into(),
+            json!({"id":"one", "messages":[{"role":"assistant","text":"Current\u{0}copy"}]}),
+        );
+        let (text, n) = chatgpt(&inbox, "one").unwrap();
+        assert_eq!(n, 1);
+        assert!(text.contains("Only messages loaded"));
+        assert!(text.contains("Current�copy"));
+        assert!(!text.contains("Lublin"));
+    }
+    #[test]
+    fn local_chatgpt_export_is_all_or_nothing() {
+        let mut inbox = crate::inbox::Inbox::default();
+        inbox.catalog.push(json!({"name":"Title only","id":"one"}));
+        assert!(chatgpt(&inbox, "one").is_err());
+        let messages: Vec<_> = (0..10001)
+            .map(|i| json!({"role":"user","text":format!("Message {i}")}))
+            .collect();
+        inbox
+            .imported
+            .insert("one".into(), json!({"id":"one","messages":messages}));
+        assert!(chatgpt(&inbox, "one").is_err());
+        inbox.imported.get_mut("one").unwrap()["messages"]
+            .as_array_mut()
+            .unwrap()
+            .truncate(90);
+        let (text, n) = chatgpt(&inbox, "one").unwrap();
+        assert_eq!(n, 90);
+        assert!(text.contains("Message 0\n"));
+        assert!(text.contains("Message 89\n"));
+        inbox.live.insert(
+            "one".into(),
+            json!({"id":"one","messages":[{"role":"assistant","text":"x".repeat(MAX_FILE)}]}),
+        );
+        assert!(chatgpt(&inbox, "one").is_err());
     }
 
     #[test]

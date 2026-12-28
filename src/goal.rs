@@ -670,6 +670,7 @@ impl Client {
             .log
             .context(Some(&self.active.path), &self.active.tx);
         self.active.log.turn(id);
+        self.ui.progress.begin();
         if self.ui.browser.is_active() {
             self.active.browser.begin("", vec![]);
         }

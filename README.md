@@ -41,13 +41,15 @@ Click the green project strip before sending to work in a particular folder. Use
 | Return to the previous chat or go forward | Alt ← or Alt →, or the title bar arrows |
 | Cycle through open Codex tasks | Ctrl Tab or Ctrl Shift Tab |
 | See which chats need attention | Ctrl Shift K or `/tasks` |
+| Filter conversations | Recent ▾ above the chat list |
+| See progress for the current or most recent live turn | F4, the footer timer or `/progress` |
 | Manage queued follow-ups | Ctrl Shift Q or `/queue` |
 | Jump to one of your messages | Ctrl Shift N or `/jump` |
 | Quote selected message text or code in a draft | Ctrl R with text selected in the chat |
 | Choose a model and reasoning level | Ctrl Shift I or `/model` |
 | Find an unsent draft | Ctrl Shift D or `/drafts` |
 | Filter or organize Codex chats | Ctrl Shift O or `/sections` |
-| Export a saved Codex chat | Recent → ••• → Export Codex chat or `/export` |
+| Export a Codex or ChatGPT chat | Recent → ••• → Export chat to Markdown, or `/export` in Codex |
 | Focus a question | Ctrl Shift A |
 | Reconnect when offline | Ctrl Shift L |
 | Filter Codex and ChatGPT titles | Ctrl K |
@@ -121,6 +123,10 @@ Start a task, press **Ctrl N**, and send another request while the first one run
 
 ![Two running tasks with a third completed chat marked orange](screenshots/tasks.png)
 
+Click **Recent ▾** to filter the sidebar by **Unread**, **Pinned**, **Needs you**, **Running**, **Drafts**, **Codex** or **ChatGPT**. Keep the title search active to narrow the results. **Needs you** includes questions, approvals, deferred decisions, interrupted chats and paused queues. The number beside the filter counts matching chats in the loaded list. Use **Show more** to check older chats, or × to clear the filter.
+
+![Filtering the recent chat list](screenshots/recent-filters.png)
+
 Open **Tasks** with **Ctrl Shift K**, `/tasks`, or **Recent → ••• → Tasks**. It lists open Codex chats in this window and unread results in the loaded history, including ChatGPT. **Needs you** puts live questions and approvals first, followed by deferred decisions, interrupted chats and paused queues. A running task can also be unread. Type a title, model or status and press Enter to visit the first match. Opening the list keeps unread marks intact.
 
 ![Tasks with a waiting question, an active chat and an unread result](screenshots/task-overview.png)
@@ -141,6 +147,15 @@ To stop a background turn, choose **Stop** beside its title, then **Stop turn**.
 - [**Orange rows**](screenshots/unread.png) flag unread results. Bring the conversation into view and return to the latest message to clear the marker. When available, Codex supplies revisioned read state. A local marker for other completions contains no message text.
 - Right-click a conversation to [**Mark as unread** or **Mark as read**](screenshots/mark.png). You can leave the open chat orange as a reminder until you reopen it. Codex syncs manual changes when the server supports read state. For ChatGPT and older servers, manual changes last for this session.
 - **Settings → App** controls notifications for questions, manual approvals, completed tasks, failures, disconnects during work and limits. Background-only mode still alerts you about other chats and about the current chat when a full-width preview or expanded draft covers it. A completed result stays unread until you can see the latest message. Notifications omit prompts, commands and filenames. Click an alert to open its conversation, even if a search hides the row. This requires an open client and a Linux notification service that supports actions. Window focus also depends on the compositor.
+- On **Hyprland** without a notification daemon, the app uses `hyprctl notify` for a short banner. These banners show just the type of alert and the shortcut for Activity. Press **Ctrl Shift X** in Codex Native to open the corresponding conversation from Activity. Per-chat muting and the same notification settings apply.
+
+### Follow the current turn
+
+Click the timer in the footer, press **F4** or type **/progress** in a Codex chat. The timer starts when this client observes the turn starting. The step count comes from the plan Codex reports. Some turns have no checklist.
+
+The panel follows plan revisions and shows the latest 40 tool calls and automatic reviews, newest first. **View question** returns you to the answer field. **View request** takes you back to the chat to review a permission. Press **Esc** to close the panel. **F4** can reopen the last turn’s summary while the chat stays open. It lives in memory and clears when the page closes. A completed turn can still show unfinished steps in its last reported plan.
+
+![A live Codex turn with a four-step plan and recent tool activity](screenshots/turn-progress.png)
 
 ### Return to a conversation
 
@@ -184,9 +199,15 @@ The Codex app server stores section membership and ordering. The filter belongs 
 
 ### Export saved conversations
 
-Open an idle Codex chat and choose **Export Codex chat** from the ••• menu beside Recent. Check the Markdown preview before choosing **Copy** or **Save as**. The client requests saved turns, including older pages you have not scrolled to, up to 10,000 turns or 8 MiB. Drafts, hidden records and native attachment payloads are omitted. Tool details are off by default. Review the text for private information before sharing it, particularly if you include commands, paths and output.
+Open **Recent → ••• → Export chat to Markdown** or search for **Export** with F1. Check the Markdown preview before choosing **Copy** or **Save as**.
+
+For an idle Codex chat you can also use **/export**. The client requests saved turns, including older pages you have not scrolled to, up to 10,000 turns or 8 MiB. Drafts, hidden records and native attachment payloads are omitted. Tool details are off by default. Review the text for private information before sharing it, particularly if you include commands, paths and output.
 
 ![Preview of a saved Markdown conversation](screenshots/export.png)
+
+For ChatGPT, export uses the visible messages in your imported conversation branch or the copy already loaded in this session. It includes earlier messages outside the current view, up to 10,000 messages or 8 MiB. A session copy can be incomplete. The preview identifies the source. Drafts, hidden messages, images and file attachments stay out of the export. A title alone contains no messages to export.
+
+![Local ChatGPT export with 70 messages in the Markdown preview](screenshots/chatgpt-export.png)
 
 ### Recover from a disconnect
 
@@ -267,6 +288,7 @@ Type `/` at the start of an idle Codex message. Filter by typing more letters. C
 | `/files` | Browse the current chat folder |
 | `/artifacts` | Search file cards in loaded messages and save a copy |
 | `/activity` | Revisit questions, permissions and task results |
+| `/progress` | See elapsed time, the latest checklist and recent tools for the current Codex turn |
 | `/actions` | Search actions or view keyboard shortcuts |
 | `/drafts` | Open unsent drafts and optional text recovery |
 | `/sections` | Manage Codex chat sections or filter Recent |
@@ -473,6 +495,12 @@ Open a UTF-8 CSV or TSV file to see a read-only table. Choose a cell, move with 
 
 The table supports up to 32 columns, 20,000 rows, 100,000 cells and 8 KiB per cell. Files within the text preview limit that exceed a table limit or have invalid quoting open as source.
 
+For XLSX and ODS workbooks, use the sheet selector or arrows above the grid. **Ctrl F** searches the selected sheet. **Ctrl M** shows its tab-separated text. **Edit copy** opens a separate TSV document in Canvas. The workbook stays unchanged.
+
+![A selected range and worksheet controls beside the Codex transcript](screenshots/workbook.png)
+
+Workbook preview reads cell values locally using `unzip`. It shows cached formula results or literal formula text without recalculation. Charts, styling and spreadsheet number formats are omitted. Limits include 16 sheets, 512 KiB of decoded text per sheet, 8 MiB per XML part and 24 MiB of XML in total, plus the table limits above.
+
 Press **Ctrl F** in a PDF or use the magnifier beside the page number. **Enter** or **F3** goes to the next text match, including on later pages. Hold **Shift** to go back. **Aa** toggles case matching and **Esc** closes search. Highlights cover the matching words, including when you zoom or rotate.
 
 ![A matching phrase on the second PDF page beside the transcript](screenshots/pdf-search.png)
@@ -601,6 +629,8 @@ cargo clippy --locked --all-targets -- -D warnings
 ```
 
 ### Verification
+
+Offscreen checks covered dynamic sidebar filters, the timer and plan during a question, activity changes without a new turn and preservation of the live draft. ChatGPT checks compared the clipboard and Markdown file for a 70-message import. LibreOffice-generated XLSX and ODS workbooks exercised the sheet selector, cached values, range copying and TSV editing.
 
 The multiline draft test adds a line with a file mention and a skill attached, closes the editor with Esc and checks the exact inputs received on Send. A separate 850 × 565 test verified undo, a pending question, and the orange unread marker until returning to the transcript. A synthetic ChatGPT import checked local search, excerpts, older results and isolation from the Codex backend.
 

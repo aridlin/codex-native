@@ -113,16 +113,10 @@ fn timestamp(v: &Value) -> i64 {
 }
 
 fn visible(record: &Value) -> bool {
-    ![
-        "is_visually_hidden_from_conversation",
-        "is_hidden_from_conversation",
-        "is_hidden",
-        "hidden",
-        "is_user_system_message",
-        "is_system_message",
-    ]
-    .iter()
-    .any(|key| record[*key] == true || record["metadata"][*key] == true)
+    crate::recall::visible(record)
+        && ["is_user_system_message", "is_system_message"]
+            .iter()
+            .all(|key| record[*key] != true && record["metadata"][*key] != true)
 }
 
 fn text_content(value: &Value) -> String {
@@ -398,6 +392,23 @@ mod tests {
             "messages":[{"role":"user","text":"question"},{"role":"assistant","text":"visible"}]})
         );
     }
+    #[test]
+    fn flat_export_honors_hidden_records_and_parts() {
+        let mut h = History::default();
+        h.add(&json!({"id":"example","messages":[
+            {"role":"user","visible":false,"text":"hidden"},
+            {"role":"assistant","metadata":{"visibility":"hidden"},"text":"hidden"},
+            {"role":"assistant","isVisuallyHiddenFromConversation":true,"text":"hidden"},
+            {"role":"user","content":{"parts":["visible",{"isHidden":true,"text":"hidden"}]}},
+            {"role":"assistant","recipient":"tools","text":"hidden"}
+        ]}))
+        .unwrap();
+        assert_eq!(
+            h.rows["example"]["messages"],
+            json!([{"role":"user","text":"visible"}])
+        );
+    }
+
     #[test]
     fn cycles_invalid_ids_and_bad_arrays() {
         let mut h = History::default();
