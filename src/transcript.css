@@ -10,6 +10,23 @@
 .transcript .user-content {
     margin: 9px 16px 9px 13px;
 }
+.transcript button.edit-prompt {
+    min-width: 24px;
+    min-height: 26px;
+    padding: 0;
+    margin: 5px 6px 0 0;
+    color: #abcbab;
+    opacity: 0.45;
+}
+.transcript .user-row:hover button.edit-prompt,
+.transcript .user-row:focus-within button.edit-prompt {
+    opacity: 1;
+}
+.transcript button.edit-prompt:hover,
+.transcript button.edit-prompt:focus-visible {
+    color: #86ee76;
+    background: #103c25;
+}
 .transcript .user-files {
     color: #c4f6b8;
     font-size: 12px;

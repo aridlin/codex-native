@@ -2,6 +2,7 @@
 //! one owner. Restoring moves it into the live editor and consumes its slot.
 use crate::{Client, Phase, attachments, budget, chat, ui, usage};
 use gtk::prelude::*;
+use serde_json::{Value, json};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 const MAX_HELD: usize = 128 * 1024 * 1024;
@@ -38,6 +39,9 @@ struct Saved {
     plan: bool,
     proposal: Option<String>,
     setup: Option<NewChat>,
+    // The server omits a fork before its first turn from thread/list until
+    // the first send. Keep its display name and folder with the unsent draft.
+    empty_thread: Option<(String, String)>,
 }
 impl Saved {
     fn content(&self) -> bool {
@@ -87,6 +91,24 @@ impl Drafts {
             || !c.ui.attachments.is_empty()
             || !c.ui.attachments.ready()
             || c.active.proposal.is_some()
+    }
+    pub fn empty_thread(c: &Client) -> bool {
+        !c.web.active && c.active.id.is_some() && c.ui.transcript.first_child().is_none()
+    }
+    pub fn empty_rows(&self) -> Vec<Value> {
+        self.0
+            .borrow()
+            .iter()
+            .filter_map(|(key, saved)| {
+                let Key(false, Some(id)) = key else {
+                    return None;
+                };
+                let (name, cwd) = saved.empty_thread.as_ref()?;
+                saved
+                    .content()
+                    .then(|| json!({"id":id, "name":name, "cwd":cwd}))
+            })
+            .collect()
     }
     fn fits(&self, bytes: usize) -> bool {
         let held = self.0.borrow().values().map(Saved::bytes).sum::<usize>();
@@ -145,6 +167,8 @@ impl Drafts {
             plan: !key.0 && c.ui.plan.is_active(),
             proposal: c.active.proposal.clone(),
             setup,
+            empty_thread: Self::empty_thread(c)
+                .then(|| (c.ui.title.text().into(), c.active.path.clone())),
         };
         replace_editor(&c.ui.prompt, "", 0, 0);
         if saved.content() || saved.plan || saved.setup.is_some() {
@@ -227,6 +251,31 @@ mod tests {
         other.clear();
         assert!(!d.has(true, Some("a")));
         assert!(!d.has(false, None));
+    }
+    #[test]
+    fn empty_threads_keep_only_the_row_until_the_draft_is_gone() {
+        let drafts = Drafts::default();
+        for key in [
+            Key(false, Some("fork".into())),
+            Key(true, Some("web".into())),
+            Key(false, None),
+        ] {
+            drafts.0.borrow_mut().insert(
+                key,
+                Saved {
+                    text: "private".into(),
+                    empty_thread: Some(("Alternate".into(), "/project".into())),
+                    ..Saved::default()
+                },
+            );
+        }
+        insert(&drafts, false, Some("saved"), "private");
+        assert_eq!(
+            drafts.empty_rows(),
+            [json!({"id":"fork","name":"Alternate","cwd":"/project"})]
+        );
+        drafts.clear();
+        assert!(drafts.empty_rows().is_empty());
     }
     #[test]
     fn capacity_counts_utf8_bytes_and_keeps_saved_entries() {

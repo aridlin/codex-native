@@ -13,6 +13,9 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("/diff", "Inspect the last patch"),
     ("/files", "Browse the chat folder"),
     ("/skills", "Choose an installed skill"),
+    ("/mcp", "Browse servers and tools"),
+    ("/apps", "Mention a connected app"),
+    ("/terminals", "Manage background commands"),
     ("/fork", "Branch into a new conversation"),
     ("/compact", "Summarize context and keep history"),
     ("/new", "Open a new chat"),
@@ -38,6 +41,7 @@ fn choices(text: &str) -> Vec<usize> {
 pub struct Picker(Rc<Inner>);
 struct Inner {
     popup: gtk::Popover,
+    scroll: gtk::ScrolledWindow,
     buttons: Vec<gtk::Button>,
     selected: Cell<usize>,
     enabled: Cell<bool>,
@@ -63,6 +67,15 @@ impl Picker {
         let body = gtk::Box::new(gtk::Orientation::Vertical, 2);
         body.add_css_class("slash-palette");
         body.append(&ui::label("COMMANDS     ↑ ↓    ENTER    ESC", "section"));
+        let rows = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        let scroll = gtk::ScrolledWindow::builder()
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_width(true)
+            .propagate_natural_height(true)
+            .max_content_height(317)
+            .child(&rows)
+            .build();
+        body.append(&scroll);
         let mut buttons = vec![];
         for &(name, detail) in COMMANDS {
             let b = gtk::Button::new();
@@ -70,17 +83,18 @@ impl Picker {
             b.set_focus_on_click(false);
             let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
             let label = ui::label(name, "section");
-            label.set_width_chars(9);
+            label.set_width_chars(10);
             line.append(&label);
             line.append(&ui::label(detail, "minor"));
             b.set_child(Some(&line));
             b.update_property(&[gtk::accessible::Property::Label(name)]);
-            body.append(&b);
+            rows.append(&b);
             buttons.push(b);
         }
         popup.set_child(Some(&body));
         let p = Rc::new(Inner {
             popup,
+            scroll,
             buttons,
             selected: Cell::new(0),
             enabled: Cell::new(false),
@@ -172,7 +186,15 @@ impl Picker {
 impl Inner {
     fn select(&self, index: usize) {
         self.buttons[self.selected.replace(index)].remove_css_class("highlight");
-        self.buttons[index].add_css_class("highlight");
+        let button = &self.buttons[index];
+        button.add_css_class("highlight");
+        if let Some(parent) = button.parent()
+            && let Some(bounds) = button.compute_bounds(&parent)
+        {
+            self.scroll
+                .vadjustment()
+                .clamp_page(bounds.y() as f64, (bounds.y() + bounds.height()) as f64);
+        }
     }
     fn close(&self) {
         if self.popup.is_visible() {
@@ -202,7 +224,18 @@ impl Inner {
             button.set_visible(hits.contains(&i));
         }
         self.select(first);
+        self.scroll.vadjustment().set_value(0.0);
         if !self.popup.is_visible() {
+            // A new chat centers its composer. Fit above that anchor even
+            // when the desktop has more room below the application window.
+            if let Some(anchor) = self.popup.parent()
+                && let Some(root) = anchor.ancestor(gtk::Window::static_type())
+                && let Some(bounds) = anchor.compute_bounds(&root)
+            {
+                let room = (bounds.y() as i32 - 86).clamp(87, 319);
+                // 23 px label, two 2 px insets and a 2 px gap.
+                self.scroll.set_max_content_height((room / 29) * 29 - 2);
+            }
             self.popup
                 .set_pointing_to(Some(&gdk::Rectangle::new(0, 0, 410, 1)));
             self.popup.popup();

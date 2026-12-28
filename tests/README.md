@@ -13,7 +13,7 @@ The test starts a private, authenticated X11 display with TCP disabled. It creat
 
 The test opens `/status` with and without a token snapshot and checks the dialog fits 850 × 565. It tries `/fork` on a busy chat, retries when idle and verifies a read-only branch with no automatic turn. Only the child gets renamed. In the new chat, it selects a file with `@` and a skill with `$`. It checks the search folder and verifies that the structured inputs accompany the first explicit send.
 
-The branch also receives twelve synthetic command results. The test opens Find three times and checks for the green highlight in the rendered transcript on the second page of results. This catches a GTK layout issue where the match counter updated while the line itself remained clipped.
+The branch also receives twelve synthetic command results. The test opens `/mcp`, `/apps` and `/terminals`, checks discovery and pagination, then verifies that browsing alone never invokes a tool, stops a command or sends a turn. It opens Find three times and checks for the green highlight in the rendered transcript on the second page of results. This catches a GTK layout issue where the match counter updated while the line itself remained clipped.
 
 The branch then runs a custom code review. The test checks that the dialog waits for confirmation, the custom target is sent inline, the client avoids unsupported steering and Stop interrupts the matching child even after an unrelated turn starts.
 

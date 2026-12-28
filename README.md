@@ -41,6 +41,8 @@ Click the green project strip before sending to work in a particular folder. Use
 | Toggle sidebar | Ctrl B |
 | Attach files | Ctrl O or the paperclip |
 | Browse the chat folder | Ctrl Shift E or `/files` |
+| Find a tool or mention an app | Ctrl Shift M |
+| Inspect background commands | Ctrl Shift T |
 | Mention a file or select a skill | Type `@` or `$` in the composer |
 | Paste files, a screenshot or text | Ctrl V |
 | Send or steer the current task | Enter |
@@ -74,6 +76,16 @@ Start a task, press **Ctrl N**, and send another request while the first one run
 - **Orange rows** flag unread results. Bring the conversation into view and return to the latest message to clear the marker. When available, Codex supplies revisioned read state. A local marker for other completions contains no message text.
 - **Settings → App** controls notifications for questions, manual approvals, completed tasks, failures and limits. Background-only mode still alerts you about other chats while this window has focus. Notifications omit prompts, commands and filenames. Click an alert to open its conversation, even if a search hides the row. This requires an open client and a Linux notification service that supports actions. Window focus also depends on the compositor.
 
+### Edit or branch from a message
+
+Select the pencil beside your message to start a new chat just before that turn. Change the text in the new composer, reattach any files you still want, and press **Send**. Only the plain text is copied. The original conversation and its draft stay intact. If you edit the very first turn, the empty branch stays in Recent while its draft is in this window.
+
+Choose **Branch here** under a reply to include the whole turn in the new chat. Both actions use the server’s saved turn history. The two chats share files, so branching cannot undo edits on disk.
+
+![Pencils on user messages and Branch here below each reply on a laptop](screenshots/branches.png)
+
+### Find text
+
 ![Find matches in messages and code](screenshots/search.png)
 
 Use **Ctrl Shift F** or the magnifying glass in the sidebar to search message text. Enter a phrase and press Enter. Use Page Up and Page Down to browse results, then the arrow keys and Enter to open a chat. This uses the server’s `thread/search` for the current account’s unarchived Codex chats. It requires a compatible backend. The client keeps no separate search index.
@@ -94,7 +106,7 @@ Keep the client open. The server tracks goal tokens separately from [chat budget
 
 ## Commands and questions
 
-Type `/` at the start of an idle Codex message. Filter by typing more letters. Choose with ↑ or ↓ and Enter, or click a command. Tab completes the name so you can keep typing. Esc hides the menu.
+Type `/` at the start of an idle Codex message. Filter by typing more letters. Choose with ↑ or ↓ and Enter, or click a command. Tab completes the name so you can keep typing. Esc hides the menu. The list scrolls with the selection and fits above the composer.
 
 ![Command menu in the laptop layout](screenshots/commands.png)
 
@@ -108,6 +120,9 @@ Type `/` at the start of an idle Codex message. Filter by typing more letters. C
 | `/diff` | Open the most recent available patch in the loaded conversation |
 | `/files` | Browse the current chat folder |
 | `/skills` | Choose an enabled Codex skill for this message |
+| `/mcp` | Search MCP servers and their tools |
+| `/apps` | Browse installed apps and mention one in a draft |
+| `/terminals` | List this chat’s background commands and stop one if needed |
 | `/fork` | Branch the open conversation into a new chat |
 | `/compact` | Ask the server to summarize the conversation context, including after reopening a chat |
 | `/new` or `/clear` | Start a new chat and keep the old conversation in history |
@@ -122,6 +137,20 @@ Codex questions appear above the composer. Select a suggestion or type your own 
 ![Plan mode with a selected answer](screenshots/questions.png)
 
 Connected MCP tools can ask for text, numbers, yes or no, or one or more choices. Check the server name and the filled fields before choosing **Accept**. Only **Accept** sends the values. **Decline** and **Cancel** return a decision without answers. An untouched form cancels after 30 seconds. Once you edit it, the timer allows five minutes of inactivity. Unsupported forms, URL requests and detected credential requests are canceled. Never enter secrets into a tool form.
+
+## Tools and background terminals
+
+Press **Ctrl Shift M** to keep your draft open while you search tool names and descriptions. Choose a server and select a tool to insert its qualified name at the cursor. **Apps** shows the installed connector snapshot that Codex reports. **Mention** adds a visible reference and a removable app chip. Selecting a specific app tool also inserts its name. You can edit the text and remove the chip separately. The picker never runs the selected tool or sends a message.
+
+![Searching server tools in the native client](screenshots/tools.png)
+
+The browser uses the current session’s settings when the thread is attached. New and unloaded chats use the server-wide list. **Tools listed** means Codex returned a catalog without confirming a live connection. Refresh to read the list again. An installed app can be disabled or unavailable. The app list and tool information depend on your account, configuration and Codex version. [See the Apps tab](screenshots/apps.png).
+
+Press **Ctrl Shift T** to see background commands that Codex still manages for this chat. Each row shows the command, folder and session ID, plus process statistics when available. Choose **Stop…** and confirm to stop that one session. The client rechecks its identity first. Running commands can survive a completed turn. An older chat with no session loaded here may have no accessible terminals.
+
+![Two background commands, each with a separate Stop button](screenshots/terminals.png)
+
+The three commands `/mcp`, `/apps` and `/terminals` also work during a running Codex turn. Type the full command by itself and press Enter. Use the keyboard shortcuts to keep an existing draft.
 
 ## Review changes and commands
 
@@ -262,7 +291,7 @@ The screenshots use synthetic conversations and local sample files on an offscre
 
 The client prefers the installed desktop backend at `/usr/lib/chatgpt/resources/codex`, then `codex` on PATH. Set `CODEX_NATIVE_BIN` to an absolute executable path to override it. The desktop reference was package 26.1218.51550 with Codex 0.180.0-alpha.5.1. The native client identifies itself as `codex_native`. It uses the [Codex app server](https://developers.openai.com/codex/app-server/) via standard input and output, including thread listing, loading, resuming, streaming, steering and interruption. The server loads normal project instructions and configuration. The client supplies no replacement base or developer prompt.
 
-A regular launch requests thread metadata from your Codex profile. Live messages can consume usage, change conversation history and invoke your configured tools. Concurrent Codex tasks share your account allowance and can edit the same files if you give them overlapping projects. Use separate folders for independent edits. Avoid editing the same thread from multiple clients simultaneously. Wait for a ChatGPT browser send to finish before switching conversations. Desktop-specific injected instructions, hosted integrations, terminals and voice are outside this build.
+A regular launch requests thread metadata from your Codex profile. Live messages can consume usage, change conversation history and invoke your configured tools. Concurrent Codex tasks share your account allowance and can edit the same files if you give them overlapping projects. Use separate folders for independent edits. Avoid editing the same thread from multiple clients simultaneously. Wait for a ChatGPT browser send to finish before switching conversations. Desktop-specific injected instructions, an interactive terminal emulator and voice are outside this build.
 
 The executable needs GTK 4.12 or later and compatible Linux system libraries. Archivo Black and IBM Plex Mono provide the intended typography. Phone QR rendering uses `/usr/bin/qrencode`. The optional browser uses Node, the installed ChatGPT package's Playwright Core at `/usr/lib/chatgpt/resources/cua_node/lib/node_modules/playwright-core`, and an installed Playwright Chromium or Firefox, or a supported system Chromium. The helper scripts are embedded in the binary.
 
@@ -287,4 +316,6 @@ Goal checks with the installed backend and a local model covered automatic turns
 
 Code review checks used the installed backend, a temporary Git repository and a local model. They covered all four targets, a running review interrupted by its child turn ID, a queued follow-up in the background, and reopening the conversation. The synthetic keyboard test covers the custom picker and Stop. Offscreen checks also covered Markdown links, jumping to the cited line and independent search in the transcript, ODT preview and Canvas.
 
-Testing did not involve a personal ChatGPT session, phone pairing, a real purchase or a performance benchmark. This is an independent project. OpenAI does not publish or support this client.
+Tests with the installed server covered branching before and after a turn, restoring an unsent first-turn edit, listing temporary MCP servers, inserting a tool name into a draft and stopping individual background commands. The server accepted and replayed structured app mentions. The populated Apps screenshot uses synthetic data. Live connector activation, a personal ChatGPT session, phone pairing, real purchases and performance benchmarks were outside these tests.
+
+This is an independent project. OpenAI does not publish or support this client.

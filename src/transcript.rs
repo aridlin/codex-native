@@ -2,7 +2,11 @@ mod inline;
 #[path = "media.rs"]
 mod media;
 mod table;
-use crate::{Event, Sender, emit};
+use crate::{
+    Event, Sender, emit,
+    management::{self, Boundary},
+    recall,
+};
 use gtk::{glib, prelude::*};
 use serde_json::Value;
 use std::cell::{Cell, RefCell};
@@ -96,7 +100,7 @@ fn selectable(class: &str) -> gtk::Label {
 
 // Paint a compact paper cut with a small registration stripe at its right edge.
 // The overlay measures its content, so long text reflows as the window resizes.
-fn bubble(text: &str, files: &[String]) -> gtk::Overlay {
+fn bubble(text: &str, files: &[String], edit: Option<gtk::Button>) -> gtk::Box {
     let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
     content.add_css_class("user-content");
     if !files.is_empty() {
@@ -141,12 +145,49 @@ fn bubble(text: &str, files: &[String]) -> gtk::Overlay {
         let _ = c.fill();
     });
     let shell = gtk::Overlay::new();
-    shell.set_halign(gtk::Align::End);
-    shell.set_margin_start(32);
     shell.set_child(Some(&background));
     shell.add_overlay(&content);
     shell.set_measure_overlay(&content, true);
-    shell
+    // Reuse the bubble's 32px leading inset. Never obscure selectable text
+    // or change the height of the turn on pointer or keyboard focus.
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    row.set_halign(gtk::Align::End);
+    row.add_css_class("user-row");
+    if let Some(button) = edit {
+        row.append(&button);
+    } else {
+        row.set_margin_start(32);
+    }
+    row.append(&shell);
+    row
+}
+
+fn message_button(
+    media: &media::Context,
+    thread: Option<&str>,
+    draft: Option<String>,
+) -> Option<gtk::Button> {
+    let tx = media.tx.as_ref()?.clone();
+    let source = thread.filter(|id| crate::inbox::valid_id(id))?.to_owned();
+    if media.cwd.is_none() || !crate::inbox::valid_id(&media.turn) {
+        return None;
+    }
+    let turn = media.turn.clone();
+    let (button, at) = if let Some(draft) = draft {
+        let b = crate::icons::button("document-edit-symbolic");
+        b.add_css_class("edit-prompt");
+        b.set_valign(gtk::Align::Start);
+        b.set_tooltip_text(Some("Edit in new chat"));
+        b.update_property(&[gtk::accessible::Property::Label("Edit in new chat")]);
+        (b, Boundary::Before { turn, draft })
+    } else {
+        let b = gtk::Button::with_label("Branch here");
+        b.add_css_class("code-action");
+        b.set_tooltip_text(Some("Start a new chat through the end of this turn"));
+        (b, Boundary::Through(turn))
+    };
+    button.connect_clicked(move |_| management::branch_message(&tx, source.clone(), at.clone()));
+    Some(button)
 }
 
 use crate::{
@@ -299,7 +340,14 @@ impl Reply {
             glib::ControlFlow::Break
         });
     }
-    fn complete(self, text: &str, media: &media::Context, plan: bool, actions: bool) {
+    fn complete(
+        self,
+        text: &str,
+        media: &media::Context,
+        plan: bool,
+        actions: bool,
+        thread: Option<&str>,
+    ) {
         let final_text = if text.is_empty() {
             self.pending.text.borrow().clone()
         } else {
@@ -342,6 +390,9 @@ impl Reply {
             if plan || (!has_code && raw.len() >= 640) {
                 bar.append(&canvas_button(tx, "markdown", &raw));
             }
+            if let Some(branch) = message_button(media, thread, None) {
+                bar.append(&branch);
+            }
             if plan {
                 let use_plan = gtk::Button::with_label("Use in new chat  ›");
                 use_plan.set_tooltip_text(Some(
@@ -360,6 +411,8 @@ impl Reply {
 pub struct Transcript {
     rows: gtk::Box,
     media: media::Context,
+    thread: Option<String>,
+    first_prompt: bool,
     live: HashMap<String, Reply>,
     tools: Option<ToolGroup>,
     commands: HashMap<String, ToolGroup>,
@@ -391,6 +444,8 @@ impl Transcript {
         Self {
             rows,
             media: media::Context::default(),
+            thread: None,
+            first_prompt: false,
             live: HashMap::new(),
             tools: None,
             commands: HashMap::new(),
@@ -405,11 +460,16 @@ impl Transcript {
             .map(Into::into);
         self.media.tx = Some(tx.clone());
     }
+    pub fn bind_thread(&mut self, id: &Option<String>) {
+        self.thread.clone_from(id);
+    }
     pub fn turn(&mut self, turn: &str) {
         self.finish_turn();
         self.media.turn = turn.to_owned();
+        self.first_prompt = true;
     }
     pub fn finish_turn(&mut self) {
+        self.first_prompt = false;
         for group in self.commands.values() {
             group.finish();
         }
@@ -480,6 +540,7 @@ impl Transcript {
     pub fn prepend(&mut self, turns: &[Value]) {
         let mut older = Self::page(gtk::Box::new(gtk::Orientation::Vertical, 0));
         older.media = self.media.clone();
+        older.thread.clone_from(&self.thread);
         for turn in turns.iter().rev() {
             older.turn(string(&turn["id"]));
             for i in items(&turn["items"]) {
@@ -497,6 +558,8 @@ impl Transcript {
     }
     pub fn reset(&mut self) {
         self.media.clear();
+        self.thread = None;
+        self.first_prompt = false;
         self.commands.clear();
         self.checklist = None;
         self.changes = None;
@@ -508,12 +571,19 @@ impl Transcript {
         }
     }
     pub fn user(&mut self, s: &str) {
-        self.user_with_files(s, &[]);
+        self.prompt(s, &[], None);
     }
     pub fn user_with_files(&mut self, s: &str, files: &[String]) {
+        let draft = (self.first_prompt && recall::editable(s)).then(|| s.to_owned());
+        self.prompt(s, files, draft);
+    }
+    fn prompt(&mut self, s: &str, files: &[String], draft: Option<String>) {
+        self.first_prompt = false;
         self.tools = None;
         self.live.clear();
-        let row = bubble(s, files);
+        let edit = draft
+            .and_then(|draft| message_button(&self.media, self.thread.as_deref(), Some(draft)));
+        let row = bubble(s, files, edit);
         if self.rows.last_child().is_some() {
             row.set_margin_top(6);
         }
@@ -530,11 +600,12 @@ impl Transcript {
         match string(&i["type"]) {
             "userMessage" | "steeringUserMessage" => {
                 let (text, files) = crate::attachments::history(&i["content"]);
-                if files.is_empty() {
-                    self.user(&text);
+                let draft = if self.first_prompt {
+                    recall::edit_text(i)
                 } else {
-                    self.user_with_files(&text, &files);
-                }
+                    None
+                };
+                self.prompt(&text, &files, draft);
                 self.media.history(&self.rows, i);
             }
             "imageGeneration" | "imageView" => {
@@ -556,7 +627,13 @@ impl Transcript {
                 self.tools = None;
                 let review = string(&i["review"]);
                 if !review.trim().is_empty() {
-                    Reply::new(&self.rows).complete(review, &self.media, false, true);
+                    Reply::new(&self.rows).complete(
+                        review,
+                        &self.media,
+                        false,
+                        true,
+                        self.thread.as_deref(),
+                    );
                 }
             }
             "agentMessage" | "plan" => {
@@ -565,9 +642,15 @@ impl Transcript {
                 let proposal = i["type"] == "plan";
                 let actions = proposal || i["phase"] != "commentary";
                 if let Some(reply) = self.live.remove(string(&i["id"])) {
-                    reply.complete(text, &self.media, proposal, actions);
+                    reply.complete(text, &self.media, proposal, actions, self.thread.as_deref());
                 } else if !text.is_empty() {
-                    Reply::new(&self.rows).complete(text, &self.media, proposal, actions);
+                    Reply::new(&self.rows).complete(
+                        text,
+                        &self.media,
+                        proposal,
+                        actions,
+                        self.thread.as_deref(),
+                    );
                 }
             }
             "commandExecution" => self.command(string(&i["id"])).push(i),

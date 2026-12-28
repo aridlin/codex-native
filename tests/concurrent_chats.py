@@ -44,6 +44,17 @@ def backend():
                 result = {"data": [], "nextCursor": None}
             elif method == "thread/list":
                 result = {"data": rows}
+            elif method == "mcpServerStatus/list":
+                result = {"data": [dict(name="paper", tools={"read": {"name": "read"}})]}
+                if "cursor" not in p:
+                    result = {"data": [dict(name="offline", runtimeStatus="disabled", tools={})],
+                              "nextCursor": "page-two"}
+            elif method == "app/installed":
+                result = {"apps": [dict(id="paper-demo", enabled=True, callable=True)]}
+            elif method == "app/read":
+                result = {"apps": [dict(id="paper-demo", name="Paper", toolSummaries=[])]}
+            elif method == "thread/backgroundTerminals/list":
+                result = {"data": [], "nextCursor": None}
             elif method == "fuzzyFileSearch":
                 result = {"files": [dict(root=os.getcwd(), path="src/print.rs",
                                          file_name="print.rs", match_type="file", score=12)]}
@@ -254,6 +265,12 @@ def exercise(app, screen, home):
             key("Return")
         else:
             assert size.width <= 850 and size.height <= 565
+            if command == "mcp":
+                assert expect("mcpServerStatus/list", 2)["cursor"] == "page-two"
+            elif command == "apps":
+                assert expect("app/read", 1)["appIds"] == ["paper-demo"]
+            elif command == "terminals":
+                assert expect("thread/backgroundTerminals/list", 1)["threadId"] == "branch"
             key("Escape")
         wait(lambda: not window(title), "dialog close")
         main.set_input_focus(X.RevertToParent, X.CurrentTime)
@@ -298,6 +315,10 @@ def exercise(app, screen, home):
         dict(type="mention", name="src/print.rs", path=str(home / "src/print.rs")),
     ]
     assert dialog("status", "Codex status") > empty_height  # expanded token table
+    dialog("mcp", "Codex tools")
+    dialog("apps", "Codex tools")
+    dialog("terminals", "Background terminals")
+    assert not seen("mcpServer/tool/call") and not seen("thread/backgroundTerminals/terminate")
     assert len(seen("turn/start")) == 1
 
     # A match count alone can pass while a newly expanded TextView clips
@@ -477,4 +498,4 @@ if __name__ == "__main__":
     else:
         with tempfile.TemporaryDirectory(prefix="native-gtk-") as tmp:
             run(Path(sys.argv[1]).resolve(strict=True), Path(tmp))
-        print("PASS fork, status, mentions, skills, log search, concurrent chats, queue, questions, drafts, Stop and goal limits")
+        print("PASS fork, status, mentions, skills, tools, apps, terminals, log search, concurrent chats, queue, questions, drafts, Stop and goal limits")

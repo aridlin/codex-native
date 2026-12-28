@@ -47,11 +47,34 @@ impl Target {
     }
 }
 
+// A fork copies a prefix of a saved thread. The text for editing stays in
+// memory and is only placed into the new editor once the child is verified.
+#[derive(Clone, Debug)]
+pub(crate) enum Boundary {
+    End,
+    Before { turn: String, draft: String },
+    Through(String),
+}
+impl Boundary {
+    fn apply(&self, params: &mut Value) -> Option<()> {
+        let (key, turn) = match self {
+            Self::End => return Some(()),
+            Self::Before { turn, .. } => ("beforeTurnId", turn),
+            Self::Through(turn) => ("lastTurnId", turn),
+        };
+        if !inbox::valid_id(turn) {
+            return None;
+        }
+        params[key] = json!(turn);
+        Some(())
+    }
+}
+
 #[derive(Clone, Debug)]
 enum Edit {
     Rename(String),
-    Branch(String),
-    Fork(String, Reviewer),
+    Branch(String, Boundary),
+    Fork(String, Reviewer, Boundary),
     NameBranch(String),
     Archive,
     Restore,
@@ -71,19 +94,20 @@ impl Request {
             {
                 Some(("thread/name/set", json!({"threadId":id,"name":name.trim()})))
             }
-            Edit::Branch(name) if !self.target.archived && valid_name(name) => {
+            Edit::Branch(name, _) if !self.target.archived && valid_name(name) => {
                 // The sidebar status can be stale, e.g. after a turn from the phone.
                 Some(("thread/read", json!({"threadId":id,"includeTurns":false})))
             }
-            Edit::Fork(name, reviewer) if !self.target.archived && valid_name(name) => Some((
-                "thread/fork",
-                json!({
+            Edit::Fork(name, reviewer, at) if !self.target.archived && valid_name(name) => {
+                let mut params = json!({
                     "threadId":id, "ephemeral":false, "excludeTurns":true,
                     "deferGoalContinuation":true, "sandbox":"read-only",
                     "approvalPolicy":"on-request", "approvalsReviewer":reviewer.wire(),
                     "config":{"features.default_mode_request_user_input":true}
-                }),
-            )),
+                });
+                at.apply(&mut params)?;
+                Some(("thread/fork", params))
+            }
             Edit::Archive if !self.target.archived => {
                 Some(("thread/archive", json!({"threadId":id})))
             }
@@ -150,6 +174,7 @@ fn confirmed_fork<'a>(target: &Target, result: &'a Value, reviewer: Reviewer) ->
 
 #[derive(Clone)]
 enum Op {
+    Message(String, Boundary),
     View(bool),
     Pin {
         login: u64,
@@ -165,6 +190,9 @@ enum Op {
 pub struct Action(Op);
 fn dispatch(tx: &Sender, op: Op) {
     emit(tx, Event::Manage(Action(op)));
+}
+pub(crate) fn branch_message(tx: &Sender, source: String, at: Boundary) {
+    dispatch(tx, Op::Message(source, at));
 }
 
 pub fn toggle(tx: &Sender) -> gtk::ToggleButton {
@@ -352,7 +380,7 @@ pub fn row_menu(
                     &list,
                     &tx,
                     "Branch into new chat…",
-                    ask(Edit::Branch(branch_name(&target.name))),
+                    ask(Edit::Branch(branch_name(&target.name), Boundary::End)),
                 );
                 menu_item(&menu, &list, &tx, "Archive…", ask(Edit::Archive));
             }
@@ -388,7 +416,17 @@ fn dialog(parent: &gtk::ApplicationWindow, tx: &Sender, request: Request, row: &
             "SAVE",
             "Choose a name for this conversation.",
         ),
-        Edit::Branch(_) | Edit::Fork(..) => (
+        Edit::Branch(_, Boundary::Before { .. }) => (
+            "Edit in new chat",
+            "EDIT",
+            "Keep the history before this turn and put your text in a new draft. Reattach any files you need. The original chat and draft stay intact. The same folder opens read-only with Browser off. Nothing is sent.",
+        ),
+        Edit::Branch(_, Boundary::Through(_)) => (
+            "Branch from this turn",
+            "BRANCH",
+            "Copy the conversation through this turn, leaving later messages and drafts in the original chat. Both chats share the same files. The branch opens read-only with Browser off. No prompt runs.",
+        ),
+        Edit::Branch(..) | Edit::Fork(..) => (
             "Branch into new chat",
             "BRANCH",
             "Copy the saved conversation into a new chat in the same folder. Files stay shared and drafts stay in their original chats. The branch opens read-only with Browser off. No prompt runs.",
@@ -447,9 +485,9 @@ fn dialog(parent: &gtk::ApplicationWindow, tx: &Sender, request: Request, row: &
     );
     let cancel = gtk::Button::new();
     press::key(&cancel, &ui::label("CANCEL", "action"), press::Style::Key);
-    let entry = if matches!(request.edit, Edit::Rename(_) | Edit::Branch(_)) {
+    let entry = if matches!(request.edit, Edit::Rename(_) | Edit::Branch(..)) {
         let field = gtk::Entry::new();
-        let branch = matches!(request.edit, Edit::Branch(_));
+        let branch = matches!(request.edit, Edit::Branch(..));
         if branch {
             body.append(&ui::label("NEW CHAT NAME", "section"));
         }
@@ -465,7 +503,7 @@ fn dialog(parent: &gtk::ApplicationWindow, tx: &Sender, request: Request, row: &
             }
         });
         field.set_text(match &request.edit {
-            Edit::Branch(name) => name,
+            Edit::Branch(name, _) => name,
             _ => &request.target.name,
         });
         body.append(&press::plate(&field, &field, press::Style::Field));
@@ -513,11 +551,11 @@ fn dialog(parent: &gtk::ApplicationWindow, tx: &Sender, request: Request, row: &
         let mut request = request.clone();
         if let Some(entry) = &entry {
             let name = entry.text().trim().to_owned();
-            request.edit = if matches!(request.edit, Edit::Branch(_)) {
-                Edit::Branch(name)
+            if let Edit::Branch(title, _) = &mut request.edit {
+                *title = name;
             } else {
-                Edit::Rename(name)
-            };
+                request.edit = Edit::Rename(name);
+            }
         }
         button.set_sensitive(false);
         win.close();
@@ -535,6 +573,10 @@ impl Client {
     }
 
     pub fn branch_open_chat(&mut self) {
+        self.branch_at(Boundary::End);
+    }
+
+    fn branch_at(&mut self, at: Boundary) {
         let Some(target) = self
             .active
             .id
@@ -549,12 +591,12 @@ impl Client {
             );
             return;
         };
-        let edit = Edit::Branch(branch_name(&target.name));
+        let edit = Edit::Branch(branch_name(&target.name), at);
         self.manage(Action(Op::Ask(Request { target, edit })));
     }
     pub fn branching_current(&self) -> bool {
         self.management_request().is_some_and(|r| {
-            matches!(r.edit, Edit::Branch(_) | Edit::Fork(..)) && self.current_target(&r.target)
+            matches!(r.edit, Edit::Branch(..) | Edit::Fork(..)) && self.current_target(&r.target)
         })
     }
 
@@ -630,6 +672,12 @@ impl Client {
     }
 
     pub fn manage(&mut self, Action(op): Action) {
+        if let Op::Message(source, at) = op {
+            if !self.web.active && self.active.id.as_ref() == Some(&source) {
+                self.branch_at(at);
+            }
+            return;
+        }
         if let Op::Pin {
             login,
             web,
@@ -666,7 +714,8 @@ impl Client {
             }
             return;
         }
-        let branch = matches!(&op, Op::Ask(r) | Op::Commit(r) if matches!(r.edit, Edit::Branch(_)));
+        let branch =
+            matches!(&op, Op::Ask(r) | Op::Commit(r) if matches!(r.edit, Edit::Branch(..)));
         if !self.ready
             || (self.active.phase != Phase::Idle && !(branch && self.can_navigate()))
             || self.web.pending == Some(chat::Action::Send)
@@ -686,7 +735,7 @@ impl Client {
             return;
         }
         let target = match &op {
-            Op::Pin { .. } => unreachable!(),
+            Op::Pin { .. } | Op::Message(..) => unreachable!(),
             Op::View(archived) => {
                 if *archived != self.ui.archive.is_active() || self.inbox.archived == *archived {
                     return;
@@ -782,7 +831,7 @@ impl Client {
                 );
                 return;
             }
-            if matches!(req.edit, Edit::Branch(_) | Edit::Fork(..))
+            if matches!(req.edit, Edit::Branch(..) | Edit::Fork(..))
                 && matches!(reply["error"]["code"].as_i64(), Some(-32601 | -32602))
             {
                 self.ui.message("This Codex backend does not support safe branching. Update Codex and try again.", true);
@@ -797,7 +846,7 @@ impl Client {
         let current = self.current_target(&req.target);
         let id = &req.target.id;
         let message = match &req.edit {
-            Edit::Branch(name) => {
+            Edit::Branch(name, at) => {
                 if self.branch_busy(&req.target) {
                     self.ui.message(BUSY, true);
                     return;
@@ -815,7 +864,7 @@ impl Client {
                 }
                 let fork = Request {
                     target: req.target,
-                    edit: Edit::Fork(name.clone(), self.ui.reviewer()),
+                    edit: Edit::Fork(name.clone(), self.ui.reviewer(), at.clone()),
                 };
                 if let Some((method, params)) = fork.rpc() {
                     self.ui.message("Creating branch…", false);
@@ -823,8 +872,8 @@ impl Client {
                 }
                 return;
             }
-            Edit::Fork(name, reviewer) => {
-                self.open_branch(&req.target, name, *reviewer, &reply["result"]);
+            Edit::Fork(name, reviewer, at) => {
+                self.open_branch(&req.target, name, *reviewer, at, &reply["result"]);
                 return;
             }
             Edit::Rename(name) | Edit::NameBranch(name) => {
@@ -867,7 +916,14 @@ impl Client {
         self.ui.message(message, false);
     }
 
-    fn open_branch(&mut self, source: &Target, name: &str, reviewer: Reviewer, result: &Value) {
+    fn open_branch(
+        &mut self,
+        source: &Target,
+        name: &str,
+        reviewer: Reviewer,
+        at: &Boundary,
+        result: &Value,
+    ) {
         let Some(row) = confirmed_fork(source, result, reviewer) else {
             self.list(false);
             self.ui.message(
@@ -892,6 +948,17 @@ impl Client {
             self.active.active_model = string(&result["model"]).to_owned();
             self.ui.mode.set_selected(0);
             self.ui.browser.set_active(false);
+            if let Boundary::Before { draft, .. } = at
+                && !self.draft_present()
+            {
+                let buffer = self.ui.prompt.buffer();
+                buffer.begin_irreversible_action();
+                buffer.set_text(draft);
+                buffer.end_irreversible_action();
+                buffer.place_cursor(&buffer.end_iter());
+                self.ui.prompt.grab_focus();
+                self.ui.prompt.scroll_mark_onscreen(&buffer.get_insert());
+            }
         }
         // A normal fork has the same preview as its source and no name.
         if let Some(target) = Target::new(self.login, false, row) {
@@ -959,7 +1026,7 @@ mod tests {
     fn branch_checks_live_state_then_forks_by_id_without_starting_work() {
         let name = branch_name("One\n");
         assert_eq!(name, "Branch · One");
-        let read = Edit::Branch(name.clone());
+        let read = Edit::Branch(name.clone(), Boundary::End);
         assert!(request(read.clone(), true).rpc().is_none());
         assert_eq!(
             request(read, false).rpc(),
@@ -969,7 +1036,7 @@ mod tests {
             ))
         );
         for reviewer in [Reviewer::Automatic, Reviewer::Manual] {
-            let fork = Edit::Fork(name.clone(), reviewer);
+            let fork = Edit::Fork(name.clone(), reviewer, Boundary::End);
             assert!(request(fork.clone(), true).rpc().is_none());
             let (method, args) = request(fork, false).rpc().unwrap();
             assert_eq!(method, "thread/fork");
@@ -986,9 +1053,31 @@ mod tests {
                 "input",
                 "dynamicTools",
                 "developerInstructions",
+                "beforeTurnId",
+                "lastTurnId",
             ] {
                 assert!(args.get(key).is_none());
             }
+        }
+    }
+
+    #[test]
+    fn message_forks_only_send_one_turn_boundary_and_never_draft_text() {
+        let branch = |at| request(Edit::Fork("New".into(), Reviewer::Automatic, at), false).rpc();
+        let edit = |id: &str| Boundary::Before {
+            turn: id.to_owned(),
+            draft: "local draft".into(),
+        };
+        assert!(branch(edit("")).is_none());
+        assert!(branch(Boundary::Through("bad id".into())).is_none());
+        for (at, key) in [
+            (edit("t2"), "beforeTurnId"),
+            (Boundary::Through("t2".into()), "lastTurnId"),
+        ] {
+            let (method, mut p) = branch(at).unwrap();
+            assert_eq!(method, "thread/fork");
+            assert_eq!(p.as_object_mut().unwrap().remove(key).unwrap(), "t2");
+            assert_eq!(p, branch(Boundary::End).unwrap().1);
         }
     }
 

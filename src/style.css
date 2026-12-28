@@ -145,15 +145,21 @@ button.unread-task:hover {background:#57371e;}
 button.unread-task label {color:#ffb36b; font-weight:700;}
 .slash-palette {padding:8px; background:#092c1a; border:1px solid #33724d; border-left:3px solid #50b967;}
 .slash-palette > label {padding:3px 8px 7px; color:#abcbab;}
-.slash-palette > button {padding:2px 9px;min-height:23px;}
-.slash-palette > button.highlight {background:#86ee76;}
-.slash-palette > button.highlight label {color:#031c10;}
-.slash-palette > button:hover {background:#155835;}
-.slash-palette > button:hover label {color:#f4f1d9;}
+.slash-palette button {padding:2px 9px;min-height:23px;}
+.slash-palette button.highlight {background:#86ee76;}
+.slash-palette button.highlight label {color:#031c10;}
+.slash-palette button:hover {background:#155835;}
+.slash-palette button:hover label {color:#f4f1d9;}
 .questions checkbutton radio,.questions checkbutton check {background:#031c10;border:1px solid #489756;color:#031c10;box-shadow:none;}
 .questions checkbutton:checked radio,.questions checkbutton:checked check {background:#86ee76;border-color:#86ee76;}
 .suggestions > button {padding:3px 9px;}
 .suggestions > button .section {font-size:13px;}
+button.tool-group,button.catalog-tool {background:#0b321f; border-left:2px solid #267443; padding:8px 10px;}
+button.tool-group:hover,button.catalog-tool:hover,button.tool-group:focus-visible,button.catalog-tool:focus-visible {background:#155835;border-color:#86ee76;}
+button.tool-group.picked {background:#86ee76;}
+button.tool-group.picked label {color:#031c10;}
+button.catalog-tool:disabled label {color:#91ae97;opacity:1;}
+.catalog-note {background:#031c10; padding:2px 6px;}
 
 button.goal-switch {padding: 3px 6px;}
 button.goal-switch .goal-status {font-size:12px; font-weight:700;}

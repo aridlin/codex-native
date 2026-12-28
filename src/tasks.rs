@@ -37,6 +37,8 @@ impl Request {
             self,
             Self::Image(..)
                 | Self::Goal(_)
+                | Self::Terminals(_)
+                | Self::Tools(_)
                 | Self::Suggest(..)
                 | Self::Attach
                 | Self::PreparePlan(_)
@@ -176,6 +178,8 @@ impl Client {
         }
         self.active.browser.reset();
         self.active.goal.reset();
+        self.active.terminals.reset();
+        self.active.tools.reset();
         self.retire_requests(page);
     }
     pub fn change_account(&mut self) {
@@ -328,6 +332,8 @@ impl Client {
                 for key in self.tasks.pages.keys().copied().collect::<Vec<_>>() {
                     self.with_hidden(key, |c| {
                         c.active.goal.reset();
+                        c.active.terminals.reset();
+                        c.active.tools.reset();
                         c.active.browser.reset();
                         c.finish();
                         c.ui.message("Codex disconnected.", true);
@@ -376,6 +382,8 @@ impl Client {
         !self.active.retain(&self.ui.page)
     }
     fn enter_page(&mut self, mut target: Hidden, keep_current: bool) {
+        self.active.terminals.reset();
+        self.active.tools.reset();
         self.ui.preview.leave_workspace();
         self.ui.suggestions.reset();
         let key = self.active.tx.page;
@@ -601,10 +609,16 @@ impl Client {
             let n = rows.iter().take_while(|r| r["pinned"] == true).count();
             rows.insert(n, row);
         };
+        for row in self.drafts.empty_rows() {
+            include(row);
+        }
         for slot in self.tasks.pages.values() {
             include(slot.row());
         }
-        if self.active.id.is_some() && self.active.phase != Phase::Idle {
+        if self.active.id.is_some()
+            && (self.active.phase != Phase::Idle
+                || (crate::drafts::Drafts::empty_thread(self) && crate::drafts::Drafts::live(self)))
+        {
             include(
                 json!({"id":self.active.id,"name":self.ui.title.text().as_str(),"cwd":self.active.path}),
             );
@@ -706,6 +720,7 @@ impl Client {
         });
         self.ui.folder.set_tooltip_text(Some(&self.active.path));
         self.ui.show_chat(true);
+        self.active.log.bind_thread(&self.active.id);
         self.active
             .log
             .context(Some(&self.active.path), &self.active.tx);

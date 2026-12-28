@@ -88,6 +88,9 @@ fn generated(text: &str) -> bool {
         "<turn_aborted>",
         "<system-reminder>",
         "<proposed_plan>",
+        "<send_user_message_question_reply>",
+        "<user_message_question_reply>",
+        "<goal_objective>",
         "# AGENTS.md instructions for ",
     ]
     .iter()
@@ -155,6 +158,27 @@ fn user_text(item: &Value) -> Option<String> {
         result.push_str(plain);
     }
     (!result.is_empty()).then_some(result)
+}
+
+// Branches have turn boundaries, not item boundaries. A steering message is
+// part of an existing turn and must never be treated as its opening prompt.
+pub(crate) fn edit_text(item: &Value) -> Option<String> {
+    if item["type"] != "userMessage" {
+        return None;
+    }
+    let text = user_text(item)?;
+    editable(&text).then_some(text)
+}
+
+pub(crate) fn editable(text: &str) -> bool {
+    !text.trim().is_empty()
+        && text.len() <= SINGLE
+        && !text.contains('\0')
+        && !generated(text)
+        && !text.contains("<codex-file>")
+        && !text
+            .trim_start()
+            .starts_with("# Files mentioned by the user:")
 }
 
 struct Draft {
@@ -427,6 +451,20 @@ mod tests {
         ] {
             assert!(user_text(&user(auto)).is_none());
         }
+    }
+
+    #[test]
+    fn edits_only_reuse_visible_prompt_text() {
+        let msg = "  Keep spacing\n  and Unicode żółw  ";
+        let mut item = user(&format!("{msg}\n\n<codex-file>\nprivate"));
+        assert_eq!(edit_text(&item).as_deref(), Some(msg));
+        item["type"] = "steeringUserMessage".into();
+        assert!(edit_text(&item).is_none());
+        assert!(!editable("PLEASE IMPLEMENT THIS PLAN:\nproposal"));
+        assert!(!editable("  <send_user_message_question_reply>answer"));
+        assert!(!editable("  # Files mentioned by the user:\nfile"));
+        assert!(!editable("bad\0draft"));
+        assert!(!editable(&"x".repeat(SINGLE + 1)));
     }
 
     #[test]

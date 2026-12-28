@@ -20,6 +20,7 @@ const END: &str = "\n</codex-file>";
 
 enum Payload {
     Skill,
+    App,
     Image,
     Paste(String),
     Text(String),
@@ -144,7 +145,7 @@ impl File {
 
     fn current(&self) -> bool {
         let Some(expected) = &self.version else {
-            return self.path.is_empty() || matches!(self.payload, Payload::Skill);
+            return self.path.is_empty() || matches!(self.payload, Payload::Skill | Payload::App);
         };
         let path = Path::new(&self.path);
         path.canonicalize().is_ok_and(|p| p == path)
@@ -167,6 +168,7 @@ impl File {
             Payload::Text(_) => "TEXT",
             Payload::Local => "PATH",
             Payload::Skill => "SKILL",
+            Payload::App => "APP",
         }
     }
     fn label(&self) -> String {
@@ -178,12 +180,14 @@ impl File {
             Payload::Text(_) => "Send UTF-8 text with this message",
             Payload::Local => "Share the local path only. Codex needs permission to read the file.",
             Payload::Skill => "Use this installed skill for the message.",
+            Payload::App => "Mention this connected app in the message.",
         };
         format!("{note}\n{}", self.path).trim().to_owned()
     }
     fn add(&self, input: &mut Vec<Value>) {
         match &self.payload {
             Payload::Skill => input.push(json!({"type":"skill","name":self.name,"path":self.path})),
+            Payload::App => input.push(json!({"type":"mention","name":self.name,"path":self.path})),
             Payload::Image => input.push(json!({"type":"localImage","path":self.path})),
             Payload::Paste(url) => input.push(json!({"type":"image","url":url})),
             payload => {
@@ -247,6 +251,16 @@ pub fn history(content: &Value) -> (String, Vec<String>) {
                 "SKILL  {}",
                 piece["name"].as_str().unwrap_or_default()
             )),
+            "mention"
+                if piece["path"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("app://")) =>
+            {
+                files.push(format!(
+                    "APP  {}",
+                    piece["name"].as_str().unwrap_or_default()
+                ))
+            }
             "mention" if crate::suggestions::inline(&parts, piece) => {}
             "audio" | "localAudio" => files.push("Audio".into()),
             _ => files.push(piece["name"].as_str().unwrap_or("Attachment").to_owned()),
@@ -752,13 +766,19 @@ impl Attachments {
         self.0.load(Source::Workspace(file));
     }
     pub fn skill(&self, name: &str, path: &str) -> bool {
+        self.tag(name, path, Payload::Skill)
+    }
+    pub fn app(&self, name: &str, id: &str) -> bool {
+        self.tag(name, &format!("app://{id}"), Payload::App)
+    }
+    fn tag(&self, name: &str, path: &str, payload: Payload) -> bool {
         if !self.0.enabled.get() || self.pending() {
             return false;
         }
         let mut files = self.0.files.borrow_mut();
         if files
             .iter()
-            .any(|f| matches!(f.payload, Payload::Skill) && f.path == path)
+            .any(|f| matches!(f.payload, Payload::Skill | Payload::App) && f.path == path)
         {
             return true;
         }
@@ -766,7 +786,7 @@ impl Attachments {
             drop(files);
             self.0
                 .error
-                .replace(Some("Maximum 16 files and skills per message".into()));
+                .replace(Some("Maximum 16 attachments per message".into()));
             self.0.render();
             return false;
         }
@@ -774,7 +794,7 @@ impl Attachments {
             name: name.into(),
             path: path.into(),
             size: 0,
-            payload: Payload::Skill,
+            payload,
             version: None,
             stale: false,
         });
@@ -881,7 +901,7 @@ impl Attachments {
             .borrow()
             .iter()
             .filter(|f| {
-                !matches!(f.payload, Payload::Skill)
+                !matches!(f.payload, Payload::Skill | Payload::App)
                     && Path::new(&f.path).is_absolute()
                     && !f.stale
                     && f.current()
@@ -901,6 +921,28 @@ impl Attachments {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn app_tags_are_structured_mentions_and_have_no_file_contents() {
+        let tag = File {
+            name: "Paper".into(),
+            path: "app://paper-demo".into(),
+            payload: Payload::App,
+            size: 0,
+            version: None,
+            stale: false,
+        };
+        assert!(tag.current());
+        let mut input = vec![json!({"type":"text","text":"@Paper please help"})];
+        tag.add(&mut input);
+        assert_eq!(
+            input[1],
+            json!({"type":"mention","path":"app://paper-demo","name":"Paper"})
+        );
+        assert_eq!(
+            history(&json!(input)),
+            ("@Paper please help".into(), vec!["APP  Paper".into()])
+        );
+    }
     #[test]
     fn desktop_uri_lists_preserve_escaped_paths() {
         let files = uri_files(

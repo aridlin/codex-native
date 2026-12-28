@@ -665,6 +665,7 @@ impl Client {
         self.active.turn = Some(id.into());
         self.active.incoming = false;
         self.ui.show_chat(true);
+        self.active.log.bind_thread(&self.active.id);
         self.active
             .log
             .context(Some(&self.active.path), &self.active.tx);

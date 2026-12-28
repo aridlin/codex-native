@@ -16,7 +16,9 @@ mod status;
 mod suggestions;
 mod task_menu;
 mod tasks;
+mod terminals;
 mod tool_log;
+mod tools;
 mod turn_view;
 use alerts::Alert;
 mod attachments;
@@ -92,6 +94,8 @@ enum Event {
     ChoosePreview,
     Explore,
     Goal(goal::Action),
+    Terminals(terminals::Action),
+    Tools(tools::Action),
     AttachWorkspace(explorer::Selection),
     HistorySearch,
     HistoryHit(String, String),
@@ -135,6 +139,8 @@ fn emit(tx: &Sender, e: Event) {
         Event::Edit
             | Event::Suggest(_)
             | Event::Goal(_)
+            | Event::Terminals(_)
+            | Event::Tools(_)
             | Event::CodeReview(_)
             | Event::AttachWorkspace(_)
             | Event::ShowPlan
@@ -166,6 +172,8 @@ fn emit(tx: &Sender, e: Event) {
 }
 enum Request {
     Goal(goal::Op),
+    Terminals(terminals::Request),
+    Tools(tools::Request),
     ConfigureReview,
     StartReview,
     Pins(u64, u64),
@@ -205,6 +213,8 @@ enum Phase {
 }
 struct Conversation {
     goal: goal::State,
+    terminals: terminals::State,
+    tools: tools::State,
     code_review: Option<code_review::Job>,
     review_roots: HashSet<String>,
     tx: Sender,
@@ -241,6 +251,8 @@ impl Conversation {
         let path = String::new();
         Self {
             goal: goal::State::default(),
+            terminals: Default::default(),
+            tools: Default::default(),
             code_review: None,
             review_roots: HashSet::new(),
             receipts,
@@ -473,6 +485,8 @@ impl Client {
         self.active.review_roots.clear();
         self.active.code_review = None;
         self.active.goal.reset();
+        self.active.terminals.reset();
+        self.active.tools.reset();
         self.ui.recall.reset();
         if self.foreground {
             self.ui.preview.leave_workspace();
@@ -598,6 +612,18 @@ impl Client {
             Command::Skills => {
                 self.ui.prompt.grab_focus();
                 self.ui.prompt.buffer().set_text("$");
+            }
+            Command::Terminals => {
+                self.ui.prompt.buffer().set_text("");
+                self.terminals_open();
+            }
+            Command::Mcp | Command::Apps => {
+                self.ui.prompt.buffer().set_text("");
+                self.tools_open(if cmd == Command::Apps {
+                    tools::Kind::Apps
+                } else {
+                    tools::Kind::Mcp
+                });
             }
             Command::Status => {
                 self.ui.prompt.buffer().set_text("");
@@ -839,6 +865,7 @@ impl Client {
         self.active.turn = Some(id.into());
         self.active.phase = Phase::Running;
         self.ui.show_chat(true);
+        self.active.log.bind_thread(&self.active.id);
         self.active
             .log
             .context(Some(&self.active.path), &self.active.tx);
@@ -1082,6 +1109,8 @@ impl Client {
     fn event(&mut self, e: Event) {
         match e {
             Event::Goal(action) => self.goal_action(action),
+            Event::Terminals(action) => self.terminals_action(action),
+            Event::Tools(action) => self.tools_action(action),
             Event::CodeReview(action) => self.code_review_action(action),
             Event::Viewed => self.viewed(),
             Event::Chat(input) => self.chat_input(input),
@@ -1244,6 +1273,8 @@ impl Client {
             }
             Event::Offline => {
                 self.active.goal.reset();
+                self.active.terminals.reset();
+                self.active.tools.reset();
                 self.ui.history_search.reset();
                 self.active.browser.reset();
                 self.ui.remote.offline();
@@ -1270,7 +1301,17 @@ impl Client {
                 self.goal_open(String::new());
             }
             Event::Send if self.active.phase == Phase::Running => {
-                self.flow_action(flow::Action::Steer)
+                use commands::Command;
+                if self.foreground
+                    && self.ready
+                    && !self.web.active
+                    && let Some(cmd @ (Command::Terminals | Command::Apps | Command::Mcp)) =
+                        commands::parse(&content(&self.ui.prompt))
+                {
+                    self.command(cmd);
+                } else {
+                    self.flow_action(flow::Action::Steer)
+                }
             }
             Event::Send => self.send(),
             Event::RunCommand(name) => {
@@ -1398,6 +1439,12 @@ impl Client {
         self.sync();
     }
     fn response(&mut self, req: Request, v: &Value) {
+        if let Request::Terminals(op) = req {
+            return self.terminals_reply(op, v);
+        }
+        if let Request::Tools(op) = req {
+            return self.tools_reply(op, v);
+        }
         if let Request::Goal(op) = req {
             return self.goal_reply(op, v);
         }
@@ -1532,6 +1579,8 @@ impl Client {
         let r = &v["result"];
         match req {
             Request::Goal(_)
+            | Request::Terminals(_)
+            | Request::Tools(_)
             | Request::Locate(..)
             | Request::Suggest(..)
             | Request::HistorySearch(..)
