@@ -17,7 +17,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("/artifacts", "Find and save files from this chat"),
     ("/prompts", "Save and reuse prompts in your draft"),
     ("/drafts", "Return to an unsent message"),
-    ("/export", "Save this Codex chat as Markdown"),
+    ("/export", "Save this Codex chat as Markdown or PDF"),
     ("/sections", "Organize and filter Codex chats"),
     ("/manage", "Select chats to mark, archive or restore"),
     ("/skills", "Choose an installed skill"),

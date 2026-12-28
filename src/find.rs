@@ -86,7 +86,7 @@ struct Page {
 // never replace a rich-text label's markup with its plain displayed text.
 enum Mark {
     Label(gtk::Label, Option<pango::AttrList>, Option<gtk::Expander>),
-    Code(gtk::TextBuffer, gtk::TextTag),
+    Code(gtk::TextBuffer, gtk::TextTag, Option<gtk::ScrolledWindow>),
     Tool(Option<Box<Mark>>, Option<gtk::Expander>),
 }
 impl Drop for Mark {
@@ -103,7 +103,12 @@ impl Drop for Mark {
                     expander.set_expanded(false);
                 }
             }
-            Self::Code(buffer, tag) => buffer.tag_table().remove(tag),
+            Self::Code(buffer, tag, opened) => {
+                buffer.tag_table().remove(tag);
+                if let Some(scroll) = opened {
+                    crate::transcript::code::restore(scroll);
+                }
+            }
             Self::Tool(mark, opened) => {
                 mark.take();
                 if let Some(e) = opened {
@@ -155,7 +160,7 @@ impl Target {
                     &b.iter_at_offset(span.start),
                     &b.iter_at_offset(span.end),
                 );
-                Mark::Code(b, tag)
+                Mark::Code(b, tag, crate::transcript::code::reveal(view))
             }
         }
     }

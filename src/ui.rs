@@ -54,6 +54,7 @@ pub struct Ui {
 pub struct Page {
     pub flow: crate::flow::Controls,
     pub hero: gtk::Overlay,
+    pub last_chat: gtk::Button,
     pub panel: gtk::Overlay,
     pub col: gtk::Box,
     pub action: gtk::Label,
@@ -373,7 +374,7 @@ impl Ui {
             ("Sections  ·  Ctrl Shift O", || {
                 Event::Sections(crate::sections::Action::Open)
             }),
-            ("Export chat to Markdown…", || Event::ShowExport),
+            ("Export chat to Markdown or PDF…", || Event::ShowExport),
             ("Chat files  ·  Ctrl Shift J", || Event::ChatFiles),
             ("Select chats…  ·  F8", crate::management::batch::open),
         ] {
@@ -950,7 +951,15 @@ impl Page {
         let hero_name = label("CODEX", "display");
         hero_body.append(&hero_name);
         let (segments, code_choice, switch) = switcher(tx);
-        hero_body.append(&segments);
+        let launch = gtk::Box::new(H, 12);
+        launch.append(&segments);
+        let last_chat = gtk::Button::with_label("←  Last chat");
+        last_chat.set_visible(false);
+        last_chat.add_css_class("last-chat");
+        last_chat.set_tooltip_text(Some("Return to the previous Codex chat  ·  Alt ←"));
+        on(&last_chat, tx, || Event::Travel(true));
+        launch.append(&last_chat);
+        hero_body.append(&launch);
         let hero = plate(&hero_body, &hero_body, Style::Hero);
         col.append(&hero);
         let meta = gtk::Box::new(H, 7);
@@ -1430,6 +1439,7 @@ impl Page {
         Self {
             flow,
             hero,
+            last_chat,
             panel,
             col,
             action,

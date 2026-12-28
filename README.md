@@ -51,7 +51,7 @@ Click the green project strip before sending to work in a particular folder. Use
 | Find an unsent draft | Ctrl Shift D or `/drafts` |
 | Save, edit or reuse a prompt | F6 or `/prompts` |
 | Filter or organize Codex chats | Ctrl Shift O or `/sections` |
-| Export a Codex or ChatGPT chat | Recent → ••• → Export chat to Markdown, or `/export` in Codex |
+| Export a Codex or ChatGPT chat | Recent → ••• → Export chat to Markdown or PDF, or `/export` in Codex |
 | Focus a question | Ctrl Shift A |
 | Review pending and deferred requests or see Auto review decisions | F7 or `/approvals` |
 | Reconnect when offline | Ctrl Shift L |
@@ -191,6 +191,12 @@ You can return to a conversation while a sidebar filter hides it. Unsent drafts 
 
 ![Returning to an earlier chapter with the draft restored and new results still orange](screenshots/visits.png)
 
+**Last chat** on the New chat screen returns to the previous Codex conversation. To use it after a restart, turn on **Settings → Workspace storage → Remember last Codex chat** and save. You’ll still start on New chat. Click **Last chat** or press **Alt ←** to go back. Opening an earlier message keeps later results orange until you reach them.
+
+![Last chat beside the Codex and ChatGPT toggle on an 850 × 565 screen](screenshots/last-chat.png)
+
+This option starts off and requires a verified ChatGPT user and workspace. On a normal close the app saves one Codex thread ID, a hashed message reference and scroll measurements under `$XDG_STATE_HOME/codex-native/last-chat`. Turning the option off deletes that saved visit. Draft recovery is a separate choice. No messages, file paths or ChatGPT conversations go into the saved visit.
+
 ### Revisit alerts
 
 To silence desktop banners from a single conversation, right-click its row or open **⋮ → Mute chat**. The crossed-out bell marks a muted chat. Choose **Unmute chat** to restore its banners. For the open conversation you can also press **F1** and type `mute`. Unread results still turn orange, and the requests remain in Activity.
@@ -225,11 +231,13 @@ The Codex app server stores section membership and ordering. The filter belongs 
 
 ### Export saved conversations
 
-Open **Recent → ••• → Export chat to Markdown** or search for **Export** with F1. Check the Markdown preview before choosing **Copy** or **Save as**.
+Open **Recent → ••• → Export chat to Markdown or PDF** or search for **Export** with F1. Review the text, then choose **Copy** for Markdown on the clipboard, **Save MD** for a text file or **Save PDF** for a searchable A4 document.
+
+The client lays out the PDF locally using Cairo and Pango. It numbers the pages and styles headings, prompts and code. Links stay as text. Some Markdown formatting stays literal. PDF export supports up to 1,000 pages, 32 MiB of output and 64 KiB per input line.
 
 For an idle Codex chat you can also use **/export**. The client requests saved turns, including older pages you have not scrolled to, up to 10,000 turns or 8 MiB. Drafts, hidden records and native attachment payloads are omitted. Tool details are off by default. Review the text for private information before sharing it, particularly if you include commands, paths and output.
 
-![Preview of a saved Markdown conversation](screenshots/export.png)
+![Codex export with a searchable PDF saved from the preview](screenshots/export.png)
 
 For ChatGPT, export uses the visible messages in your imported conversation branch or the copy already loaded in this session. It includes earlier messages outside the current view, up to 10,000 messages or 8 MiB. A session copy can be incomplete. The preview identifies the source. Drafts, hidden messages, images and file attachments stay out of the export. A title alone contains no messages to export.
 
@@ -325,7 +333,7 @@ Type `/` at the start of an idle Codex message. Filter by typing more letters. C
 | `/drafts` | Open unsent drafts and optional text recovery |
 | `/prompts` | Save and reuse message text and fill-in templates |
 | `/sections` | Manage Codex chat sections or filter Recent |
-| `/export` | Preview a saved Codex conversation as Markdown |
+| `/export` | Preview a saved Codex conversation and save Markdown or PDF |
 | `/skills` | Choose an enabled Codex skill for this message |
 | `/skillslist` | Search installed skills, attach one, or change which skills Codex can use |
 | `/mcp` | Search MCP servers and their tools |
@@ -568,9 +576,15 @@ Press **Ctrl F** in a PDF or use the magnifier beside the page number. **Enter**
 
 Search uses the PDF’s existing text layer and Poppler’s `pdftotext -tsv`. Scans without text need OCR first. Limits are 1 MiB of extracted text, 160,000 words and 12 MiB of intermediate data.
 
-With the PDF pane focused, use **Page Up** and **Page Down**, **Home** and **End**, or **Ctrl L** to enter a page number. Press **+** or **−** to zoom, **0** to fit the page, **W** to fit the width or **R** to rotate clockwise. Drag to pan. Zoom and rotation carry over to the next page. Zoom enlarges the existing 1,440-pixel rendering, so fine print may soften at high magnification.
+With the PDF pane focused, use **Page Up** and **Page Down**, **Home** and **End**, or **Ctrl L** to enter a page number. Press **+** or **−** to zoom, **0** to fit the page, **W** to fit the width or **R** to rotate clockwise. Drag to pan. Zoom and rotation carry over to the next page. Pages first appear at up to 1,440 pixels on the long edge. When zoom or display scaling calls for finer detail, the app renders a sharper copy in the background, up to 3,600 pixels and about nine megapixels. Your pan position and search highlights stay in place.
 
-Fenced code blocks offer copy and **Canvas** actions. Open a code block or press **Ctrl Shift C** to return to the last document or start a blank one. Edit text with syntax highlighting, undo, redo and Save As. This editor does not run code or synchronize to hosted ChatGPT Canvas.
+![Fine print and line pairs on a magnified PDF test page](screenshots/pdf-detail.png)
+
+Click the language or line count above a code block to fold or expand it. **Wrap** fits long lines to the chat width. **Ctrl F** temporarily opens a folded match. Closing Find restores the fold unless you changed it yourself. **Copy** and **Canvas** use the original source even if the block is wrapped or folded.
+
+![A wrapped command and a folded code sample on a laptop](screenshots/code-wrap.png)
+
+Open a code block in **Canvas** or press **Ctrl Shift C** to return to the last document or start a blank one. Edit text with syntax highlighting, undo, redo and Save As. This editor does not run code or synchronize to hosted ChatGPT Canvas.
 
 Click the line and column indicator in Canvas or press **Ctrl G** to jump to a line or an exact position such as `3:5`. Counting starts at one. Use **Ctrl ]** and **Ctrl [** to indent and outdent lines. Tab and Shift Tab also work with a selection. **Ctrl /** toggles line comments for supported source files. Each operation is a single undo step.
 
@@ -685,6 +699,8 @@ Once connected, open [**Remote → Devices**](screenshots/devices.png) to view p
 ## Implementation and verification
 
 The screenshots use synthetic conversations and local sample files on an offscreen display. The app icon is an original Dither Press terminal bubble. The installed launcher uses an SVG and portable windows embed multiple raster sizes.
+
+An isolated restart test compared the same transcript region pixel by pixel at 850 × 565 with a new result pending. PDF checks compared extracted text with sample Codex and ChatGPT messages, including Polish text, and tested cancellation during an account change. A synthetic PDF with 76 line pairs measured zoom detail at 250% and a separate check used a 2× display.
 
 Tests with the installed server and a local model checked the next model call after a live switch, restoration of the original settings on the next turn, rejection of incompatible changes and manual read state updates.
 

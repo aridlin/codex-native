@@ -1,6 +1,7 @@
 //! Codex exports read saved turns. ChatGPT exports use only text already in
 //! this session. Neither read sends a receipt, navigates or writes a file.
 mod markdown;
+mod pdf;
 use crate::{
     Client, Event, Phase, Request as Rpc, emit, icons,
     press::{self, Style},
@@ -56,6 +57,67 @@ fn markdown(view: &gtk::TextView) -> String {
     b.text(&a, &z, true).into()
 }
 
+#[derive(Clone, Copy)]
+enum Format {
+    Markdown,
+    Pdf,
+}
+
+impl Format {
+    async fn save(
+        self,
+        window: &gtk::Window,
+        preview: &gtk::TextView,
+        label: &gtk::Label,
+        web: bool,
+    ) -> Result<String, &'static str> {
+        let name = if web { "chatgpt-chat" } else { "codex-chat" };
+        let (title, ext) = match self {
+            Self::Markdown => ("Save Markdown", "md"),
+            Self::Pdf => ("Save PDF", "pdf"),
+        };
+        let dialog = gtk::FileDialog::builder()
+            .title(title)
+            .initial_name(format!("{name}.{ext}"))
+            .build();
+        let target = match dialog.save_future(Some(window)).await {
+            Ok(file) if file.is_native() && file.path().is_some() => file,
+            Ok(_) => return Err("Choose a local file."),
+            Err(e)
+                if e.matches(gtk::DialogError::Dismissed)
+                    || e.matches(gtk::DialogError::Cancelled) =>
+            {
+                return Ok("Save cancelled".into());
+            }
+            Err(_) => return Err("Could not open the file chooser."),
+        };
+        // Disconnecting or changing accounts closes the preview. Check after
+        // both the system chooser and a potentially lengthy PDF render.
+        if !window.is_visible() {
+            return Ok("Save cancelled".into());
+        }
+        let text = markdown(preview);
+        let (bytes, message) = match self {
+            Self::Markdown => (text.into_bytes(), "Markdown saved".into()),
+            Self::Pdf => {
+                label.set_text("Preparing PDF…");
+                let (bytes, pages) = pdf::render(window, text).await?;
+                let noun = if pages == 1 { "page" } else { "pages" };
+                (bytes, format!("PDF saved  ·  {pages} {noun}"))
+            }
+        };
+        if !window.is_visible() {
+            return Ok("Save cancelled".into());
+        }
+        let flags = gio::FileCreateFlags::PRIVATE | gio::FileCreateFlags::REPLACE_DESTINATION;
+        target
+            .replace_contents_future(bytes, None, false, flags)
+            .await
+            .map(|_| message)
+            .map_err(|_| "Could not save this file.")
+    }
+}
+
 impl Export {
     fn new(c: &mut Client, thread: Option<String>) -> Self {
         // Opening a local preview has no request to advance the serial.
@@ -84,9 +146,9 @@ impl Export {
         let head = gtk::Box::new(H, 12);
         head.append(&ui::label(
             if web {
-                "CHATGPT   /   MARKDOWN"
+                "CHATGPT   /   EXPORT"
             } else {
-                "EXPORT   /   MARKDOWN"
+                "CODEX   /   EXPORT"
             },
             "section",
         ));
@@ -151,7 +213,11 @@ impl Export {
         bottom.append(&status);
         let buttons = gtk::Box::new(H, 8);
         let copy = button("COPY", Style::Key);
-        let save = button("SAVE AS", Style::Primary);
+        let pdf = button("SAVE PDF", Style::Key);
+        pdf.set_tooltip_text(Some("Save the preview as searchable A4 pages"));
+        let save = button("SAVE MD", Style::Primary);
+        save.set_tooltip_text(Some("Save as Markdown"));
+        buttons.append(&pdf);
         buttons.append(&copy);
         buttons.append(&save);
         buttons.set_sensitive(false);
@@ -161,68 +227,36 @@ impl Export {
         copy.connect_clicked(move |b| {
             b.clipboard().set_text(&markdown(&reader));
             label.set_text("Copied Markdown");
+            label.set_tooltip_text(None);
         });
-        let (weak, reader, label, controls, option) = (
-            window.downgrade(),
-            preview.clone(),
-            status.clone(),
-            buttons.downgrade(),
-            tools.clone(),
-        );
-        save.connect_clicked(move |_| {
-            let (Some(w), Some(controls)) = (weak.upgrade(), controls.upgrade()) else {
-                return;
-            };
-            controls.set_sensitive(false);
-            let enabled = option.is_sensitive();
-            option.set_sensitive(false);
-            let (reader, label, option) = (reader.clone(), label.clone(), option.clone());
-            glib::MainContext::default().spawn_local(async move {
-                let dialog = gtk::FileDialog::builder()
-                    .title("Save Markdown")
-                    .initial_name(if web {
-                        "chatgpt-chat.md"
-                    } else {
-                        "codex-chat.md"
-                    })
-                    .build();
-                let result = dialog.save_future(Some(&w)).await;
-                // Disconnecting or changing accounts closes the preview,
-                // including while a desktop file chooser is outstanding.
-                if !w.is_visible() {
+        for (button, format) in [(save, Format::Markdown), (pdf, Format::Pdf)] {
+            let (weak, reader, label, controls, option) = (
+                window.downgrade(),
+                preview.clone(),
+                status.clone(),
+                buttons.downgrade(),
+                tools.clone(),
+            );
+            button.connect_clicked(move |_| {
+                let (Some(w), Some(controls)) = (weak.upgrade(), controls.upgrade()) else {
                     return;
-                }
-                let text = match result {
-                    Ok(target) if target.is_native() && target.path().is_some() => {
-                        let flags = gio::FileCreateFlags::PRIVATE
-                            | gio::FileCreateFlags::REPLACE_DESTINATION;
-                        match target
-                            .replace_contents_future(
-                                markdown(&reader).into_bytes(),
-                                None,
-                                false,
-                                flags,
-                            )
-                            .await
-                        {
-                            Ok(_) => "Markdown saved",
-                            Err(_) => "Could not save this file.",
-                        }
-                    }
-                    Ok(_) => "Choose a local file.",
-                    Err(e)
-                        if e.matches(gtk::DialogError::Dismissed)
-                            || e.matches(gtk::DialogError::Cancelled) =>
-                    {
-                        "Save cancelled"
-                    }
-                    Err(_) => "Could not open the file chooser.",
                 };
-                label.set_text(text);
-                controls.set_sensitive(true);
-                option.set_sensitive(enabled);
+                controls.set_sensitive(false);
+                let enabled = option.is_sensitive();
+                option.set_sensitive(false);
+                let (reader, label, option) = (reader.clone(), label.clone(), option.clone());
+                glib::MainContext::default().spawn_local(async move {
+                    let text = format
+                        .save(&w, &reader, &label, web)
+                        .await
+                        .unwrap_or_else(String::from);
+                    label.set_text(&text);
+                    label.set_tooltip_text(Some(&text));
+                    controls.set_sensitive(true);
+                    option.set_sensitive(enabled);
+                });
             });
-        });
+        }
         window.set_child(Some(&press::plate(&body, &body, Style::Paper)));
         let keys = gtk::EventControllerKey::new();
         let weak = window.downgrade();
@@ -259,6 +293,7 @@ impl Export {
         b.set_text(text);
         b.place_cursor(&b.start_iter());
         self.preview.scroll_mark_onscreen(&b.get_insert());
+        self.status.set_tooltip_text(None);
         self.status.set_text(&format!(
             "{description}  ·  {} bytes",
             crate::status::number(text.len() as u64)

@@ -159,6 +159,7 @@ enum Event {
     RestoreDraft(drafts::Target),
     Recover(u64, drafts::Action),
     Autosave,
+    RememberChat(u64, bool),
     Answer(Value, Value),
     Reserve(Option<usage::Reserve>),
     BudgetSettings(u64, u32, Option<usage::Reserve>, Option<u64>, u32),
@@ -1612,6 +1613,7 @@ impl Client {
             Event::Reveal(web, id) => self.reveal(web, &id, None),
             Event::Cycle(back) => self.cycle(back),
             Event::Travel(back) => self.travel(back),
+            Event::RememberChat(login, on) => self.remember_chat(login, on),
             Event::Send
                 if self.active.phase == Phase::Running
                     && !self.web.active
@@ -2032,6 +2034,7 @@ impl Client {
                 self.ui.usage.plan(string(&r["account"]["planType"]));
                 self.identity = json!({"account":{"type":r["account"]["type"]},"userId":r["userId"],"workspaceRouting":{"chatgptAccountId":r["workspaceRouting"]["chatgptAccountId"]}});
                 self.load_recovery();
+                self.load_bookmark();
                 self.active.receipts.alerts.account(r);
                 self.pin_account(r);
                 self.desktop_read();
@@ -2768,6 +2771,7 @@ fn main() -> glib::ExitCode {
                 && let Ok(mut client) = client.try_borrow_mut()
             {
                 client.flush_recovery();
+                client.save_bookmark();
             }
             glib::Propagation::Proceed
         });

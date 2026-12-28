@@ -349,6 +349,7 @@ struct Settings {
     current: RefCell<Result<Location, String>>,
     changed: RefCell<Option<OnChange>>,
     budget: Cell<Budget>,
+    remember: Cell<(u64, Option<bool>)>,
     tx: Sender,
 }
 pub struct Workspaces {
@@ -380,6 +381,7 @@ impl Workspaces {
             current: RefCell::new(Location::load()),
             changed: RefCell::new(None),
             tx: tx.clone(),
+            remember: Cell::new((0, None)),
             budget: Cell::new(Budget {
                 epoch: 0,
                 mode: 0,
@@ -419,6 +421,9 @@ impl Workspaces {
             enabled,
             display: settings.display,
         });
+    }
+    pub fn set_remember(&self, login: u64, on: Option<bool>) {
+        self.settings.remember.set((login, on));
     }
     pub fn allocate(&self) -> Result<PathBuf, String> {
         self.settings
@@ -756,6 +761,19 @@ fn dialog(parent: &gtk::ApplicationWindow, state: Rc<Settings>) {
         error.set_text(&e);
     }
     body.append(&error);
+    let (login, stored) = state.remember.get();
+    body.append(&label("ON RESTART", "section"));
+    let remember = gtk::CheckButton::with_label("Remember last Codex chat");
+    remember.set_sensitive(stored.is_some());
+    remember.set_active(stored.unwrap_or(false));
+    body.append(&remember);
+    let summary = note("minor");
+    summary.set_text(if stored.is_some() {
+        "Save the chat ID and reading position on this device. Choose Last chat or press Alt ← when you return. Turn off to delete the saved position."
+    } else {
+        "Sign in to ChatGPT to save a reading position for this workspace."
+    });
+    body.append(&summary);
     let updates = crate::updates::controls();
     crate::alerts::controls(&updates);
     crate::text_size::controls(&updates);
@@ -857,6 +875,9 @@ fn dialog(parent: &gtk::ApplicationWindow, state: Rc<Settings>) {
             }
         }
         fields.save(&state.tx, budget);
+        if stored.is_some_and(|on| on != remember.is_active()) {
+            emit(&state.tx, Event::RememberChat(login, remember.is_active()));
+        }
         if let Some(w) = weak.upgrade() {
             w.close();
         }

@@ -1,5 +1,6 @@
 //! Window-local back and forward lists. Retain identifiers and a reading
 //! position only. Drafts and active tasks still use the ordinary page switch.
+mod bookmark;
 use super::{Client, Hidden, Request, inbox};
 use crate::{
     Phase,
@@ -42,6 +43,8 @@ impl Position {
 }
 #[derive(Default)]
 pub(super) struct Visits {
+    bookmark: bookmark::Bookmark,
+    saved: Option<Visit>,
     back: Vec<Visit>,
     forward: Vec<Visit>,
     returning: Option<(Position, u8)>,
@@ -75,7 +78,11 @@ impl Visits {
         }
     }
     fn next(&self, back: bool, current: &Chat) -> Option<&Visit> {
-        self.side(back).iter().rev().find(|e| e.chat != *current)
+        self.side(back)
+            .iter()
+            .rev()
+            .chain(self.saved.iter().filter(|_| back))
+            .find(|e| e.chat != *current)
     }
     fn pop(&mut self, back: bool, current: &Chat) -> Option<Visit> {
         let list = self.side_mut(back);
@@ -84,7 +91,11 @@ impl Visits {
                 return Some(v);
             }
         }
-        None
+        if back {
+            self.saved.take().filter(|v| v.chat != *current)
+        } else {
+            None
+        }
     }
     pub(super) fn commit(&mut self, from: Visit, direction: Option<bool>, restore: bool) {
         self.returning = None;
@@ -126,12 +137,25 @@ impl Client {
         let present = |back| self.tasks.visits.next(back, &now).is_some();
         let back = present(true);
         let forward = present(false);
+        self.sync_bookmark();
+        self.ui.last_chat.set_visible(
+            now.id.is_none()
+                && !now.web
+                && self
+                    .tasks
+                    .visits
+                    .next(true, &now)
+                    .is_some_and(|v| !v.chat.web && v.chat.id.is_some()),
+        );
+        self.ui.last_chat.set_sensitive(enabled && self.ready);
         self.ui.travel.set_visible(back || forward);
         self.ui.back.set_sensitive(enabled && back);
         self.ui.forward.set_sensitive(enabled && forward);
     }
     pub fn forget_visit(&mut self, id: &str) {
         self.tasks.visits.archived(id);
+        self.forget_bookmark(id);
+        self.sync_visits();
     }
     pub fn travel(&mut self, back: bool) {
         if !self.foreground || !self.can_navigate() {
@@ -180,6 +204,7 @@ impl Client {
         }
         if web || !inbox::valid_id(&id) {
             self.tasks.visits.pop(back, &from);
+            self.sync_visits();
             self.ui
                 .message("This conversation is no longer available.", false);
             return;
@@ -369,6 +394,24 @@ mod tests {
         h.commit(a, None, false);
         assert!(h.forward.is_empty());
     }
+    #[test]
+    fn restart_is_one_step_back_and_never_forward() {
+        let fresh = visit("", false);
+        let previous = visit("last", false);
+        let mut h = Visits {
+            saved: Some(previous.clone()),
+            ..Default::default()
+        };
+        assert!(h.next(false, &fresh.chat).is_none());
+        assert_eq!(h.next(true, &fresh.chat).unwrap().chat, previous.chat);
+        h.commit(fresh.clone(), Some(true), true);
+        assert!(h.saved.is_none());
+        assert!(h.next(true, &previous.chat).is_none());
+        assert_eq!(h.next(false, &previous.chat).unwrap().chat, fresh.chat);
+        h.commit(previous.clone(), Some(false), true);
+        assert_eq!(h.next(true, &fresh.chat).unwrap().chat, previous.chat);
+    }
+
     #[test]
     fn archive_only_removes_the_matching_product() {
         let mut h = Visits::default();

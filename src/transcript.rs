@@ -1,3 +1,4 @@
+pub(crate) mod code;
 pub(crate) mod inline;
 mod jump;
 #[path = "media.rs"]
@@ -304,7 +305,7 @@ pub(crate) fn render_markdown(body: &gtk::Box, text: &str) -> bool {
         match block {
             Block::Text(s) => media.prose(body, s),
             Block::Table(t) => t.append(body, &media),
-            Block::Code(language, source) => code(body, language, source, None),
+            Block::Code(language, source) => code::append(body, language, source, None),
         }
     }
     true
@@ -318,67 +319,6 @@ fn canvas_button(tx: &Sender, language: &str, text: &str) -> gtk::Button {
     button.connect_clicked(move |_| emit(&tx, Event::Canvas(language.clone(), text.clone())));
     button
 }
-fn code(rows: &gtk::Box, language: &str, text: &str, tx: Option<&Sender>) {
-    let frame = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    frame.add_css_class("code-block");
-    let header = gtk::Box::new(gtk::Orientation::Horizontal, 5);
-    header.add_css_class("code-toolbar");
-    let title = gtk::Label::new(Some(&if language.is_empty() {
-        "CODE".into()
-    } else {
-        language.to_uppercase()
-    }));
-    title.set_ellipsize(gtk::pango::EllipsizeMode::End);
-    title.set_hexpand(true);
-    title.set_xalign(0.);
-    title.add_css_class("code-language");
-    header.append(&title);
-    let copy = gtk::Button::with_label("Copy");
-    copy.add_css_class("code-action");
-    let raw = text.to_owned();
-    copy.connect_clicked(move |b| {
-        b.clipboard().set_text(&raw);
-        b.set_label("Copied");
-        let weak = b.downgrade();
-        glib::timeout_add_local_once(std::time::Duration::from_millis(1300), move || {
-            if let Some(button) = weak.upgrade() {
-                button.set_label("Copy");
-            }
-        });
-    });
-    header.append(&copy);
-    if let Some(tx) = tx {
-        header.append(&canvas_button(tx, language, text));
-    }
-    frame.append(&header);
-    let view = gtk::TextView::builder()
-        .editable(false)
-        .cursor_visible(false)
-        .monospace(true)
-        .accepts_tab(false)
-        .wrap_mode(gtk::WrapMode::None)
-        .left_margin(12)
-        .right_margin(12)
-        .top_margin(8)
-        .bottom_margin(8)
-        .build();
-    view.add_css_class("code-body");
-    if tx.is_some() {
-        quote::code(&view);
-    }
-    view.buffer()
-        .set_text(text.strip_suffix('\n').unwrap_or(text));
-    crate::syntax::apply(&view.buffer(), language);
-    let scroll = gtk::ScrolledWindow::builder()
-        .child(&view)
-        .hscrollbar_policy(gtk::PolicyType::Automatic)
-        .vscrollbar_policy(gtk::PolicyType::Automatic)
-        .build();
-    crate::text_size::code_view(&scroll, text);
-    frame.append(&scroll);
-    rows.append(&frame);
-}
-
 #[derive(Default)]
 struct Pending {
     text: RefCell<String>,
@@ -439,7 +379,7 @@ impl Reply {
                 Block::Table(table) => table.append(&self.body, media),
                 Block::Code(language, source) => {
                     has_code = true;
-                    code(&self.body, language, source, media.tx.as_ref());
+                    code::append(&self.body, language, source, media.tx.as_ref());
                 }
             }
         }

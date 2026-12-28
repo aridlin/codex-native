@@ -94,6 +94,9 @@ button.attach-button:checked {background:#86ee76; color:#031c10;}
 .switcher button:checked {background:#86ee76;color:#031c10;}
 .switcher label {font-size:14px;font-weight:700;}
 .switcher button:hover label {text-decoration-line: underline;}
+.last-chat {margin:2px 0; padding:4px 12px; color:#86ee76; background:#092c1a; border:1px solid #489756; border-left:4px solid #86ee76;}
+.last-chat label {font-size:14px; font-weight:700;}
+.last-chat:hover {background:#216c41; color:#f4f1d9;}
 .dots button {padding:2px 4px;color:#86ee76;}
 .dots label {font-size:12px;letter-spacing:1px;}
 .sources {margin:9px;min-width:218px;}

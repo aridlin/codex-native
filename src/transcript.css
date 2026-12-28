@@ -83,6 +83,17 @@
     padding: 3px 8px;
     min-height: 21px;
 }
+.transcript button.code-fold {
+    padding: 3px 4px;
+    color: #86ee76;
+}
+.transcript button.code-wrap {
+    color: #abcbab;
+    border: 1px solid #296849;
+    padding: 2px 7px;
+}
+.transcript button.code-wrap:checked { background: #86ee76; color: #031c10; }
+.transcript button.code-wrap:checked:focus-visible { background: #f4f1d9; }
 .transcript .code-body,
 .transcript .code-body text {
     font-family: "IBM Plex Mono", monospace;

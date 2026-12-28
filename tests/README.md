@@ -9,6 +9,7 @@ python3 tests/reconnect.py target/debug/codex-native
 python3 -B tests/remote.py target/debug/codex-native
 python3 -B tests/select_chats.py target/debug/codex-native
 python3 -B tests/approvals.py target/debug/codex-native
+python3 -B tests/last_chat.py target/debug/codex-native
 ```
 
 Set `XVFB` to an executable path if Xvfb is outside `PATH`. If the system temporary directory forbids execution, set `TMPDIR` to a writable directory that permits it.
@@ -20,6 +21,10 @@ Each test starts a private, authenticated X11 display with TCP disabled. It crea
 `reconnect.py` starts with a missing executable, restores it, then interrupts a history load and a running task. A failed, malformed or incomplete account response must keep the app offline. Reconnecting with the same account preserves the draft but clears old approval requests. Switching accounts must never forward the earlier thread ID or unsent draft. The test checks that only an explicit Send resumes the thread.
 
 The test also checks orange unread markers through the outgoing read receipts. Dropping the connection during a load, changing a revision mid-reload or returning no saved messages must leave unseen work unread. A successful reload of the current revision sends exactly one receipt.
+
+## Last chat
+
+`last_chat.py` prepares a saved reading position outside the first page of history. Startup must wait for Alt ← before requesting the thread. Returning to the earlier page keeps the new result unread. A second run with a different workspace verifies that the saved thread ID stays local. Neither run should resume the chat or send a prompt.
 
 ## Remote
 

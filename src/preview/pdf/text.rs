@@ -7,7 +7,7 @@ use std::{
     fs::{File, Metadata},
     os::unix::fs::MetadataExt,
     rc::Rc,
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 pub(in crate::preview) const EDGE: i32 = 1440;
@@ -42,7 +42,32 @@ impl Source {
             Err(CHANGED)
         }
     }
-    fn extract(mut self, total: u32) -> Result<Arc<Index>, &'static str> {
+    pub(super) fn render(&mut self, page: u32, edge: i32) -> Option<Vec<u8>> {
+        self.check().ok()?;
+        let n = page.to_string();
+        let bytes = crate::preview::run(
+            &mut self.file,
+            "/usr/bin/pdftocairo",
+            &[
+                "-png",
+                "-singlefile",
+                "-scale-to",
+                &edge.to_string(),
+                "-f",
+                &n,
+                "-l",
+                &n,
+                "-",
+                "-",
+            ],
+            12 * crate::preview::MB,
+        )
+        .ok()?;
+        self.check().ok()?;
+        Some(bytes)
+    }
+
+    fn extract(&mut self, total: u32) -> Result<Arc<Index>, &'static str> {
         self.check()?;
         let data = crate::preview::run(
             &mut self.file,
@@ -158,7 +183,10 @@ impl Index {
 
 pub(super) struct Document {
     version: Version,
-    source: Option<Source>,
+    // Both converters rewind this same descriptor. Serialize them only on
+    // worker threads so search and zoom cannot advance each other's offsets.
+    pub(super) source: Arc<Mutex<Source>>,
+    extracting: bool,
     index: Option<Result<Arc<Index>, &'static str>>,
     mark: Vec<Word>,
     queued: bool,
@@ -171,7 +199,8 @@ pub(super) fn accept(v: &Viewer, source: Source) -> Result<(), &'static str> {
         None => {
             *slot = Some(Document {
                 version: source.version,
-                source: Some(source),
+                source: Arc::new(Mutex::new(source)),
+                extracting: false,
                 index: None,
                 mark: vec![],
                 queued: false,
@@ -188,17 +217,23 @@ pub(in crate::preview) fn index(s: &Pane) -> Option<Result<Arc<Index>, &'static 
     if let Some(result) = &doc.index {
         return Some(result.clone());
     }
-    let source = doc.source.take()?;
+    if doc.extracting {
+        return None;
+    }
+    doc.extracting = true;
+    let source = doc.source.clone();
     let total = v.total.get();
     let ticket = v.serial.get();
     let weak = Rc::downgrade(s);
     glib::MainContext::default().spawn_local(async move {
-        let result = gio::spawn_blocking(move || source.extract(total))
-            .await
-            .unwrap_or(Err(UNAVAILABLE));
+        let result =
+            gio::spawn_blocking(move || source.lock().map_err(|_| UNAVAILABLE)?.extract(total))
+                .await
+                .unwrap_or(Err(UNAVAILABLE));
         if let Some(s) = weak.upgrade().filter(|s| s.pdf.serial.get() == ticket) {
             if let Some(doc) = s.pdf.document.borrow_mut().as_mut() {
                 doc.index = Some(result);
+                doc.extracting = false;
             }
             crate::preview::search::pdf_ready(&s);
         }

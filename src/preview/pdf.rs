@@ -1,6 +1,7 @@
-//! Shared controls for a single bounded image or PDF page. Zoom, fit and
-//! rotation reuse the raster. Text extraction runs separately on first search.
+//! Shared controls for a single bounded image or PDF page. A PDF may get a
+//! higher-resolution layer while magnified, without moving the base page.
 use super::{H, Pane, click, icon};
+mod detail;
 mod text;
 use gtk::{cairo, gdk, glib, prelude::*};
 use std::{
@@ -62,6 +63,7 @@ pub(super) struct Viewer {
     viewport: gtk::Viewport,
     area: gtk::DrawingArea,
     raster: RefCell<Option<cairo::ImageSurface>>,
+    detail: detail::Layer,
     page: Cell<u32>,
     total: Cell<u32>,
     rotation: Cell<u8>,
@@ -133,6 +135,7 @@ impl Viewer {
             viewport,
             area,
             raster: RefCell::default(),
+            detail: detail::Layer::default(),
             page: Cell::new(1),
             total: Cell::new(0),
             rotation: Cell::new(0),
@@ -151,6 +154,7 @@ impl Viewer {
         self.pages.set_sensitive(true);
         self.tools.set_visible(false);
         self.raster.take();
+        self.detail.clear();
         self.original.set(None);
         self.zoom.set(Zoom::Page);
         self.rotation.set(0);
@@ -192,7 +196,11 @@ impl Viewer {
             f64::from(image.width()) * (-0.5),
             f64::from(image.height()) * (-0.5),
         );
-        if cr.set_source_surface(image, 0.0, 0.0).is_ok() {
+        let detail = self.detail.surface.borrow();
+        if cr
+            .set_source_surface(detail.as_ref().unwrap_or(image), 0.0, 0.0)
+            .is_ok()
+        {
             let filter = if self.original.get().is_some() && self.scale.get() >= 1. {
                 cairo::Filter::Nearest
             } else {
@@ -258,6 +266,34 @@ fn layout(s: &Pane) {
     } else {
         s.status(&format!("PDF · {zoom}"));
         text::center(s);
+        detail::update(s, dimensions);
+    }
+}
+
+struct Pixels {
+    w: i32,
+    h: i32,
+    buffer: Vec<u8>,
+}
+
+fn decode(bytes: Vec<u8>, edge: i32) -> Result<Pixels, &'static str> {
+    let error = "Could not display this page.";
+    let image = gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes)).map_err(|_| error)?;
+    let (w, h) = (image.width(), image.height());
+    // Poppler rounds the scaled dimensions up to the next whole pixel.
+    if !(1..=edge + 1).contains(&w) || !(1..=edge + 1).contains(&h) {
+        return Err(error);
+    }
+    let mut buffer = vec![0u8; (4 * w * h) as usize];
+    image.download(&mut buffer, (4 * w) as usize);
+    Ok(Pixels { w, h, buffer })
+}
+
+impl Pixels {
+    fn surface(self) -> Result<cairo::ImageSurface, &'static str> {
+        let Self { w, h, buffer } = self;
+        cairo::ImageSurface::create_for_data(buffer, cairo::Format::ARgb32, w, h, 4 * w)
+            .map_err(|_| "Could not display this page.")
     }
 }
 
@@ -268,17 +304,7 @@ pub(super) fn show(
     total: u32,
     source: Source,
 ) -> Result<(), &'static str> {
-    let error = "Could not display this page.";
-    let image = gdk::Texture::from_bytes(&glib::Bytes::from_owned(bytes)).map_err(|_| error)?;
-    let (w, h) = (image.width(), image.height());
-    // Poppler rounds the scaled dimensions up to the next whole pixel.
-    if !(1..=EDGE + 1).contains(&w) || !(1..=EDGE + 1).contains(&h) {
-        return Err(error);
-    }
-    let mut buffer = vec![0u8; (4 * w * h) as usize];
-    image.download(&mut buffer, (4 * w) as usize);
-    let surface = cairo::ImageSurface::create_for_data(buffer, cairo::Format::ARgb32, w, h, 4 * w)
-        .map_err(|_| error)?;
+    let surface = decode(bytes, EDGE)?.surface()?;
     let v = &s.pdf;
     text::accept(v, source)?;
     v.page.set(page);
@@ -311,6 +337,7 @@ pub(super) fn show_image(
 
 fn display(s: &Pane, surface: cairo::ImageSurface, original: Option<(u32, u32)>) {
     let v = &s.pdf;
+    v.detail.clear();
     v.raster.replace(Some(surface));
     v.original.set(original);
     v.fit.set_label(if original.is_some() {
@@ -346,6 +373,14 @@ fn display(s: &Pane, surface: cairo::ImageSurface, original: Option<(u32, u32)>)
 pub(super) fn connect(s: &Pane) {
     let v = &s.pdf;
     super::image::connect(s);
+    let weak = Rc::downgrade(s);
+    v.area.connect_scale_factor_notify(move |_| {
+        if let Some(s) = weak.upgrade()
+            && let Some(page) = s.pdf.raster.borrow().as_ref()
+        {
+            detail::update(&s, (page.width(), page.height()));
+        }
+    });
     let weak = Rc::downgrade(s);
     v.area.set_draw_func(move |_, cr, w, h| {
         if let Some(s) = weak.upgrade() {
