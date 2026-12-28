@@ -1,5 +1,5 @@
-//! Session-only ChatGPT plan access. Retain the host and registration
-//! bindings across launches, never the temporary authorization.
+//! ChatGPT plan access. The default login lasts for the current process.
+mod vault;
 use super::*;
 use crate::{
     file_lock::{FileLock, read_private},
@@ -8,6 +8,7 @@ use crate::{
 use native_chat::plan::{Plan, PlanLogin};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use vault::Vault;
 
 #[derive(Default, Serialize, Deserialize)]
 struct Registry {
@@ -21,6 +22,25 @@ struct Binding {
     subject: Option<String>,
     #[serde(default)]
     save: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    slot: Option<String>,
+}
+
+fn digest(value: &str) -> Result<String, Error> {
+    glib::compute_checksum_for_data(glib::ChecksumType::Sha256, value.as_bytes())
+        .map(|s| s.to_string())
+        .ok_or(Error::Login)
+}
+pub struct Choice {
+    host: String,
+    client: Option<String>,
+    save: bool,
+    mode: Mode,
+}
+enum Mode {
+    Login(bool),
+    Resume(String),
+    Forget(String),
 }
 impl Registry {
     fn edit<T>(f: impl FnOnce(&mut Self) -> Result<T, Error>) -> Result<T, Error> {
@@ -53,6 +73,7 @@ impl Registry {
                     client: client.into(),
                     subject: None,
                     save: false,
+                    slot: None,
                 });
                 self.accounts.len() - 1
             });
@@ -77,6 +98,7 @@ pub struct Direct {
     pub models: HashMap<String, String>,
     pub latest_model: Option<String>,
     pub(super) loaded: history::Loaded,
+    resumed: bool,
 }
 impl Account {
     pub fn using_plan(&self) -> bool {
@@ -111,7 +133,7 @@ impl Client {
                 r.host.clone(),
                 r.accounts
                     .iter()
-                    .map(|a| (a.client.clone(), a.save))
+                    .map(|a| (a.client.clone(), a.save, a.slot.clone()))
                     .collect::<Vec<_>>(),
             ))
         }) else {
@@ -153,22 +175,20 @@ impl Client {
         picker.set_visible(!accounts.is_empty());
         pane.append(&picker);
         let save = gtk::CheckButton::with_label("Save local chats on this computer");
-        let choices = accounts.iter().map(|a| a.1).collect::<Vec<_>>();
-        save.set_active(choices.first().copied().unwrap_or(false));
-        let weak = save.downgrade();
-        picker.connect_selected_notify(move |picker| {
-            if let Some(button) = weak.upgrade() {
-                button.set_active(
-                    choices
-                        .get(picker.selected() as usize)
-                        .copied()
-                        .unwrap_or(false),
-                );
-            }
-        });
         pane.append(&save);
+        let remember = gtk::CheckButton::with_label("Stay signed in with the Linux keyring");
+        if !["/usr/bin/secret-tool", "/usr/bin/timeout"]
+            .iter()
+            .all(|p| std::path::Path::new(p).is_file())
+        {
+            remember.set_sensitive(false);
+            remember.set_tooltip_text(Some(
+                "Install secret-tool and GNU timeout to enable Linux keyring storage.",
+            ));
+        }
+        pane.append(&remember);
         let note = crate::ui::label(
-            "Save completed messages as private, unencrypted files. Sign in here again to restore them. Off keeps this session in memory and leaves saved chats untouched.",
+            "Local history saves unencrypted messages. The keyring stores a separate login for this app. Sign out to remove it.",
             "minor",
         );
         note.set_wrap(true);
@@ -178,14 +198,21 @@ impl Client {
         let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let cancel = gtk::Button::new();
         press::key(&cancel, &crate::ui::label("Cancel", "action"), Style::Key);
-        let accept = gtk::Button::new();
+        let forget = gtk::Button::new();
         press::key(
-            &accept,
-            &crate::ui::label("Continue with ChatGPT", "action"),
-            Style::Primary,
+            &forget,
+            &crate::ui::label("Sign out", "action"),
+            Style::Danger,
         );
+        forget.set_tooltip_text(Some(
+            "Revoke the selected login and remove it from this computer. Saved chats stay on disk.",
+        ));
+        let accept = gtk::Button::new();
+        let caption = crate::ui::label("Continue with ChatGPT", "action");
+        press::key(&accept, &caption, Style::Primary);
         accept.set_hexpand(true);
         actions.append(&cancel);
+        actions.append(&forget);
         actions.append(&accept);
         pane.append(&actions);
         dialog.set_child(Some(&press::plate(&pane, &pane, Style::Paper)));
@@ -195,40 +222,99 @@ impl Client {
                 d.close()
             }
         });
-        let weak = dialog.downgrade();
-        accept.connect_clicked(move |_| {
-            if let Some(d) = weak.upgrade() {
-                d.close()
+        let initial = text.text();
+        let explanation = text.downgrade();
+        let options = accounts
+            .iter()
+            .map(|(_, save, slot)| (*save, slot.is_some()))
+            .collect::<Vec<_>>();
+        let controls = (
+            save.downgrade(),
+            remember.downgrade(),
+            forget.downgrade(),
+            caption.downgrade(),
+        );
+        let update = move |p: &gtk::DropDown| {
+            let (persist, stored) = options
+                .get(p.selected() as usize)
+                .copied()
+                .unwrap_or_default();
+            if let Some(label) = explanation.upgrade() {
+                label.set_text(if stored {
+                    "Resume from the Linux keyring without opening a browser. OpenAI receives chat text and attached files. Usage counts toward your ChatGPT plan and may use credits.\n\nPersonal history stays separate. Connecting clears offline copies. Draft autosave still applies."
+                }else{&initial})
             }
-            deliver(
-                &tx,
-                Reply::StartPlan(
-                    epoch,
-                    serial,
-                    host.clone(),
-                    accounts
-                        .get(picker.selected() as usize)
-                        .map(|a| a.0.clone()),
-                    save.is_active(),
-                ),
-            )
+            if let Some(b) = controls.0.upgrade() {
+                b.set_active(persist)
+            }
+            if let Some(b) = controls.1.upgrade() {
+                b.set_visible(!stored);
+                b.set_active(false)
+            }
+            if let Some(b) = controls.2.upgrade() {
+                b.set_visible(stored)
+            }
+            if let Some(b) = controls.3.upgrade() {
+                b.set_text(if stored {
+                    "Use saved login"
+                } else {
+                    "Continue with ChatGPT"
+                })
+            }
+        };
+        update(&picker);
+        picker.connect_selected_notify(update);
+        let weak = dialog.downgrade();
+        let choose = std::rc::Rc::new(move |remove: bool| {
+            let Some(dialog) = weak.upgrade() else { return };
+            let account = accounts.get(picker.selected() as usize);
+            let mode = match (remove, account.and_then(|a| a.2.clone())) {
+                (true, None) => return,
+                (true, Some(slot)) => Mode::Forget(slot),
+                (false, Some(slot)) => Mode::Resume(slot),
+                (false, None) => Mode::Login(remember.is_active()),
+            };
+            let choice = Choice {
+                host: host.clone(),
+                client: account.map(|a| a.0.clone()),
+                save: save.is_active(),
+                mode,
+            };
+            dialog.close();
+            deliver(&tx, Reply::StartPlan(epoch, serial, Box::new(choice)))
         });
+        let clear = choose.clone();
+        forget.connect_clicked(move |_| clear(true));
+        accept.connect_clicked(move |_| choose(false));
         dialog.present();
     }
-    pub(super) fn start_plan(&mut self, host: String, client: Option<String>, save: bool) {
+    pub(super) fn start_plan(&mut self, choice: Choice) {
         if !self.plan_available() {
             return;
         }
-        let Ok(login) = PlanLogin::begin(&host, client.as_deref()) else {
-            self.ui.message("Could not prepare ChatGPT sign-in.", true);
-            return;
+        let Choice {
+            host,
+            client,
+            save,
+            mode,
+        } = choice;
+        let login = if matches!(mode, Mode::Login(_)) {
+            let Ok(login) = PlanLogin::begin(&host, client.as_deref()) else {
+                self.ui.message("Could not prepare ChatGPT sign-in.", true);
+                return;
+            };
+            if gio::AppInfo::launch_default_for_uri(login.url(), None::<&gio::AppLaunchContext>)
+                .is_err()
+            {
+                self.ui.message("Could not open the sign-in page.", true);
+                return;
+            }
+            self.ui.message("Complete sign-in in your browser.", false);
+            Some(login)
+        } else {
+            self.ui.message("Checking your Linux keyring…", false);
+            None
         };
-        if gio::AppInfo::launch_default_for_uri(login.url(), None::<&gio::AppLaunchContext>)
-            .is_err()
-        {
-            self.ui.message("Could not open the sign-in page.", true);
-            return;
-        }
         self.native.close();
         let epoch = self.native.epoch;
         let active = Arc::new(AtomicBool::new(true));
@@ -239,51 +325,14 @@ impl Client {
         let tx = self.active.tx.clone();
         std::thread::spawn(move || {
             let pending = || active.load(Ordering::Acquire) && !tx.is_closed();
-            let mut index = 0;
-            let mut scope = None;
-            let result = login
-                .finish(pending, |id, sub| {
-                    index = Registry::edit(|r| {
-                        if r.host != host {
-                            return Err(Error::Login);
-                        }
-                        let idx = r.bind(id, sub)?;
-                        if let Some(sub) = sub {
-                            scope = Some(history::scope(&host, id, sub));
-                        }
-                        Ok(idx)
-                    })?;
-                    Ok(())
-                })
-                .and_then(|transport| {
-                    let scope = scope.ok_or(Error::Login)?;
-                    if !pending() {
-                        return Err(Error::Cancelled);
-                    }
-                    Registry::edit(|r| {
-                        let binding = r.accounts.get_mut(index - 1).ok_or(Error::Login)?;
-                        if r.host != host {
-                            return Err(Error::Login);
-                        }
-                        binding.save = save;
-                        Ok(())
-                    })?;
-                    let loaded = if save {
-                        history::Loaded::open(&scope)
-                    } else {
-                        history::Loaded::temporary()
-                    };
-                    Ok(Direct {
-                        transport: Arc::new(transport),
-                        index,
-                        loaded,
-                        latest_model: None,
-                        models: HashMap::new(),
-                        parents: HashMap::new(),
-                    })
-                });
+            if let Mode::Forget(slot) = mode {
+                let result = forget_saved(&host, client.as_deref().unwrap_or(""), &slot);
+                deliver(&tx, Reply::Forgotten(epoch, result));
+                return;
+            }
+            let result = connect(&host, client.as_deref(), mode, login, save, pending);
             if pending() {
-                deliver(&tx, Reply::Plan(epoch, result))
+                deliver(&tx, Reply::Plan(epoch, Box::new(result)))
             }
         });
     }
@@ -296,6 +345,7 @@ impl Client {
                 self.clear_chat_copies();
                 let count = session.loaded.chats.len();
                 let warning = session.loaded.warning;
+                let resumed = session.resumed;
                 session.latest_model = session.loaded.chats.first().map(|c| c.model.clone());
                 for chat in session.loaded.chats.drain(..) {
                     session.parents.insert(chat.id.clone(), chat.parent.clone());
@@ -306,6 +356,11 @@ impl Client {
                 self.native.direct = Some(session);
                 if let Some(note) = warning {
                     self.ui.message(note, true)
+                } else if resumed {
+                    self.ui.message(
+                        &format!("Connected with saved login · {count} local chats restored."),
+                        false,
+                    );
                 } else if self.native.saving_history() {
                     self.ui.message(
                         &format!(
@@ -449,9 +504,145 @@ impl Client {
         )
     }
 }
+fn check_saved(host: &str, client: &str, subject: &str, slot: &str) -> Result<usize, Error> {
+    Registry::edit(|r| {
+        let index = r
+            .accounts
+            .iter()
+            .position(|a| a.client == client)
+            .ok_or(Error::Login)?;
+        let a = &r.accounts[index];
+        if r.host != host
+            || a.subject.as_deref() != Some(&digest(subject)?)
+            || a.slot.as_deref() != Some(slot)
+        {
+            return Err(Error::Login);
+        }
+        Ok(index + 1)
+    })
+}
+fn forget_saved(host: &str, client: &str, slot: &str) -> Result<(), Error> {
+    let vault = Vault::acquire(host, client, Some(slot))?;
+    let result = Plan::forget(client, Box::new(vault), |sub| {
+        check_saved(host, client, sub, slot).map(drop)
+    });
+    if result.is_err() {
+        // If the item is missing or inaccessible, permit a fresh browser sign-in.
+        Registry::edit(|r| {
+            if r.host == host
+                && let Some(a) = r
+                    .accounts
+                    .iter_mut()
+                    .find(|a| a.client == client && a.slot.as_deref() == Some(slot))
+            {
+                a.slot = None;
+            }
+            Ok(())
+        })?;
+    }
+    result
+}
+fn connect(
+    host: &str,
+    client: Option<&str>,
+    mode: Mode,
+    login: Option<PlanLogin>,
+    save: bool,
+    pending: impl Fn() -> bool,
+) -> Result<Direct, Error> {
+    let mut scope = None;
+    let mut index = 0;
+    let resumed = matches!(mode, Mode::Resume(_));
+    let transport = match mode {
+        Mode::Login(remember) => {
+            let mut issued = String::new();
+            let mut plan = login.ok_or(Error::Login)?.finish(&pending, |id, sub| {
+                issued = id.to_string();
+                index = Registry::edit(|r| {
+                    if r.host != host {
+                        return Err(Error::Login);
+                    }
+                    let i = r.bind(id, sub)?;
+                    if r.accounts[i - 1].slot.is_some() {
+                        return Err(Error::Busy);
+                    }
+                    if let Some(sub) = sub {
+                        scope = Some(history::scope(host, id, sub));
+                    }
+                    Ok(i)
+                })?;
+                Ok(())
+            })?;
+            if remember && pending() {
+                let vault = Vault::acquire(host, &issued, None)?;
+                if let Err(e) = plan.remember(Box::new(vault)) {
+                    let _ = plan.sign_out();
+                    return Err(e);
+                }
+                if !pending() {
+                    let _ = plan.sign_out();
+                    return Err(Error::Cancelled);
+                }
+            }
+            plan
+        }
+        Mode::Resume(slot) => {
+            let client = client.ok_or(Error::Login)?;
+            let vault = Vault::acquire(host, client, Some(&slot))?;
+            Plan::resume(
+                client,
+                Box::new(vault),
+                |sub| {
+                    index = check_saved(host, client, sub, &slot)?;
+                    scope = Some(history::scope(host, client, sub));
+                    Ok(())
+                },
+                &pending,
+            )?
+        }
+        Mode::Forget(_) => return Err(Error::Login),
+    };
+    let scope = scope.ok_or(Error::Login)?;
+    if !pending() {
+        return Err(Error::Cancelled);
+    }
+    Registry::edit(|r| {
+        if r.host != host {
+            return Err(Error::Login);
+        }
+        let binding = r.accounts.get_mut(index - 1).ok_or(Error::Login)?;
+        if client.is_some_and(|id| id != binding.client) {
+            return Err(Error::Login);
+        }
+        binding.save = save;
+        Ok(())
+    })?;
+    let loaded = if save {
+        history::Loaded::open(&scope)
+    } else {
+        history::Loaded::temporary()
+    };
+    Ok(Direct {
+        transport: Arc::new(transport),
+        index,
+        loaded,
+        resumed,
+        latest_model: None,
+        models: HashMap::new(),
+        parents: HashMap::new(),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn existing_registrations_do_not_opt_into_renewal() {
+        let reg: Binding =
+            serde_json::from_value(json!({"client":"one","subject":"hash","save":true})).unwrap();
+        assert!(reg.save && reg.slot.is_none());
+        assert!(serde_json::to_value(reg).unwrap().get("slot").is_none());
+    }
     #[test]
     fn separate_bindings_reject_changed_identity() {
         let mut registry = Registry::default();

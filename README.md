@@ -654,13 +654,20 @@ From **New chat → ChatGPT → Use plan**, choose **Continue with ChatGPT**. Re
 
 This experimental mode uses [Sign in with ChatGPT for open-source clients](https://developers.openai.com/siwc/token-sharing-open-source/sign-in). An eligible account and permission to use your plan are required. Requests may count against your plan or use credits. Review [Manage usage](https://chatgpt.com/settings/usage) before sending. The Codex task budget controls do not apply here.
 
+- **Stay signed in with the Linux keyring** is off by default. Enable it when approving this app’s own sign-in. On later launches, choose **Use plan → Use saved login** to reconnect without a browser. Your keyring may ask to unlock. The app waits for you to select the login before connecting. Only one window can use that saved login at a time.
 - **Save local chats on this computer** is off by default. Turn it on at sign-in to keep completed turns. On your next launch, use the same registration with saving enabled. Open a chat in Recent to continue it. The client restores the model used for the last completed turn when that model is available. Signing in or opening a saved chat does not submit its text.
 - Each request includes the text of earlier turns in this local chat. OpenAI receives a [streaming Responses request](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference) with `store: false`. This mode has no tools.
 - Chats appear in Recent alongside your other conversations. They do not sync with the ChatGPT website or mobile app. [The authorization does not grant access to personal conversations.](https://developers.openai.com/cookbook/articles/sign-in-with-chatgpt) Use **Website** for those.
 - **Stop** ends local receipt and restores the prompt. The server may finish the request. There is no automatic resend.
 - **Go offline** signs out and keeps loaded text in memory. **×** signs out and clears the in-memory copies. Reconnecting, changing the Codex account or quitting also clears memory. Saved files remain. With saving off, export anything you want to keep before leaving. Draft autosave is independent.
 - To delete a local conversation, open it while signed in, click the trash icon and confirm. This removes its local file and its entry in Recent. Unsent text stays in the composer. To access saved chats for deletion, sign in with saving enabled.
-- Access and refresh tokens stay in memory. On explicit sign-out the client attempts to revoke the renewable session. The private file `$XDG_CONFIG_HOME/codex-native/chat-plan/registrations.json` holds a host ID, issued client IDs, hashed account identifiers and welcome state. Select the matching registration on your next sign-in.
+- **Sign out** on the account picker removes the selected saved login without opening its chats. **Go offline** and **×** also sign out. The app attempts [remote revocation](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions) and removes the local keyring entry. If removal is unconfirmed, check your keyring and disconnect the app in ChatGPT settings. Quitting normally leaves an opted-in login available.
+
+![Returning to a synthetic account with Use saved login](screenshots/chat-plan-keyring.png)
+
+**Keyring requirements.** Saving a login requires a working Secret Service, `/usr/bin/secret-tool` from libsecret and GNU `timeout`. The client stores only its own renewable grant and registration identity in the keyring. Access tokens stay in memory. There is no plaintext fallback. Use this option only on a trusted desktop. A temporary outage preserves the saved login. If the grant expires, approve a fresh sign-in for the same registration.
+
+The private file `$XDG_CONFIG_HOME/codex-native/chat-plan/registrations.json` holds the host ID, issued client IDs, hashed account identifiers, preferences and a random identifier for each keyring item. It contains no tokens.
 
 **Attachments.** Click the paperclip, press **Ctrl O**, drop files or paste an image. Add a message and press **Send**. The client sends up to 10 files and 20 MiB in total. It checks files again before reading them. A missing, changed or unsupported file stops the whole batch. You can fix the draft and send it yourself.
 

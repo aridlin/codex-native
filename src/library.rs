@@ -343,7 +343,7 @@ impl Client {
             .set_sensitive(available && !self.native.sending());
         u.disconnect.set_visible(started || offline);
         u.disconnect.set_tooltip_text(Some(if started && native {
-            "End the native connection and clear session copies"
+            "Sign out, remove this saved login and clear session copies"
         } else if started {
             "Disconnect, close the temporary browser and clear session copies"
         } else {
@@ -376,7 +376,7 @@ impl Client {
             "Sync chats"
         });
         u.chat_notice.set_text(if self.native.signing_in() {
-            "Finish sign-in in your browser"
+            "Connecting to ChatGPT…"
         } else if native && sending {
             "ChatGPT  ·  Replying…"
         } else if plan && live {

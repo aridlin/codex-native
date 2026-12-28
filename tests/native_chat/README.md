@@ -32,6 +32,16 @@ bash tests/native_chat/run.sh target/plan-test/debug/codex-native \
 - **save-plan** opts into local history, checks the file after the first completed response, restarts the real app and signs back in. It opens the saved chat, verifies the restored answer through the GTK clipboard, continues the conversation and deletes it with a draft in the composer.
 - **plan** checks registration, PKCE, signed identity, model discovery, refresh, incremental text in GTK, two-turn context, final text and revocation.
 - **stop-plan** interrupts a partial answer, checks the restored draft, signs out and signs in with the issued client ID. The registration file must be private and contain no fixture credentials.
-- The remaining cases return an invalid identity or missing plan permission. Each must stop before requesting models or inference.
+- The remaining cases in this command return an invalid identity or missing plan permission. Each must stop before requesting models or inference.
 
 The test uses synthetic prompts and verifies that the ChatGPT tab does not start a Codex task. A passing run does not establish eligibility or authorization on a live OpenAI account.
+
+### Opt-in saved login
+
+Install GNOME Keyring, D-Bus, libsecret's `secret-tool` and GNU coreutils for the following checks. Use the same debug build and the isolated launcher above.
+
+```sh
+bash tests/native_chat/run.sh target/plan-test/debug/codex-native keyring key-expiry key-forget
+```
+
+Each scenario creates a private session bus and a disposable keyring inside Bubblewrap. The first launch approves a synthetic login with history disabled. The second launch checks that the browser flow ran only once. The tests cover the cross-process lock, a temporary outage followed by successful renewal, rotation, expiration and removal from the account picker. Sign-out must remove the synthetic item and the registry reference.

@@ -25,6 +25,9 @@ pub enum Error {
     AttachmentSize,
     AttachmentChanged,
     PlanUnavailable,
+    Keyring,
+    Busy,
+    Expired,
     PlanPermission,
     Login,
     InvalidInput,
@@ -55,6 +58,15 @@ impl std::fmt::Display for Error {
             Self::PlanUnavailable => out.write_str(
                 "ChatGPT plan usage is unavailable. Check your plan settings before retrying.",
             ),
+            Self::Keyring => out.write_str(
+                "Could not access the Linux keyring. Unlock it and retry, or forget this login.",
+            ),
+            Self::Busy => out.write_str(
+                "This sign-in is in use in another window. Close it before trying again.",
+            ),
+            Self::Expired => {
+                out.write_str("Your saved sign-in expired. Sign in again to continue.")
+            }
             Self::PlanPermission => out.write_str(
                 "ChatGPT plan usage was not granted. Review access in ChatGPT settings.",
             ),

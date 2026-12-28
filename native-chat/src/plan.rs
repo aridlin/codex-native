@@ -1,10 +1,12 @@
 //! Direct, open-source Sign in with ChatGPT. This grant is exclusively for
 //! inference. It cannot authorize the other client’s conversation endpoints.
 mod files;
+mod renewal;
 use super::{Client, Error, Login, MAX_STREAM, Message, Turn, id, sse};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
 pub use files::Attachment;
 use oauth2::CsrfToken;
+pub use renewal::Storage;
 use ring::signature::{RSA_PKCS1_2048_8192_SHA256, RsaPublicKeyComponents};
 use serde_json::{Value, json};
 use std::{
@@ -41,6 +43,8 @@ pub struct Plan {
     issuer: String,
     client_id: String,
     session: Mutex<Option<Credentials>>,
+    subject: String,
+    storage: Option<Box<dyn Storage>>,
     models: Vec<(String, String)>,
 }
 struct Credentials {
@@ -125,16 +129,20 @@ fn verify(
     Ok(field(&claims, "sub")?.to_owned())
 }
 impl PlanLogin {
-    pub fn begin(host: &str, client: Option<&str>) -> Result<Self, Error> {
+    fn endpoints() -> Result<(String, String), Error> {
         #[cfg(debug_assertions)]
         if let Some(port) = option_env!("CODEX_NATIVE_PLAN_TEST_PORT") {
             let origin = format!(
                 "http://127.0.0.1:{}",
                 port.parse::<u16>().map_err(|_| Error::InvalidInput)?
             );
-            return Self::start(host, client, &origin, &format!("{origin}/v1"));
+            return Ok((origin.clone(), format!("{origin}/v1")));
         }
-        Self::start(host, client, ISSUER, API)
+        Ok((ISSUER.to_owned(), API.to_owned()))
+    }
+    pub fn begin(host: &str, client: Option<&str>) -> Result<Self, Error> {
+        let (issuer, api) = Self::endpoints()?;
+        Self::start(host, client, &issuer, &api)
     }
     fn start(
         host: &str,
@@ -228,13 +236,24 @@ impl PlanLogin {
         }
         register(&client_id, Some(&subject))?;
         let credentials = Credentials::parse(&tokens, None)?;
-        let mut plan = Plan {
+        let plan = Plan {
+            subject,
+            storage: None,
             http,
             client_id,
             issuer: self.issuer,
             session: Mutex::new(Some(credentials)),
             models: vec![],
         };
+        plan.catalog(pending)
+    }
+}
+impl Plan {
+    fn catalog(mut self, pending: impl Fn() -> bool) -> Result<Self, Error> {
+        if !pending() {
+            return Err(Error::Cancelled);
+        }
+        let plan = &mut self;
         let catalog = json_body(
             plan.http
                 .agent
@@ -259,11 +278,11 @@ impl PlanLogin {
         if !pending() {
             return Err(Error::Cancelled);
         }
-        Ok(plan)
+        Ok(self)
     }
 }
 impl Credentials {
-    fn parse(t: &Value, old: Option<&Self>) -> Result<Self, Error> {
+    fn parse(t: &Value, old: Option<&str>) -> Result<Self, Error> {
         if !field(t, "token_type")?.eq_ignore_ascii_case("bearer") {
             return Err(Error::Login);
         }
@@ -280,7 +299,7 @@ impl Credentials {
         let refresh = if t.get("refresh_token").is_some() {
             Some(field(t, "refresh_token")?.into())
         } else {
-            old.and_then(|v| v.refresh.clone())
+            old.map(str::to_owned)
         };
         Ok(Self {
             token,
@@ -304,34 +323,36 @@ impl Plan {
         let current = guard.as_mut().ok_or(Error::Login)?;
         if current.issued.elapsed() >= current.lifetime.saturating_sub(Duration::from_secs(30)) {
             let refresh = current.refresh.as_deref().ok_or(Error::Login)?;
-            let t = json_body(
-                self.http
-                    .agent
-                    .post(format!("{}/api/accounts/oauth/token", self.issuer))
-                    .send_form([
-                        ("grant_type", "refresh_token"),
-                        ("client_id", &self.client_id),
-                        ("refresh_token", refresh),
-                        ("resource", &self.http.root),
-                    ]),
-            )?;
-            *current = Credentials::parse(&t, Some(current))?;
+            match self.renew(refresh) {
+                Ok(next) => *current = next,
+                Err(e @ (Error::Expired | Error::Keyring)) => {
+                    *guard = None;
+                    return Err(e);
+                }
+                Err(e) => return Err(e),
+            }
         }
         Ok(current.token.clone())
     }
     /// Stop granting requests immediately, then attempt remote revocation.
     pub fn sign_out(&self) -> Result<(), Error> {
         let session = self.session.lock().map_err(|_| Error::Login)?.take();
-        let Some(token) = session.and_then(|s| s.refresh) else {
-            return Ok(());
-        };
+        let remote = session
+            .and_then(|s| s.refresh)
+            .map_or(Ok(()), |t| self.revoke(&t));
+        if let Some(store) = &self.storage {
+            store.clear()?;
+        }
+        remote
+    }
+    fn revoke(&self, token: &str) -> Result<(), Error> {
         for attempt in 0..3 {
             let response = self
                 .http
                 .agent
                 .post(format!("{}/api/accounts/oauth/revoke", self.issuer))
                 .send_form([
-                    ("token", token.as_str()),
+                    ("token", token),
                     ("token_type_hint", "refresh_token"),
                     ("client_id", &self.client_id),
                 ]);
@@ -535,11 +556,11 @@ mod tests {
         assert!(old.token.is_sensitive());
         grant.as_object_mut().unwrap().remove("scope");
         grant["refresh_token"] = json!("two");
-        let next = Credentials::parse(&grant, Some(&old)).unwrap();
+        let next = Credentials::parse(&grant, old.refresh.as_deref()).unwrap();
         assert_eq!(next.refresh.as_deref(), Some("two"));
         grant["scope"] = json!("openid");
         assert!(matches!(
-            Credentials::parse(&grant, Some(&next)),
+            Credentials::parse(&grant, next.refresh.as_deref()),
             Err(Error::PlanPermission)
         ));
     }

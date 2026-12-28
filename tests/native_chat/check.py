@@ -1,6 +1,8 @@
 """Drive the real GTK client with XTEST in an isolated loopback namespace."""
 
+import fcntl
 import json
+from contextlib import nullcontext
 import os
 import shutil
 import signal
@@ -17,7 +19,8 @@ from Xlib.ext import xtest
 from provider import serve
 
 SAVE_CASES = {"save-plan", "files-plan"}
-PLAN_CASES = SAVE_CASES | { "resume-plan", "plan", "stop-plan", "nonce", "audience", "expired", "issuer", "signature", "permission"}
+KEY_CASES = {"keyring", "key-expiry", "key-forget"}
+PLAN_CASES = SAVE_CASES | KEY_CASES | {"key-first", "resume-plan", "plan", "stop-plan", "nonce", "audience", "expired", "issuer", "signature", "permission"}
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from reconnect import isolated_screen, process, wait
@@ -172,8 +175,48 @@ def exercise(app, screen, home, service, stop, env):
             size = dialog.get_geometry()
             if stop in SAVE_CASES:
                 click(29, 218, dialog)
+            if stop == "key-first":
+                click(29, 256, dialog)
+            if stop == "key-forget":
+                click(155, size.height - 35, dialog)
+                return
             click(size.width - 85, size.height - 35, dialog)
 
+        if stop in KEY_CASES or stop == "key-first":
+            from private_keyring import registration, check_removed
+            if stop == "key-first":
+                sign_in()
+                until("models")
+                welcome = wait(lambda: window(True), "plan notice")
+                focus(welcome)
+                key("Return")
+                assert registration(home)["slot"] and not registration(home)["save"]
+                return
+            slot = registration(home)["slot"]
+            if stop == "keyring":
+                # Hold the same directory lease as a second window.
+                lock, = (home / "CONFIG_HOME/codex-native/chat-plan/locks").iterdir()
+                fd = os.open(lock, os.O_DIRECTORY)
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    sign_in()
+                    time.sleep(0.7)
+                    assert service.events.count("refresh") == 1 and not service.failures
+                finally:
+                    os.close(fd)
+            sign_in()
+            if stop == "keyring":
+                until("outage")
+                assert registration(home)["slot"] == slot
+                sign_in()
+                until("models", 2)
+                assert service.events.count("refresh") == 2
+                assert not window(True) and registration(home)["slot"] == slot
+                click(796, 318)
+            until("expired" if stop == "key-expiry" else "revoked")
+            check_removed(home, env)
+            assert service.events.count("authorize") == 1 and not service.history and not service.failures
+            return
         sign_in()
         def files():
             return list((home / "STATE_HOME/codex-native/chat-plan").glob("*/*.json"))
@@ -346,9 +389,15 @@ def run(stop):
         with isolated_screen(home) as (screen, env), provider() as service:
             install_standins(home, env)
             scenarios = (stop, "resume-plan") if stop in SAVE_CASES else (stop,)
-            for scenario in scenarios:
-                with process(["/fixture/app"], env=env, cwd=home) as app:
-                    exercise(app, screen, home, service, scenario, env)
+            keyring = nullcontext()
+            if stop in KEY_CASES:
+                from private_keyring import temporary_keyring
+                keyring = temporary_keyring(home, env)
+                scenarios = ("key-first", stop)
+            with keyring:
+                for scenario in scenarios:
+                    with process(["/fixture/app"], env=env, cwd=home) as app:
+                        exercise(app, screen, home, service, scenario, env)
         print("PASS", stop or "login, stream, refresh, offline")
 
 
@@ -363,7 +412,7 @@ if __name__ == "__main__":
     watcher.start()
     try:
         for case in sys.argv[1:] or ["full", "spring", "alpha"]:
-            assert case != "resume-plan" and case in PLAN_CASES | {"full", "spring", "alpha"}
+            assert case not in {"resume-plan", "key-first"} and case in PLAN_CASES | {"full", "spring", "alpha"}
             run(None if case == "full" else case)
     finally:
         done.set()

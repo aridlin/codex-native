@@ -120,10 +120,11 @@ impl Drop for Account {
 }
 
 pub enum Reply {
-    StartPlan(u64, u64, String, Option<String>, bool),
+    StartPlan(u64, u64, Box<direct::Choice>),
+    Forgotten(u64, Result<(), Error>),
     RemoveLocal(u64, String, String),
-    Plan(u64, Result<Direct, Error>),
-    RevokeFailed(u64),
+    Plan(u64, Box<Result<Direct, Error>>),
+    RevokeFailed(u64, Error),
     Accept(u64, u64),
     Login(u64, Result<Arc<Transport>, Error>),
     Open(u64, u64, Result<Thread, Error>),
@@ -227,7 +228,10 @@ impl Client {
         }
     }
     fn native_error(&mut self, error: Error) {
-        if matches!(error, Error::Login | Error::Status(401)) {
+        if matches!(
+            error,
+            Error::Login | Error::Expired | Error::Keyring | Error::Status(401)
+        ) {
             self.native.close();
             self.clear_chat_copies();
             self.ui.message(
@@ -320,8 +324,8 @@ impl Client {
             let tx = self.active.tx.clone();
             let epoch = self.native.epoch.wrapping_add(1);
             std::thread::spawn(move || {
-                if direct.transport.sign_out().is_err() {
-                    deliver(&tx, Reply::RevokeFailed(epoch))
+                if let Err(error) = direct.transport.sign_out() {
+                    deliver(&tx, Reply::RevokeFailed(epoch, error))
                 }
             });
         }
@@ -628,10 +632,21 @@ impl Client {
         let epoch = self.native.epoch;
         let current = self.web.serial;
         match r {
-            Reply::StartPlan(e,n,host,client,save) if epoch==e && current==n=>self.start_plan(host,client,save),
+            Reply::StartPlan(e,n,choice) if epoch==e && current==n=>self.start_plan(*choice),
+            Reply::Forgotten(e,result) if epoch==e=> {
+                self.native.login=None;
+                self.web.pending=None;
+                self.tasks.sync_chat_controls=true;
+                match result{
+                    Ok(())=>self.ui.message("Signed out. Saved chats are unchanged.",false),
+                    Err(Error::Busy)=>self.ui.message(&Error::Busy.to_string(),true),
+                    Err(_)=>self.ui.message("Could not confirm full removal. Check your keyring and disconnect in ChatGPT settings.",true),
+                }
+            },
             Reply::RemoveLocal(e,id,parent) if e==epoch=>self.remove_local(&id,&parent),
-            Reply::Plan(e,result) if epoch==e && self.web.pending==Some(Action::Connect)=>self.plan_ready(result),
-            Reply::RevokeFailed(e) if epoch==e=>self.ui.message("Signed out locally. Remote revocation unconfirmed. Disconnect in ChatGPT settings.",true),
+            Reply::Plan(e,result) if epoch==e && self.web.pending==Some(Action::Connect)=>self.plan_ready(*result),
+            Reply::RevokeFailed(e,Error::Keyring) if epoch==e=>self.ui.message("Check your keyring and disconnect in ChatGPT settings. Removal unconfirmed.",true),
+            Reply::RevokeFailed(e,_) if epoch==e=>self.ui.message("Signed out locally. Remote revocation unconfirmed. Disconnect in ChatGPT settings.",true),
             Reply::Accept(e, n)
                 if epoch == e
                     && current == n
