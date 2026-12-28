@@ -147,111 +147,10 @@ fn bubble(text: &str, files: &[String]) -> gtk::Overlay {
     shell
 }
 
-#[derive(Default)]
-struct Activity {
-    counts: [usize; 4],
-    failures: usize,
-    details: String,
-}
-impl Activity {
-    fn push(&mut self, item: &Value) {
-        let status = string(&item["status"]);
-        let failed =
-            matches!(status, "failed" | "declined" | "cancelled") || item["success"] == false;
-        let (index, mut line) = match string(&item["type"]) {
-            "commandExecution" => (0, string(&item["command"]).to_owned()),
-            "fileChange" => (
-                1,
-                items(&item["changes"])
-                    .iter()
-                    .map(|f| format!("{}  {}", string(&f["kind"]["type"]), string(&f["path"])))
-                    .collect::<Vec<_>>()
-                    .join("\n"),
-            ),
-            "webSearch" => (2, format!("Search  {}", string(&item["query"]))),
-            _ => (3, activity(item)),
-        };
-        if !self.details.is_empty() {
-            self.details.push_str("\n\n");
-        }
-        if failed {
-            self.failures += 1;
-            line = format!(
-                "[{}]  {line}",
-                if status.is_empty() { "failed" } else { status }
-            );
-        }
-        self.details.push_str(&line.replace('\0', "�"));
-        self.counts[index] += 1;
-    }
-    fn summary(&self) -> String {
-        let mut parts = Vec::new();
-        for (n, (one, many)) in self.counts.into_iter().zip([
-            ("command", "commands"),
-            ("file update", "file updates"),
-            ("search", "searches"),
-            ("tool call", "tool calls"),
-        ]) {
-            if n > 0 {
-                parts.push(format!("{n} {}", if n == 1 { one } else { many }));
-            }
-        }
-        if self.failures > 0 {
-            parts.push(format!("{} unsuccessful", self.failures));
-        }
-        parts.join("  ·  ")
-    }
-}
-
-// One disclosure per run of consecutive activity. Retain the details as plain
-// data while folded, avoiding off-screen text layout for long tool histories.
-struct ToolGroup {
-    log: Rc<RefCell<Activity>>,
-    expander: gtk::Expander,
-    summary: gtk::Label,
-    detail: gtk::Label,
-}
-impl ToolGroup {
-    fn new(rows: &gtk::Box) -> Self {
-        let log = Rc::new(RefCell::new(Activity::default()));
-        let summary = gtk::Label::new(None);
-        summary.set_xalign(0.0);
-        summary.set_wrap(true);
-        summary.add_css_class("task-summary");
-        let detail = selectable("task-detail");
-        let expander = gtk::Expander::new(None);
-        expander.add_css_class("task-log");
-        expander.set_label_widget(Some(&summary));
-        expander.set_child(Some(&detail));
-        let state = log.clone();
-        let body = detail.clone();
-        expander.connect_expanded_notify(move |widget| {
-            if widget.is_expanded() {
-                body.set_text(&state.borrow().details);
-            } else {
-                body.set_text("");
-            }
-        });
-        rows.append(&expander);
-        Self {
-            log,
-            expander,
-            summary,
-            detail,
-        }
-    }
-    fn push(&self, i: &Value) {
-        let mut log = self.log.borrow_mut();
-        log.push(i);
-        self.summary.set_text(&log.summary());
-        if log.failures > 0 {
-            self.summary.add_css_class("failed");
-        }
-        if self.expander.is_expanded() {
-            self.detail.set_text(&log.details);
-        }
-    }
-}
+use crate::{
+    tool_log::ToolGroup,
+    turn_view::{Changes, Checklist},
+};
 
 fn escaped(s: &str) -> glib::GString {
     glib::markup_escape_text(&s.replace('\0', "�"))
@@ -456,7 +355,7 @@ impl Reply {
             glib::ControlFlow::Break
         });
     }
-    fn complete(self, text: &str, media: &media::Context) {
+    fn complete(self, text: &str, media: &media::Context, plan: bool, actions: bool) {
         let final_text = if text.is_empty() {
             self.pending.text.borrow().clone()
         } else {
@@ -474,13 +373,41 @@ impl Reply {
                 }
             }
         }
-        if !has_code
-            && safe.len() >= 640
+        if actions
+            && !safe.trim().is_empty()
             && let Some(tx) = &media.tx
         {
-            let button = canvas_button(tx, "markdown", &safe);
-            button.set_halign(gtk::Align::Start);
-            self.body.append(&button);
+            let bar = gtk::Box::new(gtk::Orientation::Horizontal, 5);
+            bar.add_css_class("reply-actions");
+            let copy = gtk::Button::with_label(if plan { "Copy plan" } else { "Copy reply" });
+            copy.add_css_class("code-action");
+            let raw = Rc::new(safe);
+            let value = raw.clone();
+            copy.connect_clicked(move |b| {
+                b.clipboard().set_text(value.as_str());
+                b.set_label("Copied");
+                let weak = b.downgrade();
+                glib::timeout_add_local_once(std::time::Duration::from_millis(1200), move || {
+                    if let Some(b) = weak.upgrade() {
+                        b.set_label(if plan { "Copy plan" } else { "Copy reply" });
+                    }
+                });
+            });
+            bar.append(&copy);
+            if plan || (!has_code && raw.len() >= 640) {
+                bar.append(&canvas_button(tx, "markdown", &raw));
+            }
+            if plan {
+                let use_plan = gtk::Button::with_label("Use in new chat  ›");
+                use_plan.set_tooltip_text(Some(
+                    "Prepare a new draft in the same folder. Review permissions before sending.",
+                ));
+                use_plan.add_css_class("use-plan");
+                let tx = tx.clone();
+                use_plan.connect_clicked(move |_| emit(&tx, Event::UsePlan(raw.as_ref().clone())));
+                bar.append(&use_plan);
+            }
+            self.body.append(&bar);
         }
     }
 }
@@ -490,16 +417,23 @@ pub struct Transcript {
     media: media::Context,
     live: HashMap<String, Reply>,
     tools: Option<ToolGroup>,
+    commands: HashMap<String, ToolGroup>,
+    checklist: Option<Checklist>,
+    changes: Option<Changes>,
+    last_changes: Option<Changes>,
 }
 impl Transcript {
     pub fn new(rows: gtk::Box) -> Self {
-        let css = gtk::CssProvider::new();
-        css.load_from_string(include_str!("transcript.css"));
-        gtk::style_context_add_provider_for_display(
-            &rows.display(),
-            &css,
-            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
-        );
+        thread_local! { static STYLED: Cell<bool> = const { Cell::new(false) }; }
+        if !STYLED.with(|x| x.replace(true)) {
+            let css = gtk::CssProvider::new();
+            css.load_from_string(include_str!("transcript.css"));
+            gtk::style_context_add_provider_for_display(
+                &rows.display(),
+                &css,
+                gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
+            );
+        }
         rows.add_css_class("transcript");
         rows.set_spacing(8);
         rows.set_margin_top(8);
@@ -514,6 +448,10 @@ impl Transcript {
             media: media::Context::default(),
             live: HashMap::new(),
             tools: None,
+            commands: HashMap::new(),
+            checklist: None,
+            changes: None,
+            last_changes: None,
         }
     }
     pub fn context(&mut self, cwd: Option<&str>, tx: &Sender) {
@@ -523,7 +461,70 @@ impl Transcript {
         self.media.tx = Some(tx.clone());
     }
     pub fn turn(&mut self, turn: &str) {
+        self.finish_turn();
         self.media.turn = turn.to_owned();
+    }
+    pub fn finish_turn(&mut self) {
+        for group in self.commands.values() {
+            group.finish();
+        }
+        self.commands.clear();
+        self.tools = None;
+        self.checklist = None;
+        if let Some(changes) = self.changes.take()
+            && changes.available()
+        {
+            self.last_changes = Some(changes);
+        }
+    }
+    pub fn plan_steps(&mut self, p: &Value) {
+        if self.checklist.is_none() && items(&p["plan"]).is_empty() {
+            return;
+        }
+        self.tools = None;
+        self.checklist
+            .get_or_insert_with(|| Checklist::new(&self.rows))
+            .update(p);
+    }
+    fn change_row(&mut self) -> Option<&Changes> {
+        let tx = self.media.tx.as_ref()?;
+        Some(
+            self.changes
+                .get_or_insert_with(|| Changes::new(&self.rows, tx)),
+        )
+    }
+    pub fn diff(&mut self, patch: &str) {
+        if patch.is_empty() && self.changes.is_none() {
+            return;
+        }
+        if let Some(c) = self.change_row() {
+            c.update(patch);
+        }
+    }
+    pub fn review(&self) -> Option<String> {
+        self.changes
+            .as_ref()
+            .or(self.last_changes.as_ref())
+            .and_then(Changes::patch)
+    }
+    fn command(&mut self, id: &str) -> ToolGroup {
+        if let Some(owner) = self.commands.get(id) {
+            return owner.clone();
+        }
+        let owner = self
+            .tools
+            .get_or_insert_with(|| ToolGroup::new(&self.rows))
+            .clone();
+        if !id.is_empty() {
+            self.commands.insert(id.to_owned(), owner.clone());
+        }
+        owner
+    }
+    pub fn command_start(&mut self, i: &Value) {
+        self.command(string(&i["id"])).start(i);
+    }
+    pub fn command_output(&mut self, p: &Value) {
+        self.command(string(&p["itemId"])).delta(p);
     }
     pub fn image(&self, token: u64, result: &Value) {
         self.media.image(token, result);
@@ -540,6 +541,10 @@ impl Transcript {
                 older.item(i);
             }
         }
+        older.finish_turn();
+        if self.last_changes.is_none() {
+            self.last_changes = older.last_changes;
+        }
         while let Some(row) = older.rows.last_child() {
             older.rows.remove(&row);
             self.rows.prepend(&row);
@@ -547,6 +552,10 @@ impl Transcript {
     }
     pub fn reset(&mut self) {
         self.media.clear();
+        self.commands.clear();
+        self.checklist = None;
+        self.changes = None;
+        self.last_changes = None;
         self.live.clear();
         self.tools = None;
         while let Some(row) = self.rows.first_child() {
@@ -590,16 +599,28 @@ impl Transcript {
             "agentMessage" | "plan" => {
                 self.tools = None;
                 let text = string(&i["text"]);
+                let proposal = i["type"] == "plan";
+                let actions = proposal || i["phase"] != "commentary";
                 if let Some(reply) = self.live.remove(string(&i["id"])) {
-                    reply.complete(text, &self.media);
+                    reply.complete(text, &self.media, proposal, actions);
                 } else if !text.is_empty() {
-                    Reply::new(&self.rows).complete(text, &self.media);
+                    Reply::new(&self.rows).complete(text, &self.media, proposal, actions);
                 }
             }
+            "commandExecution" => self.command(string(&i["id"])).push(i),
             _ if !activity(i).is_empty() => {
                 self.tools
                     .get_or_insert_with(|| ToolGroup::new(&self.rows))
                     .push(i);
+                if i["type"] == "fileChange"
+                    && i["status"] == "completed"
+                    && !items(&i["changes"]).is_empty()
+                {
+                    let cwd = self.media.cwd.clone();
+                    if let Some(c) = self.change_row() {
+                        c.file(&i["changes"], cwd.as_deref());
+                    }
+                }
             }
             _ => {}
         }
@@ -628,19 +649,6 @@ mod tests {
         assert_eq!(
             title(&json!({"name":null,"preview":"first\nsecond"})),
             "first"
-        );
-    }
-    #[test]
-    fn tool_group_counts_failures_without_hiding_details() {
-        let mut log = Activity::default();
-        for status in ["completed", "failed"] {
-            log.push(&json!({"type":"commandExecution","status":status,"command":"cargo test"}));
-        }
-        log.push(&json!({"type":"webSearch","query":"GTK"}));
-        assert_eq!(log.summary(), "2 commands  ·  1 search  ·  1 unsuccessful");
-        assert_eq!(
-            log.details,
-            "cargo test\n\n[failed]  cargo test\n\nSearch  GTK"
         );
     }
     #[test]

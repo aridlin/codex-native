@@ -36,11 +36,12 @@ struct Saved {
     files: attachments::Snapshot,
     file_bytes: usize,
     plan: bool,
+    proposal: Option<String>,
     setup: Option<NewChat>,
 }
 impl Saved {
     fn content(&self) -> bool {
-        !self.text.is_empty() || !self.files.is_empty()
+        !self.text.is_empty() || !self.files.is_empty() || self.proposal.is_some()
     }
     fn bytes(&self) -> usize {
         self.text.len().saturating_add(self.file_bytes)
@@ -59,6 +60,16 @@ fn replace_editor(view: &gtk::TextView, text: &str, cursor: i32, anchor: i32) {
 }
 
 impl Drafts {
+    pub fn new_chat_occupied(&self) -> bool {
+        // A budget alone is restored when navigating to New chat and can
+        // safely apply to the plan. Don't replace a chosen project or text.
+        self.0.borrow().get(&Key(false, None)).is_some_and(|s| {
+            s.content()
+                || s.setup
+                    .as_ref()
+                    .is_some_and(|n| !n.automatic || !n.project.is_empty())
+        })
+    }
     pub fn clear(&self) {
         self.0.borrow_mut().clear();
     }
@@ -75,6 +86,7 @@ impl Drafts {
         c.ui.prompt.buffer().char_count() != 0
             || !c.ui.attachments.is_empty()
             || !c.ui.attachments.ready()
+            || c.active.proposal.is_some()
     }
     fn fits(&self, bytes: usize) -> bool {
         let held = self.0.borrow().values().map(Saved::bytes).sum::<usize>();
@@ -100,7 +112,9 @@ impl Drafts {
         }
         let key = Key::current(c);
         let text = ui::content(&c.ui.prompt);
-        let file_bytes = a.retained_bytes();
+        let file_bytes = a
+            .retained_bytes()
+            .saturating_add(c.active.proposal.as_ref().map_or(0, String::len));
         if !self.fits(text.len().saturating_add(file_bytes)) {
             c.ui.message(
                 "Drafts use 128 MiB. Send a draft or remove an attachment to switch chats.",
@@ -128,6 +142,7 @@ impl Drafts {
             files: a.take(),
             file_bytes,
             plan: !key.0 && c.ui.plan.is_active(),
+            proposal: c.active.proposal.clone(),
             setup,
         };
         replace_editor(&c.ui.prompt, "", 0, 0);
@@ -156,6 +171,7 @@ impl Drafts {
             c.ui.mode.set_selected(0);
         }
         c.ui.plan.set_active(!key.0 && saved.plan);
+        c.proposal(saved.proposal);
         if key.1.is_none() {
             c.active.automatic = true;
             c.active.path.clear();
@@ -218,6 +234,25 @@ mod tests {
         assert!(d.fits(MAX_HELD - 4));
         assert!(!d.fits(MAX_HELD - 3));
         assert!(d.has(false, Some("a")));
+    }
+    #[test]
+    fn budget_only_allows_a_plan_but_explicit_folder_is_preserved() {
+        let drafts = Drafts::default();
+        for automatic in [false, true] {
+            drafts.0.borrow_mut().insert(
+                Key(false, None),
+                Saved {
+                    setup: Some(NewChat {
+                        project: String::new(),
+                        automatic,
+                        limit: Some(50),
+                        reserve: None,
+                    }),
+                    ..Saved::default()
+                },
+            );
+            assert_eq!(drafts.new_chat_occupied(), !automatic);
+        }
     }
     #[test]
     fn plan_only_is_not_a_message_badge() {

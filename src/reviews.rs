@@ -90,7 +90,7 @@ impl Review {
 
 // Drop callback identifiers only. In particular keep cwd, environment, actual
 // patch, network target and all permission fields when matching a single retry.
-pub fn key(method: &str, params: &Value, patch: Option<&String>) -> Value {
+pub fn key(method: &str, params: &Value, patch: Option<&Value>) -> Value {
     let mut args = params.clone();
     if let Some(fields) = args.as_object_mut() {
         for name in ["turnId", "itemId", "approvalId", "startedAtMs", "reason"] {
@@ -98,6 +98,28 @@ pub fn key(method: &str, params: &Value, patch: Option<&String>) -> Value {
         }
     }
     json!({"method":method,"params":args,"patch":patch})
+}
+
+pub fn patch_summary(changes: &Value) -> Option<String> {
+    let files = changes.as_array()?;
+    if files.is_empty() {
+        return None;
+    }
+    let mut parts = Vec::new();
+    for file in files {
+        let path = file["path"].as_str().filter(|s| !s.trim().is_empty())?;
+        let op = file["kind"]["type"].as_str()?;
+        let target = file["kind"]["move_path"]
+            .as_str()
+            .map(|to| format!(" → {}", json!(to)))
+            .unwrap_or_default();
+        parts.push(format!(
+            "{op}  {}{target}\n{}",
+            json!(path),
+            file["diff"].as_str()?
+        ));
+    }
+    Some(parts.join("\n\n"))
 }
 
 #[derive(Default)]
@@ -327,6 +349,12 @@ mod tests {
         let a = key("patch", &p, Some(&"old".into()));
         assert_eq!(a, key("patch", &n, Some(&"old".into())));
         assert_ne!(a, key("patch", &n, Some(&"new".into())));
+        let add = json!([{"path":"alpha","kind":{"type":"add"},"diff":"data"}]);
+        let moved =
+            json!([{"path":"alpha","kind":{"type":"update","move_path":"beta"},"diff":"data"}]);
+        assert_ne!(key("patch", &p, Some(&add)), key("patch", &n, Some(&moved)));
+        assert!(patch_summary(&moved).unwrap().contains("beta"));
+        assert!(patch_summary(&json!([])).is_none());
     }
     #[test]
     fn late_decision_survives_resolution_and_ignores_expired_timer() {

@@ -1,4 +1,6 @@
-.preview { background:#062517; border-left:1px solid #33724d; padding:7px 10px 8px; }
+/* The allowance rails overlay the window. Keep controls clear of the 16px
+   right rail and the 11px left rail when the panel occupies the window. */
+.preview { background:#062517; border-left:1px solid #33724d; margin-right:16px; padding:7px 10px 8px 13px; }
 .preview > overlay > box { margin:2px 6px 2px 11px; }
 .preview > scrolledwindow { border:1px solid #216c41; background:#031c10; }
 .preview textview,.preview textview text { color:#f4f1d9; background:#031c10; font-size:14px; caret-color:#86ee76; }
@@ -7,3 +9,16 @@
 .preview button.image-button:hover,.preview button.image-button:checked { color:#031c10; background:#86ee76; }
 .preview button.image-button:disabled { color:#799d82; }
 .preview .action { font-size:13px; margin:0 12px 0 9px; }
+.preview .patch dropdown > button { border-left:3px solid #86ee76; background:#103922; padding:3px 8px; }
+.preview .patch dropdown > button:hover { background:#155835; }
+.preview .patch dropdown label { font-size:13px; }
+.preview .patch scrolledwindow { border:1px solid #216c41; background:#031c10; }
+.preview .patch textview,.preview .patch textview text { font-size:13px; color:#e4ead5; }
+.preview .patch .patch-plus,.preview .patch .patch-minus { font-size:12px; font-weight:700; padding:3px 6px; }
+.preview .patch .patch-plus { background:#123f27; color:#a0f990; }
+.preview .patch .patch-minus { background:#462519; color:#ffb38d; }
+.preview .patch .patch-warning { font-size:12px; color:#ffd186; }
+.preview .patch checkbutton label,.preview .patch button label { font-size:12px; font-weight:700; }
+.preview .patch button.image-button { padding:2px 3px; }
+.preview .patch button.text-button { border:1px solid #33724d; color:#86ee76; padding:3px 4px; }
+.preview .patch button.text-button:hover,.preview .patch button.text-button:focus-visible { background:#86ee76; color:#031c10; }

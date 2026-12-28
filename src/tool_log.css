@@ -1,0 +1,21 @@
+.transcript label.task-summary.running { color:#86ee76; }
+.transcript .command-frame {
+    margin: 2px 2px 3px 6px;
+    background:#041d12;
+    border-left:2px solid #388a51;
+}
+.transcript label.command-state {
+    color:#b7fda2;
+    font-size:12px;
+    font-weight:700;
+}
+.transcript label.command-state.failed { color:#ffb09f; }
+.transcript .command-frame button.code-action { padding:2px 6px; }
+.transcript .command-frame button.code-action label { font-size:12px; }
+.transcript .command-text,
+.transcript .command-text text {
+    font-family:"IBM Plex Mono", monospace;
+    font-size:13px;
+    color:#d5eacd;
+    background:#041d12;
+}

@@ -143,3 +143,10 @@ checkbutton:focus-visible {outline-color:#86ee76;}
 button.unread-task {background:#382617; border-left:3px solid #ffa35d;}
 button.unread-task:hover {background:#57371e;}
 button.unread-task label {color:#ffb36b; font-weight:700;}
+.slash-palette {padding:8px; background:#092c1a; border:1px solid #33724d; border-left:3px solid #50b967;}
+.slash-palette > label {padding:3px 8px 7px; color:#abcbab;}
+.slash-palette > button {padding:2px 9px;min-height:23px;}
+.slash-palette > button.highlight {background:#86ee76;}
+.slash-palette > button.highlight label {color:#031c10;}
+.slash-palette > button:hover {background:#155835;}
+.slash-palette > button:hover label {color:#f4f1d9;}

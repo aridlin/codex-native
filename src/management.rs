@@ -1,8 +1,12 @@
 //! Local pins and Codex thread actions. Buttons capture a stable backend ID, account
 //! epoch and library view. A list index is never used for a mutation.
 use crate::{
-    Client, Event, Phase, Request as Rpc, Sender, chat, emit, inbox, inbox::full_name, press,
-    transcript::string, ui,
+    Client, Event, Phase, Request as Rpc, Sender, chat, emit, inbox,
+    inbox::full_name,
+    press,
+    server::{self, Reviewer},
+    transcript::string,
+    ui,
 };
 use gtk::{gdk, glib, prelude::*};
 use serde_json::{Value, json};
@@ -13,6 +17,7 @@ struct Target {
     archived: bool,
     id: String,
     name: String,
+    cwd: String,
 }
 impl Target {
     fn new(login: u64, archived: bool, row: &Value) -> Option<Self> {
@@ -25,6 +30,7 @@ impl Target {
             archived,
             id: id.to_owned(),
             name: full_name(row),
+            cwd: string(&row["cwd"]).into(),
         })
     }
 
@@ -32,15 +38,21 @@ impl Target {
         if self.login != login || self.archived != inbox.archived {
             return None;
         }
-        inbox
-            .codex_rows()
-            .find(|row| !inbox::web(row) && row["id"] == self.id && full_name(row) == self.name)
+        inbox.codex_rows().find(|row| {
+            !inbox::web(row)
+                && row["id"] == self.id
+                && string(&row["cwd"]) == self.cwd
+                && full_name(row) == self.name
+        })
     }
 }
 
 #[derive(Clone, Debug)]
 enum Edit {
     Rename(String),
+    Branch(String),
+    Fork(String, Reviewer),
+    NameBranch(String),
     Archive,
     Restore,
 }
@@ -54,9 +66,24 @@ impl Request {
     fn rpc(&self) -> Option<(&'static str, Value)> {
         let id = &self.target.id;
         match &self.edit {
-            Edit::Rename(name) if !self.target.archived && valid_name(name) => {
+            Edit::Rename(name) | Edit::NameBranch(name)
+                if !self.target.archived && valid_name(name) =>
+            {
                 Some(("thread/name/set", json!({"threadId":id,"name":name.trim()})))
             }
+            Edit::Branch(name) if !self.target.archived && valid_name(name) => {
+                // The sidebar status can be stale, e.g. after a turn from the phone.
+                Some(("thread/read", json!({"threadId":id,"includeTurns":false})))
+            }
+            Edit::Fork(name, reviewer) if !self.target.archived && valid_name(name) => Some((
+                "thread/fork",
+                json!({
+                    "threadId":id, "ephemeral":false, "excludeTurns":true,
+                    "deferGoalContinuation":true, "sandbox":"read-only",
+                    "approvalPolicy":"on-request", "approvalsReviewer":reviewer.wire(),
+                    "config":{"features.default_mode_request_user_input":true}
+                }),
+            )),
             Edit::Archive if !self.target.archived => {
                 Some(("thread/archive", json!({"threadId":id})))
             }
@@ -75,6 +102,50 @@ impl Request {
 }
 fn valid_name(s: &str) -> bool {
     !s.trim().is_empty() && !s.chars().any(char::is_control)
+}
+
+const BUSY: &str = "Wait for this chat to finish before branching.";
+
+fn branch_name(source: &str) -> String {
+    let title: String = source
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(80)
+        .collect();
+    format!("Branch · {}", title.trim())
+}
+
+fn branch_source(target: &Target, row: &Value) -> Result<(), &'static str> {
+    if row["id"] != target.id
+        || row["cwd"] != target.cwd
+        || row["ephemeral"] == true
+        || inbox::web(row)
+        || !std::path::Path::new(&target.cwd).is_absolute()
+    {
+        return Err(
+            "Could not verify the saved Codex chat and its folder. Refresh Recent and try again.",
+        );
+    }
+    match string(&row["status"]["type"]) {
+        "idle" | "notLoaded" => Ok(()),
+        "active" => Err(BUSY),
+        _ => Err("Codex could not confirm the chat is idle. Open it and try again."),
+    }
+}
+
+fn confirmed_fork<'a>(target: &Target, result: &'a Value, reviewer: Reviewer) -> Option<&'a Value> {
+    let row = &result["thread"];
+    let id = string(&row["id"]);
+    (inbox::valid_id(id)
+        && id != target.id
+        && !inbox::web(row)
+        && row["forkedFromId"] == target.id
+        && row["cwd"] == target.cwd
+        && row["ephemeral"] == false
+        && row["attachedToThreadId"].is_null()
+        && row["status"]["type"] == "idle"
+        && server::check_session(result, false, reviewer).is_ok())
+    .then_some(row)
 }
 
 #[derive(Clone)]
@@ -276,6 +347,13 @@ pub fn row_menu(
                     "Rename…",
                     ask(Edit::Rename(String::new())),
                 );
+                menu_item(
+                    &menu,
+                    &list,
+                    &tx,
+                    "Branch into new chat…",
+                    ask(Edit::Branch(branch_name(&target.name))),
+                );
                 menu_item(&menu, &list, &tx, "Archive…", ask(Edit::Archive));
             }
             list.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
@@ -305,10 +383,15 @@ pub fn row_menu(
 
 fn dialog(parent: &gtk::ApplicationWindow, tx: &Sender, request: Request, row: &Value) {
     let (heading, verb, explanation) = match request.edit {
-        Edit::Rename(_) => (
+        Edit::Rename(_) | Edit::NameBranch(_) => (
             "Rename Codex chat",
             "SAVE",
             "Choose a name for this conversation.",
+        ),
+        Edit::Branch(_) | Edit::Fork(..) => (
+            "Branch into new chat",
+            "BRANCH",
+            "Copy the saved conversation into a new chat in the same folder. Files stay shared and drafts stay in their original chats. The branch opens read-only with Browser off. No prompt runs.",
         ),
         Edit::Archive => (
             "Archive Codex chat?",
@@ -364,10 +447,13 @@ fn dialog(parent: &gtk::ApplicationWindow, tx: &Sender, request: Request, row: &
     );
     let cancel = gtk::Button::new();
     press::key(&cancel, &ui::label("CANCEL", "action"), press::Style::Key);
-    let entry = if matches!(request.edit, Edit::Rename(_)) {
+    let entry = if matches!(request.edit, Edit::Rename(_) | Edit::Branch(_)) {
         let field = gtk::Entry::new();
-        field.set_text(&request.target.name);
-        field.set_placeholder_text(Some("Chat name"));
+        let branch = matches!(request.edit, Edit::Branch(_));
+        if branch {
+            body.append(&ui::label("NEW CHAT NAME", "section"));
+        }
+        field.set_placeholder_text(Some(if branch { "New chat name" } else { "Chat name" }));
         field.set_activates_default(true);
         ok.set_sensitive(false);
         let accept = ok.downgrade();
@@ -377,6 +463,10 @@ fn dialog(parent: &gtk::ApplicationWindow, tx: &Sender, request: Request, row: &
                 let name = input.text();
                 accept.set_sensitive(valid_name(&name) && initial.trim() != name.trim());
             }
+        });
+        field.set_text(match &request.edit {
+            Edit::Branch(name) => name,
+            _ => &request.target.name,
         });
         body.append(&press::plate(&field, &field, press::Style::Field));
         Some(field)
@@ -422,7 +512,12 @@ fn dialog(parent: &gtk::ApplicationWindow, tx: &Sender, request: Request, row: &
         };
         let mut request = request.clone();
         if let Some(entry) = &entry {
-            request.edit = Edit::Rename(entry.text().trim().to_owned());
+            let name = entry.text().trim().to_owned();
+            request.edit = if matches!(request.edit, Edit::Branch(_)) {
+                Edit::Branch(name)
+            } else {
+                Edit::Rename(name)
+            };
         }
         button.set_sensitive(false);
         win.close();
@@ -439,6 +534,36 @@ impl Client {
         })
     }
 
+    pub fn branch_open_chat(&mut self) {
+        let Some(target) = self
+            .active
+            .id
+            .as_deref()
+            .and_then(|id| self.inbox.codex_rows().find(|r| r["id"] == id))
+            .and_then(|row| Target::new(self.login, self.inbox.archived, row))
+            .filter(|t| !t.archived)
+        else {
+            self.ui.message(
+                "Open a saved Codex chat from Recent to create a branch.",
+                true,
+            );
+            return;
+        };
+        let edit = Edit::Branch(branch_name(&target.name));
+        self.manage(Action(Op::Ask(Request { target, edit })));
+    }
+    pub fn branching_current(&self) -> bool {
+        self.management_request().is_some_and(|r| {
+            matches!(r.edit, Edit::Branch(_) | Edit::Fork(..)) && self.current_target(&r.target)
+        })
+    }
+
+    fn branch_busy(&self, target: &Target) -> bool {
+        self.has_background_task(&target.id)
+            || (self.current_target(target)
+                && (self.active.phase != Phase::Idle || self.active.flow.queued(&target.id)))
+    }
+
     pub fn management_sync(&self) {
         let pending = self.management_request();
         self.ui.archive.set_sensitive(
@@ -449,6 +574,9 @@ impl Client {
         );
         if let Some(req) = pending {
             self.ui.list.set_sensitive(false);
+            if self.branching_current() && self.active.phase == Phase::Idle {
+                self.ui.send.set_sensitive(false);
+            }
             if matches!(req.edit, Edit::Archive)
                 && self.active.id.as_ref() == Some(&req.target.id)
                 && !self.web.active
@@ -538,11 +666,22 @@ impl Client {
             }
             return;
         }
+        let branch = matches!(&op, Op::Ask(r) | Op::Commit(r) if matches!(r.edit, Edit::Branch(_)));
         if !self.ready
-            || self.active.phase != Phase::Idle
+            || (self.active.phase != Phase::Idle && !(branch && self.can_navigate()))
             || self.web.pending == Some(chat::Action::Send)
             || self.management_request().is_some()
         {
+            if branch {
+                self.ui.message(
+                    if self.ready {
+                        "Wait for the current operation to finish before branching."
+                    } else {
+                        "Codex is offline. Reconnect before branching."
+                    },
+                    true,
+                );
+            }
             self.ui.archive.set_active(self.inbox.archived);
             return;
         }
@@ -574,6 +713,10 @@ impl Client {
                 .message("This chat changed. Reopen its menu and try again.", true);
             return;
         };
+        if branch && self.branch_busy(target) {
+            self.ui.message(BUSY, true);
+            return;
+        }
         if let Op::Copy(_, field) = &op {
             let text = string(&row[*field]);
             if !text.is_empty() && !text.contains('\0') {
@@ -616,6 +759,9 @@ impl Client {
             Op::Ask(req) => dialog(&self.ui.window, &self.active.tx, req, row),
             Op::Commit(req) => {
                 if let Some((method, params)) = req.rpc() {
+                    if branch {
+                        self.ui.message("Checking saved chat…", false);
+                    }
                     self.request(Rpc::Manage(req), method, params);
                 }
             }
@@ -628,6 +774,20 @@ impl Client {
             return;
         }
         if !req.succeeded(reply) {
+            if matches!(req.edit, Edit::NameBranch(_)) {
+                self.list(false);
+                self.ui.message(
+                    "Branch created, but Codex could not save its name. Rename it from Recent.",
+                    true,
+                );
+                return;
+            }
+            if matches!(req.edit, Edit::Branch(_) | Edit::Fork(..))
+                && matches!(reply["error"]["code"].as_i64(), Some(-32601 | -32602))
+            {
+                self.ui.message("This Codex backend does not support safe branching. Update Codex and try again.", true);
+                return;
+            }
             let reason = reply["error"]["message"]
                 .as_str()
                 .unwrap_or("The server did not confirm the requested chat change.");
@@ -637,7 +797,37 @@ impl Client {
         let current = self.current_target(&req.target);
         let id = &req.target.id;
         let message = match &req.edit {
-            Edit::Rename(name) => {
+            Edit::Branch(name) => {
+                if self.branch_busy(&req.target) {
+                    self.ui.message(BUSY, true);
+                    return;
+                }
+                if req.target.current(self.login, &self.inbox).is_none() {
+                    self.ui.message(
+                        "The source chat changed. Reopen its menu and try again.",
+                        true,
+                    );
+                    return;
+                }
+                if let Err(message) = branch_source(&req.target, &reply["result"]["thread"]) {
+                    self.ui.message(message, true);
+                    return;
+                }
+                let fork = Request {
+                    target: req.target,
+                    edit: Edit::Fork(name.clone(), self.ui.reviewer()),
+                };
+                if let Some((method, params)) = fork.rpc() {
+                    self.ui.message("Creating branch…", false);
+                    self.request(Rpc::Manage(fork), method, params);
+                }
+                return;
+            }
+            Edit::Fork(name, reviewer) => {
+                self.open_branch(&req.target, name, *reviewer, &reply["result"]);
+                return;
+            }
+            Edit::Rename(name) | Edit::NameBranch(name) => {
                 if current {
                     self.ui.title.set_text(name);
                 }
@@ -649,7 +839,15 @@ impl Client {
                 if let Some(r) = self.inbox.pins.rows.get_mut(id) {
                     r["name"] = json!(name);
                 }
-                "Chat renamed"
+                if matches!(req.edit, Edit::NameBranch(_)) {
+                    if current {
+                        "Branch created · Read only · Browser off"
+                    } else {
+                        "Branch created in Recent. Your current chat is still open."
+                    }
+                } else {
+                    "Chat renamed"
+                }
             }
             Edit::Archive => {
                 if current && self.active.phase == Phase::Idle && !self.draft_present() {
@@ -667,6 +865,44 @@ impl Client {
         self.render_list();
         self.list(false);
         self.ui.message(message, false);
+    }
+
+    fn open_branch(&mut self, source: &Target, name: &str, reviewer: Reviewer, result: &Value) {
+        let Some(row) = confirmed_fork(source, result, reviewer) else {
+            self.list(false);
+            self.ui.message(
+                "Could not verify a separate read-only branch. Check Recent before trying again.",
+                true,
+            );
+            return;
+        };
+        let id = string(&row["id"]);
+        if self.active.id.as_deref() == Some(id) || self.has_other_work(id) {
+            self.ui.message(
+                "Codex returned an existing chat. No chat was opened or renamed.",
+                true,
+            );
+            return;
+        }
+        // The usual navigation path parks drafts, including any unsent files.
+        // A fork already has an attached, verified session, unlike a history row.
+        self.navigate(Some(row.clone()));
+        if !self.web.active && self.active.id.as_deref() == Some(id) {
+            self.active.attached = true;
+            self.active.active_model = string(&result["model"]).to_owned();
+            self.ui.mode.set_selected(0);
+            self.ui.browser.set_active(false);
+        }
+        // A normal fork has the same preview as its source and no name.
+        if let Some(target) = Target::new(self.login, false, row) {
+            let rename = Request {
+                target,
+                edit: Edit::NameBranch(name.to_owned()),
+            };
+            if let Some((method, params)) = rename.rpc() {
+                self.request(Rpc::Manage(rename), method, params);
+            }
+        }
     }
 }
 
@@ -717,6 +953,87 @@ mod tests {
         assert!(request(Edit::Restore, false).rpc().is_none());
         assert!(request(Edit::Archive, true).rpc().is_none());
         assert!(request(Edit::Rename("Test".into()), true).rpc().is_none());
+    }
+
+    #[test]
+    fn branch_checks_live_state_then_forks_by_id_without_starting_work() {
+        let name = branch_name("One\n");
+        assert_eq!(name, "Branch · One");
+        let read = Edit::Branch(name.clone());
+        assert!(request(read.clone(), true).rpc().is_none());
+        assert_eq!(
+            request(read, false).rpc(),
+            Some((
+                "thread/read",
+                json!({"threadId":"thread-41","includeTurns":false})
+            ))
+        );
+        for reviewer in [Reviewer::Automatic, Reviewer::Manual] {
+            let fork = Edit::Fork(name.clone(), reviewer);
+            assert!(request(fork.clone(), true).rpc().is_none());
+            let (method, args) = request(fork, false).rpc().unwrap();
+            assert_eq!(method, "thread/fork");
+            assert_eq!(args["threadId"], "thread-41");
+            assert_eq!(args["sandbox"], "read-only");
+            assert_eq!(args["approvalsReviewer"], reviewer.wire());
+            assert_eq!(args["approvalPolicy"], "on-request");
+            assert_eq!(args["excludeTurns"], true);
+            assert_eq!(args["deferGoalContinuation"], true);
+            assert_eq!(args["ephemeral"], false);
+            for key in [
+                "path",
+                "cwd",
+                "input",
+                "dynamicTools",
+                "developerInstructions",
+            ] {
+                assert!(args.get(key).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn branch_rejects_an_active_or_changed_source() {
+        let mut row = json!({"id":"source", "cwd":"/example", "status":{"type":"notLoaded"}});
+        let target = Target::new(1, false, &row).unwrap();
+        assert!(branch_source(&target, &row).is_ok());
+        row["status"]["type"] = json!("active");
+        assert_eq!(branch_source(&target, &row), Err(BUSY));
+        row["status"]["type"] = json!("idle");
+        assert!(branch_source(&target, &row).is_ok());
+        row["cwd"] = json!("/other");
+        assert!(branch_source(&target, &row).is_err());
+        row["cwd"] = json!("/example");
+        row["id"] = json!("other");
+        assert!(branch_source(&target, &row).is_err());
+    }
+
+    #[test]
+    fn only_a_verified_read_only_child_can_be_opened_and_named() {
+        let target = Target::new(1, false, &json!({"id":"source","cwd":"/example"})).unwrap();
+        let result = json!({
+            "thread":{"id":"child","cwd":"/example","forkedFromId":"source",
+                "status":{"type":"idle"},"ephemeral":false},
+            "sandbox":{"type":"readOnly"},"approvalPolicy":"on-request","approvalsReviewer":"user"
+        });
+        let valid = |reply: &Value| confirmed_fork(&target, reply, Reviewer::Manual).is_some();
+        assert!(valid(&result));
+        assert!(confirmed_fork(&target, &result, Reviewer::Automatic).is_none());
+        for (field, value) in [
+            ("id", json!("source")),
+            ("forkedFromId", json!("other")),
+            ("attachedToThreadId", json!("source")),
+            ("ephemeral", json!(true)),
+            ("cwd", json!("/other")),
+            ("status", json!({"type":"active"})),
+        ] {
+            let mut changed = result.clone();
+            changed["thread"][field] = value;
+            assert!(!valid(&changed));
+        }
+        let mut writable = result.clone();
+        writable["sandbox"]["type"] = json!("workspaceWrite");
+        assert!(!valid(&writable));
     }
 
     #[test]

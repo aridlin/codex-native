@@ -262,6 +262,7 @@ impl Client {
                         return;
                     }
                     self.tasks.navigation += 1;
+                    self.proposal(None);
                     self.web.clear();
                     self.set_product(web);
                     self.drafts.clone().restore(self);

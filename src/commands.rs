@@ -10,6 +10,9 @@ pub enum Command {
     Default(String),
     New,
     Help,
+    Status,
+    Fork,
+    Diff,
     Compact,
 }
 
@@ -31,6 +34,9 @@ pub fn parse(prompt: &str) -> Option<Command> {
     match word {
         "plan" => Some(Command::Plan(task())),
         "default" => Some(Command::Default(task())),
+        "diff" if bare => Some(Command::Diff),
+        "status" if bare => Some(Command::Status),
+        "fork" if bare => Some(Command::Fork),
         "help" if bare => Some(Command::Help),
         "compact" if bare => Some(Command::Compact),
         "new" | "clear" if bare => Some(Command::New),
@@ -81,22 +87,7 @@ pub fn help(parent: &gtk::ApplicationWindow) {
         .margin_start(16)
         .margin_end(22)
         .build();
-    for (row, (command, description)) in [
-        (
-            "/plan",
-            "Switch to Plan mode to explore a task before making changes.",
-        ),
-        ("/default", "Return to the normal Codex workflow."),
-        (
-            "/compact",
-            "Ask Codex to summarize the current chat context. Saved messages stay in history.",
-        ),
-        ("/new", "Start a new chat. /clear does the same."),
-        ("/help", "Open this command list."),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    for (row, &(command, description)) in crate::palette::COMMANDS.iter().enumerate() {
         let name = ui::label(command, "section");
         name.set_valign(gtk::Align::Start);
         name.set_selectable(true);
@@ -182,6 +173,7 @@ mod tests {
         ] {
             assert_eq!(parse(input), None);
         }
+        assert_eq!(parse("/diff"), Some(Command::Diff));
         assert_eq!(parse("/help"), Some(Command::Help));
         assert_eq!(parse("/compact"), Some(Command::Compact));
         assert_eq!(parse("/new"), Some(Command::New));

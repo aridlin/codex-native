@@ -74,3 +74,16 @@
     background: #041d12;
 }
 .transcript .asset video { background: #02120b; }
+.transcript .turn-steps {margin:8px 14px;}
+.transcript .turn-steps title {color:#b4ff9d;}
+.transcript .turn-steps title:hover label {color:#86ee76;}
+.transcript button.review-diff, .plan-draft {
+    padding:3px 10px; background:#103922; color:#b4ff9d;
+    border:1px solid #236241; border-left:3px solid #50b967;
+}
+.transcript button.review-diff:hover, .transcript button.use-plan:hover {background:#155835;}
+.transcript button.review-diff label, .transcript button.use-plan label {font-size:13px;font-weight:700;}
+.transcript button.use-plan {color:#86ee76; background:#103c25; padding:2px 9px;}
+.transcript .reply-actions button.code-action {padding:1px 5px;min-height:18px;color:#abcbab;}
+.transcript .reply-actions button.code-action label {font-size:12px;}
+.transcript .reply-actions button.code-action:hover {color:#86ee76;}

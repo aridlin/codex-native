@@ -62,6 +62,7 @@ fn matches(text: &glib::GStr, pattern: &glib::Regex, chars: bool) -> Vec<Span> {
 enum Target {
     Label(gtk::Label, Option<gtk::Expander>),
     Code(gtk::TextView),
+    Tool(gtk::Expander, usize),
 }
 
 struct Page {
@@ -75,6 +76,7 @@ struct Page {
 enum Mark {
     Label(gtk::Label, Option<pango::AttrList>, Option<gtk::Expander>),
     Code(gtk::TextBuffer, gtk::TextTag),
+    Tool(Option<Box<Mark>>, Option<gtk::Expander>),
 }
 impl Drop for Mark {
     fn drop(&mut self) {
@@ -91,6 +93,12 @@ impl Drop for Mark {
                 }
             }
             Self::Code(buffer, tag) => buffer.tag_table().remove(tag),
+            Self::Tool(mark, opened) => {
+                mark.take();
+                if let Some(e) = opened {
+                    e.set_expanded(false);
+                }
+            }
         }
     }
 }
@@ -98,6 +106,14 @@ impl Drop for Mark {
 impl Target {
     fn mark(&self, span: Span) -> Mark {
         match self {
+            Self::Tool(exp, index) => {
+                let opened = (!exp.is_expanded()).then(|| exp.clone());
+                exp.set_expanded(true);
+                let mark = crate::tool_log::view(exp, *index)
+                    .filter(|view| span.end <= view.buffer().char_count())
+                    .map(|view| Box::new(Self::Code(view).mark(span)));
+                Mark::Tool(mark, opened)
+            }
             Self::Label(label, expander) => {
                 let opened = expander.as_ref().filter(|e| !e.is_expanded()).cloned();
                 if let Some(e) = &opened {
@@ -135,6 +151,14 @@ impl Target {
 
     fn reveal(&self, span: Span, history: &gtk::ScrolledWindow) {
         let (source, y): (&gtk::Widget, f32) = match self {
+            Self::Tool(exp, index) => {
+                if exp.is_expanded()
+                    && let Some(view) = crate::tool_log::view(exp, *index)
+                {
+                    Self::Code(view).reveal(span, history);
+                }
+                return;
+            }
             Self::Label(label, _) => {
                 if !label.is_mapped() || span.end as usize > label.text().len() {
                     return;
@@ -220,8 +244,13 @@ impl Index {
             if let Some(summary) = exp.label_widget() {
                 self.collect(&summary, pattern, owner);
             }
-            // ToolGroup keeps the command outside GTK while folded. Read it
-            // synchronously and restore the fold before the next layout pass.
+            if crate::tool_log::visit(exp, |index, body| {
+                let text = glib::GString::from(body);
+                let spans = matches(text.as_gstr(), pattern, true);
+                self.add(Target::Tool(exp.clone(), index), spans);
+            }) {
+                return;
+            }
             let folded = !exp.is_expanded();
             if folded {
                 exp.set_expanded(true);

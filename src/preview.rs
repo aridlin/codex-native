@@ -1,7 +1,7 @@
 //! Local read-only preview and a separate, unsaved text canvas. No document is
 //! executed. All converters consume an open file descriptor, never a shell or
 //! a filename interpreted as a command, URL, wildcard or archive destination.
-use crate::{press, ui};
+use crate::{patch, press, ui};
 use gtk::{
     Orientation::{Horizontal as H, Vertical as V},
     gdk, gio, glib,
@@ -290,6 +290,8 @@ struct State {
     editor: gtk::TextView,
     picture: gtk::Picture,
     scroll: gtk::ScrolledWindow,
+    toolbar: gtk::Box,
+    review: gtk::Box,
     undo: gtk::Button,
     redo: gtk::Button,
     save: gtk::Button,
@@ -303,6 +305,7 @@ struct State {
     file: RefCell<Option<PathBuf>>,
     page: Cell<u32>,
     epoch: Cell<u64>,
+    review_id: Cell<u64>,
     prompting: Cell<bool>,
     saving: Cell<bool>,
 }
@@ -347,6 +350,9 @@ impl Preview {
         let close = icon("window-close-symbolic", "Hide panel");
         top.append(&close);
         root.append(&press::plate(&top, &top, press::Style::Field));
+        let review = gtk::Box::new(V, 0);
+        review.set_visible(false);
+        root.append(&review);
         let scroll = gtk::ScrolledWindow::builder()
             .vexpand(true)
             .hexpand(true)
@@ -405,6 +411,8 @@ impl Preview {
             editor,
             picture,
             scroll,
+            toolbar,
+            review,
             undo,
             redo,
             save,
@@ -418,10 +426,14 @@ impl Preview {
             file: RefCell::default(),
             page: Cell::new(1),
             epoch: Cell::new(0),
+            review_id: Cell::new(0),
             prompting: Cell::new(false),
             saving: Cell::new(false),
         });
-        click(&s, &close, |s| s.root.set_visible(false));
+        click(&s, &close, |s| {
+            s.review_id.set(s.review_id.get().wrapping_add(1));
+            s.root.set_visible(false);
+        });
         click(&s, &s.prev, |s| s.render(s.page.get().saturating_sub(1)));
         click(&s, &s.next, |s| s.render(s.page.get() + 1));
         click(&s, &s.undo, |s| s.editor.buffer().undo());
@@ -548,7 +560,10 @@ impl Preview {
         &self.0.root
     }
     pub fn reopen(&self) {
-        if self.0.epoch.get() == 0 || self.0.file.borrow().is_some() {
+        if self.0.epoch.get() == 0
+            || self.0.file.borrow().is_some()
+            || self.0.review.first_child().is_some()
+        {
             self.canvas(String::new(), String::new());
         } else {
             self.0.root.set_visible(true);
@@ -562,6 +577,44 @@ impl Preview {
     }
     pub fn canvas(&self, language: String, text: String) {
         self.0.guard(move |s| s.write_canvas(&language, &text));
+    }
+    pub fn diff(&self, patch: String) {
+        let weak = Rc::downgrade(&self.0);
+        let epoch = self.0.epoch.get();
+        let request = self.0.review_id.get().wrapping_add(1);
+        self.0.review_id.set(request);
+        glib::MainContext::default().spawn_local(async move {
+            let result = gio::spawn_blocking(move || patch::Review::parse(patch))
+                .await
+                .unwrap_or(Err("Unable to prepare this review."));
+            let Some(s) = weak
+                .upgrade()
+                .filter(|s| s.epoch.get() == epoch && s.review_id.get() == request)
+            else {
+                return;
+            };
+            match result {
+                Ok(doc) => s.guard(move |s| {
+                    s.file.take();
+                    s.prepare(&doc.summary(), false);
+                    s.heading.set_text("CHANGES");
+                    s.toolbar.set_visible(false);
+                    s.scroll.set_visible(false);
+                    s.info.set_visible(false);
+                    s.review.append(&doc.widget());
+                    s.review.set_visible(true);
+                }),
+                Err(message) => {
+                    if let Some(window) = s.window.upgrade() {
+                        gtk::AlertDialog::builder()
+                            .message("Cannot display changes")
+                            .detail(message)
+                            .build()
+                            .show(Some(&window));
+                    }
+                }
+            }
+        });
     }
 }
 
@@ -620,6 +673,13 @@ impl State {
     fn prepare(&self, name: &str, canvas: bool) -> u64 {
         let generation = self.epoch.get() + 1;
         self.epoch.set(generation);
+        if let Some(review) = self.review.first_child() {
+            self.review.remove(&review);
+        }
+        self.review.set_visible(false);
+        self.toolbar.set_visible(true);
+        self.scroll.set_visible(true);
+        self.info.set_visible(true);
         self.root.set_visible(true);
         self.heading
             .set_text(if canvas { "CANVAS" } else { "PREVIEW" });

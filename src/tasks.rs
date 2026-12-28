@@ -34,6 +34,7 @@ impl Request {
             self,
             Self::Image(..)
                 | Self::Attach
+                | Self::PreparePlan(_)
                 | Self::Turn
                 | Self::Compact
                 | Self::History(_)
@@ -76,6 +77,9 @@ impl Hidden {
     }
 }
 impl Client {
+    pub fn has_background_task(&self, id: &str) -> bool {
+        self.tasks.by_thread(id).is_some()
+    }
     pub fn has_other_work(&self, id: &str) -> bool {
         self.tasks.by_thread(id).is_some() || self.drafts.has(false, Some(id))
     }

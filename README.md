@@ -61,6 +61,7 @@ Start a task, press **Ctrl N**, and send another request while the first one run
 - **Pin** a Codex or ChatGPT conversation from its ⋮ menu or by right-clicking. Pinned conversations appear above Recent and still follow search. With a known ChatGPT user and workspace, the client stores Codex IDs and hashed ChatGPT IDs under `$XDG_STATE_HOME/codex-native/pins`. Otherwise pins last for this session. A pinned ChatGPT conversation needs a matching title source.
 - **Steer** sends a change of direction to the running Codex turn. **Queue** saves a separate follow-up until that turn succeeds. Select the queued text to edit it, use the arrows to reorder it, or remove it. Stop, a failure, or either usage limit pauses automatic sending. Use **Start** to resume. Queued work belongs to this window and disappears when you close it.
 - **Right-click** a Codex row or open its ⋮ menu to rename it, archive it, or copy its ID and available paths. Use the archive icon beside Recent to find and restore archived conversations. Finish active work and send or clear any draft before archiving.
+- **Branch into new chat** copies an idle Codex conversation through the server. Give the branch a name, then continue from its saved history. It opens read-only with Browser off. Branching sends no prompt and leaves drafts in the original chat. Both chats share the same folder and files.
 - **Orange rows** flag unread results. Bring the conversation into view and return to the latest message to clear the marker. When available, Codex supplies revisioned read state. A local marker for other completions contains no message text.
 - **Settings → App** controls notifications for questions, manual approvals, completed tasks, failures and limits. Background-only mode still alerts you about other chats while this window has focus. Notifications omit prompts, commands and filenames. Click an alert to open its conversation, even if a search hides the row. This requires an open client and a Linux notification service that supports actions. Window focus also depends on the compositor.
 
@@ -68,19 +69,40 @@ Start a task, press **Ctrl N**, and send another request while the first one run
 
 ## Commands and questions
 
-Use the **Plan** button or enter a command in the Codex composer.
+Type `/` at the start of an idle Codex message. Filter by typing more letters. Choose with ↑ or ↓ and Enter, or click a command. Tab completes the name so you can keep typing. Esc hides the menu.
+
+![Command menu in the laptop layout](screenshots/commands.png)
 
 | Command | Result |
 | --- | --- |
 | `/plan` or `/plan design the migration` | Select the Codex Plan preset, optionally sending the task in the same step |
 | `/default` or `/default start the migration` | Switch back to Default |
-| `/compact` | Ask the server to compact the active conversation context |
+| `/status` | Inspect the folder, model, reasoning, permissions, token counts, account allowance and chat limits |
+| `/diff` | Open the most recent available patch in the loaded conversation |
+| `/fork` | Branch the open conversation into a new chat |
+| `/compact` | Ask the server to summarize the conversation context, including after reopening a chat |
 | `/new` or `/clear` | Start a new chat and keep the old conversation in history |
 | `/help` | Show the command list |
+
+**Plan** also works from the composer button. On a proposed plan, choose **Use in new chat** to attach it to a new draft in the same folder. Review the folder and access, add optional directions or files, then press **Send**. Only then does the app ask the server to prepare the plan for a fresh thread. **View** opens a separate copy in Canvas. Editing that copy leaves the attachment unchanged.
+
+The status dialog separates total chat tokens from the last model call. It shows live readings from this page when supplied by the server. A reopened chat may have no reading until its next turn.
 
 Codex questions appear above the composer. Select a suggestion or type your own answer for each question. **Answer** submits the choices together. **Skip** returns no answers. Required questions wait for a decision. Untouched optional questions time out after 30 seconds. Interacting with an answer cancels that timer. The question form leaves the composer draft alone. Use the official sign-in screen for credentials.
 
 ![Plan mode with a selected answer](screenshots/questions.png)
+
+## Review changes and commands
+
+Select **Review changes** below a turn. Pick a file, jump between hunks with the arrows and toggle wrapping or patch headers. **Copy diff** copies the selected file. **Copy all** copies the whole patch. The viewer is read-only and never opens file paths from a patch.
+
+![Two-file change with additions and deletions in the side preview](screenshots/review.png)
+
+Live review uses the server’s combined diff when available. Reopened chats show the recorded edits in order, so repeated changes can count more than once. Patches over 2 MiB exceed the viewer limit. Staging and reverting still require separate tools.
+
+Expand a command group to inspect the command, output, duration and exit status that Codex reported. **Ctrl F** searches retained output even inside a collapsed group. The client keeps up to the last 64 KiB per command and 1 MiB per group. It shows a progress checklist when the server sends plan steps. **Copy reply** copies a completed answer as Markdown.
+
+![Expanded shell command with output and exit status](screenshots/log.png)
 
 ## Usage and chat budgets
 
@@ -171,7 +193,7 @@ The screenshots use synthetic conversations and local sample files on an offscre
 
 The client prefers the installed desktop backend at `/usr/lib/chatgpt/resources/codex`, then `codex` on PATH. Set `CODEX_NATIVE_BIN` to an absolute executable path to override it. The desktop reference was package 26.1218.51550 with Codex 0.180.0-alpha.5.1. The native client identifies itself as `codex_native`. It uses the [Codex app server](https://developers.openai.com/codex/app-server/) via standard input and output, including thread listing, loading, resuming, streaming, steering and interruption. The server loads normal project instructions and configuration. The client supplies no replacement base or developer prompt.
 
-A regular launch requests thread metadata from your Codex profile. Live messages can consume usage, change conversation history and invoke your configured tools. Concurrent Codex tasks share your account allowance and can edit the same files if you give them overlapping projects. Use separate folders for independent edits. Avoid editing the same thread from multiple clients simultaneously. Wait for a ChatGPT browser send to finish before switching conversations. Desktop-specific injected instructions, hosted integrations, third-party MCP elicitation forms, terminals, voice and full diff review are outside this build.
+A regular launch requests thread metadata from your Codex profile. Live messages can consume usage, change conversation history and invoke your configured tools. Concurrent Codex tasks share your account allowance and can edit the same files if you give them overlapping projects. Use separate folders for independent edits. Avoid editing the same thread from multiple clients simultaneously. Wait for a ChatGPT browser send to finish before switching conversations. Desktop-specific injected instructions, hosted integrations, third-party MCP elicitation forms, terminals and voice are outside this build.
 
 The executable needs GTK 4.12 or later and compatible Linux system libraries. Archivo Black and IBM Plex Mono provide the intended typography. Phone QR rendering uses `/usr/bin/qrencode`. The optional browser uses Node, the installed ChatGPT package's Playwright Core at `/usr/lib/chatgpt/resources/cua_node/lib/node_modules/playwright-core`, and an installed Playwright Chromium or Firefox, or a supported system Chromium. The helper scripts are embedded in the binary.
 
@@ -190,6 +212,6 @@ cargo clippy --locked --all-targets -- -D warnings
 
 The screenshots were captured from GTK on private offscreen Xvfb displays with synthetic chats, example documents and sample usage data. Tests cover the Dither Press masks, message parsing, attachments, chat budgets, automatic update validation and other client behavior. The GUI checks include a right-edge drag, all three stop modes, choice submission, text entry and file previews. The bundled Codex app server was also exercised with a temporary profile and a local model fixture for Plan and Default questions, token updates, attachments, project instructions, browser calls and delayed approvals.
 
-The [keyboard-driven integration test](tests/README.md) runs against an isolated GTK window and a synthetic backend. It checks concurrent tasks, background budget stops, queue handling, question routing and draft restoration. Separate checks used the installed Codex app server with two simultaneous turns and a local model. A private notification service exercised filtered history, late clicks and unread receipts.
+The [keyboard-driven integration test](tests/README.md) runs against an isolated GTK window and a synthetic backend. It checks concurrent tasks, background budget stops, queue handling, question routing, draft restoration, status and branching. Separate checks used the installed Codex app server and a local model for concurrent turns, branching, plan handoff, command execution and two-file edits. The progress checklist was exercised with synthetic events. A private notification service exercised filtered history, late clicks and unread receipts.
 
 Testing did not involve a personal ChatGPT session, phone pairing, a real purchase or a performance benchmark. This is an independent project. OpenAI does not publish or support this client.

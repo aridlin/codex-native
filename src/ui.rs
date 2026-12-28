@@ -59,6 +59,7 @@ pub struct Page {
     pub approvals: gtk::Box,
     pub questions: crate::questions::Questions,
     pub plan: gtk::ToggleButton,
+    pub proposal: crate::plans::Attachment,
     pub attachments: crate::attachments::Attachments,
     pub browser: gtk::ToggleButton,
     pub unpin: gtk::Button,
@@ -67,6 +68,7 @@ pub struct Page {
     pub history: gtk::ScrolledWindow,
     pub older: gtk::Button,
     pub prompt: gtk::TextView,
+    pub picker: crate::palette::Picker,
     pub send: gtk::Button,
     pub model: gtk::DropDown,
     pub effort: gtk::DropDown,
@@ -738,6 +740,8 @@ impl Page {
         footer.append(&feedback);
         let composer = gtk::Box::new(V, 6);
         composer.add_css_class("composer");
+        let proposal = crate::plans::Attachment::new(tx);
+        composer.append(&proposal.bar);
 
         let prompt = gtk::TextView::builder()
             .wrap_mode(gtk::WrapMode::WordChar)
@@ -1007,7 +1011,12 @@ impl Page {
         key.set_propagation_phase(gtk::PropagationPhase::Capture);
         let keys = tx.clone();
         let buffer = prompt.buffer();
+        let picker = crate::palette::Picker::new(&prompt, &composer, tx);
+        let menu = picker.clone();
         key.connect_key_pressed(move |_, k, _, mods| {
+            if menu.handle(k, mods) {
+                return glib::Propagation::Stop;
+            }
             if k == gdk::Key::BackSpace && buffer.char_count() == 0 {
                 return glib::Propagation::Stop;
             }
@@ -1084,6 +1093,7 @@ impl Page {
             approvals,
             questions,
             plan,
+            proposal,
             attachments,
             browser,
             unpin,
@@ -1092,6 +1102,7 @@ impl Page {
             history,
             older,
             prompt,
+            picker,
             send,
             model,
             effort,

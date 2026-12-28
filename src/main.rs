@@ -1,10 +1,16 @@
 mod alerts;
 mod app_icon;
 mod drafts;
+mod palette;
+mod patch;
 mod pins;
+mod plans;
 mod receipts;
+mod status;
 mod task_menu;
 mod tasks;
+mod tool_log;
+mod turn_view;
 use alerts::Alert;
 mod attachments;
 mod browser;
@@ -70,6 +76,10 @@ enum Event {
     Catalog(u64, Result<Vec<Value>, String>),
     Imported(u64, Result<Vec<Value>, String>),
     Preview(PathBuf),
+    Diff(String),
+    UsePlan(String),
+    ShowPlan,
+    RemovePlan,
     ChoosePreview,
     BlankCanvas,
     Canvas(String, String),
@@ -92,6 +102,7 @@ enum Event {
     Offline,
     New,
     Send,
+    RunCommand(&'static str),
     Action,
     Open(String),
     Edit,
@@ -107,6 +118,10 @@ fn emit(tx: &Sender, e: Event) {
     let local = matches!(
         e,
         Event::Edit
+            | Event::ShowPlan
+            | Event::RemovePlan
+            | Event::UsePlan(_)
+            | Event::Diff(_)
             | Event::Action
             | Event::Answer(..)
             | Event::Review(..)
@@ -121,6 +136,7 @@ fn emit(tx: &Sender, e: Event) {
             | Event::BrowserToggle
             | Event::Older
             | Event::Send
+            | Event::RunCommand(_)
             | Event::Chat(chat::Input::Switch(_))
     );
     let _ = tx.channel.unbounded_send(if local && tx.page != 0 {
@@ -145,6 +161,7 @@ enum Request {
     List(u64, bool),
     History(bool),
     Attach,
+    PreparePlan(String),
     Turn,
     Steer {
         thread: String,
@@ -178,15 +195,17 @@ struct Conversation {
     attached: bool,
     active_model: String,
     plan_sent: bool,
+    proposal: Option<String>,
     compacting: bool,
     incoming: bool,
     turn: Option<String>,
     phase: Phase,
     flow: flow::State,
     budget: budget::Budget,
+    tokens: Value,
     handoff: Option<u64>,
     staged: String,
-    changes: HashMap<String, String>,
+    changes: HashMap<String, Value>,
 }
 impl Conversation {
     fn new(page: &ui::Page, tx: Sender, receipts: receipts::Receipts) -> Self {
@@ -210,11 +229,13 @@ impl Conversation {
             attached: false,
             active_model: String::new(),
             plan_sent: false,
+            proposal: None,
             compacting: false,
             incoming: false,
             turn: None,
             phase: Phase::Idle,
             budget: budget::Budget::draft(),
+            tokens: Value::Null,
             handoff: None,
             staged: String::new(),
             changes: HashMap::new(),
@@ -348,6 +369,8 @@ impl Client {
         let s = &self.settings;
         let b = &self.active.budget;
         u.usage.configure(s.display, b.reserve, enabled);
+        u.picker
+            .enable(enabled && available && !self.branching_current());
         u.workspaces.set_budget(
             s,
             u.usage.meter(),
@@ -368,7 +391,8 @@ impl Client {
         u.older.set_visible(!self.active.older.is_null());
         u.mode.set_sensitive(idle && !self.active.attached);
         u.review.set_sensitive(idle);
-        u.plan.set_sensitive(idle);
+        u.plan.set_sensitive(idle && self.active.proposal.is_none());
+        u.proposal.bar.set_sensitive(idle);
         u.approvals
             .set_sensitive(self.ready && (idle || busy) && !self.active.incoming);
         u.attachments.set_sensitive(idle || busy);
@@ -382,7 +406,9 @@ impl Client {
             busy || (available
                 && !self.blocked()
                 && u.attachments.ready()
-                && (!content(&u.prompt).trim().is_empty() || !u.attachments.is_empty())),
+                && (!content(&u.prompt).trim().is_empty()
+                    || !u.attachments.is_empty()
+                    || self.active.proposal.is_some())),
         );
         u.action.set_text(if busy { "■  STOP" } else { "▷  SEND" });
         u.send.set_tooltip_text(Some(if busy {
@@ -399,11 +425,13 @@ impl Client {
         self.web.clear();
         self.active.active_model.clear();
         self.active.plan_sent = false;
+        self.proposal(None);
         self.active.compacting = false;
         self.ui.plan.set_active(false);
         self.ui.mode.set_selected(0);
         self.ui.questions.drain();
         self.active.budget = budget::Budget::draft();
+        self.active.tokens = Value::Null;
         self.active.handoff = None;
         self.active.log.context(None, &self.active.tx);
         self.active.path.clear();
@@ -462,6 +490,13 @@ impl Client {
         let plan = matches!(cmd, Command::Plan(_));
         match cmd {
             Command::Plan(text) | Command::Default(text) => {
+                if plan && self.active.proposal.is_some() {
+                    self.ui.message(
+                        "Remove the attached plan before switching back to Plan mode.",
+                        true,
+                    );
+                    return true;
+                }
                 self.ui.plan.set_active(plan);
                 self.ui.prompt.buffer().set_text(&text);
                 if !text.is_empty() {
@@ -487,6 +522,23 @@ impl Client {
                     emit(&self.active.tx, Event::New);
                 }
             }
+            Command::Status => {
+                self.ui.prompt.buffer().set_text("");
+                self.status();
+            }
+            Command::Fork => {
+                self.ui.prompt.buffer().set_text("");
+                self.branch_open_chat();
+            }
+            Command::Diff => {
+                self.ui.prompt.buffer().set_text("");
+                if let Some(patch) = self.active.log.review() {
+                    self.ui.preview.diff(patch);
+                } else {
+                    self.ui
+                        .message("No changes to review in the loaded turns.", false);
+                }
+            }
             Command::Help => {
                 self.ui.prompt.buffer().set_text("");
                 commands::help(&self.ui.window);
@@ -495,15 +547,10 @@ impl Client {
                 self.ui.prompt.buffer().set_text("");
                 if self.blocked() {
                     self.ui.message(self.budget_notice(), true);
-                } else if self.active.attached && self.active.id.is_some() {
+                } else if self.active.id.is_some() {
                     self.active.compacting = true;
-                    self.active.phase = Phase::Starting;
-                    self.ui.message("Compacting context…", false);
-                    self.request(
-                        Request::Compact,
-                        "thread/compact/start",
-                        json!({"threadId":self.active.id}),
-                    );
+                    self.active.staged.clear();
+                    self.begin_turn();
                 } else {
                     self.ui
                         .message("Send a message in this chat before compacting it.", true);
@@ -517,7 +564,7 @@ impl Client {
             self.web_send();
             return;
         }
-        if !self.ready || self.active.phase != Phase::Idle {
+        if !self.ready || self.active.phase != Phase::Idle || self.branching_current() {
             return;
         }
         if let Some(cmd) = commands::parse(&content(&self.ui.prompt))
@@ -531,7 +578,9 @@ impl Client {
         }
         self.active.staged = content(&self.ui.prompt);
         if !self.ui.attachments.ready()
-            || (self.active.staged.trim().is_empty() && self.ui.attachments.is_empty())
+            || (self.active.staged.trim().is_empty()
+                && self.ui.attachments.is_empty()
+                && self.active.proposal.is_none())
         {
             return;
         }
@@ -582,9 +631,31 @@ impl Client {
             self.start_turn();
         }
     }
+    fn attached(&mut self, id: &str) {
+        let new_chat = self.active.id.is_none();
+        self.active.id = Some(id.to_owned());
+        if new_chat && (self.active.budget.limit.is_some() || self.active.budget.reserve.is_some())
+        {
+            self.save_budget();
+        }
+        self.active.attached = true;
+        if new_chat && self.foreground {
+            self.render_list();
+        }
+        self.start_turn();
+    }
     fn start_turn(&mut self) {
         if self.blocked() {
             self.finish();
+            return;
+        }
+        if self.active.compacting {
+            self.ui.message("Compacting context…", false);
+            self.request(
+                Request::Compact,
+                "thread/compact/start",
+                json!({"threadId":self.active.id}),
+            );
             return;
         }
         let model = self.model().and_then(|m| m["model"].as_str());
@@ -690,6 +761,7 @@ impl Client {
         self.enforce();
     }
     fn finish(&mut self) {
+        self.active.log.finish_turn();
         self.active.flow.finish();
         self.active.compacting = false;
         self.ui.questions.drain();
@@ -870,6 +942,18 @@ impl Client {
             Event::Web(serial, op, data) => self.web_reply(serial, op, data),
             Event::ChoosePreview => self.choose_file(false),
             Event::Preview(path) => self.ui.preview.open(path),
+            Event::Diff(text) if self.foreground => self.ui.preview.diff(text),
+            Event::UsePlan(text) if self.foreground => self.new_from_plan(text),
+            Event::ShowPlan if self.foreground => {
+                if let Some(text) = &self.active.proposal {
+                    self.ui.preview.canvas("markdown".into(), text.clone());
+                }
+            }
+            Event::RemovePlan if self.active.phase == Phase::Idle => {
+                self.proposal(None);
+                self.ui.prompt.grab_focus();
+                self.ui.message("", false);
+            }
             Event::Canvas(lang, text) => self.ui.preview.canvas(lang, text),
             Event::BlankCanvas => self.ui.preview.reopen(),
             Event::UsageTick(full) if full || self.uses_reserve() => self.usage_read(),
@@ -1017,6 +1101,20 @@ impl Client {
                 self.flow_action(flow::Action::Steer)
             }
             Event::Send => self.send(),
+            Event::RunCommand(name) => {
+                // A popup selection must never send a draft typed in the
+                // meantime or become a steering message on a running turn.
+                if self.ready
+                    && self.foreground
+                    && !self.web.active
+                    && self.active.phase == Phase::Idle
+                    && !self.branching_current()
+                    && content(&self.ui.prompt) == name
+                    && let Some(cmd) = commands::parse(name)
+                {
+                    self.command(cmd);
+                }
+            }
             Event::Action if self.active.phase == Phase::Running => self.interrupt(),
             Event::Action => self.send(),
             Event::Search => self.list(false),
@@ -1327,7 +1425,17 @@ impl Client {
                 };
                 if self.active.id.is_none() {
                     self.active.browser_registered = self.ui.browser.is_active();
-                    let title = if self.active.staged.trim().is_empty() {
+                    let title = if let Some(plan) = &self.active.proposal {
+                        plan.trim_start()
+                            .trim_start_matches('#')
+                            .trim_start()
+                            .lines()
+                            .next()
+                            .unwrap_or("Implement the plan")
+                            .chars()
+                            .take(80)
+                            .collect()
+                    } else if self.active.staged.trim().is_empty() {
                         self.ui
                             .attachments
                             .labels()
@@ -1363,18 +1471,31 @@ impl Client {
                 }
                 self.active.active_model = string(&r["model"]).into();
                 self.active.plan_sent = r["collaborationMode"]["mode"] == "plan";
-                let new_chat = self.active.id.is_none();
-                self.active.id = Some(id.to_owned());
-                if new_chat
-                    && (self.active.budget.limit.is_some() || self.active.budget.reserve.is_some())
+                if let Some(plan) = &self.active.proposal
+                    && self.active.id.is_none()
                 {
-                    self.save_budget();
+                    self.request(
+                        Request::PreparePlan(id.into()),
+                        "thread/prepareApprovedPlan",
+                        json!({"threadId":id,"markdown":plan}),
+                    );
+                } else {
+                    self.attached(id);
                 }
-                self.active.attached = true;
-                if new_chat && self.foreground {
-                    self.render_list();
-                }
-                self.start_turn();
+            }
+            Request::PreparePlan(id) => {
+                let Some(text) = plans::prompt(string(&r["prompt"]), &self.active.staged) else {
+                    self.finish();
+                    self.ui.message(
+                        "The server could not prepare the plan. Your draft is still here.",
+                        true,
+                    );
+                    return;
+                };
+                self.active.staged = text;
+                self.ui.prompt.buffer().set_text(&self.active.staged);
+                self.proposal(None);
+                self.attached(&id);
             }
             Request::Turn => self.running(string(&r["turn"]["id"])),
             Request::Compact => {}
@@ -1478,7 +1599,11 @@ impl Client {
             return;
         }
         if m == "thread/tokenUsage/updated" {
-            if p["turnId"].as_str() == Some(turn) && self.active.budget.observe(&p["tokenUsage"]) {
+            if p["turnId"].as_str() != Some(turn) {
+                return;
+            }
+            self.active.tokens = p["tokenUsage"].clone();
+            if self.active.budget.observe(&p["tokenUsage"]) {
                 self.save_budget();
                 self.enforce();
                 self.sync();
@@ -1492,15 +1617,23 @@ impl Client {
                 .active
                 .log
                 .delta(string(&p["itemId"]), string(&p["delta"])),
+            "turn/diff/updated" => self.active.log.diff(string(&p["diff"])),
+            "turn/plan/updated" => self.active.log.plan_steps(p),
+            "item/commandExecution/outputDelta" => self.active.log.command_output(p),
+            "item/fileChange/patchUpdated" => {
+                self.active
+                    .changes
+                    .insert(string(&p["itemId"]).into(), p["changes"].clone());
+            }
             "item/started" => {
+                if i["type"] == "commandExecution" {
+                    self.active.log.command_start(i);
+                }
                 let text = activity(i);
                 if i["type"] == "fileChange" {
-                    let patch = items(&i["changes"])
-                        .iter()
-                        .map(|f| format!("{}\n{}", string(&f["path"]), string(&f["diff"])))
-                        .collect::<Vec<_>>()
-                        .join("\n\n");
-                    self.active.changes.insert(string(&i["id"]).into(), patch);
+                    self.active
+                        .changes
+                        .insert(string(&i["id"]).into(), i["changes"].clone());
                 }
                 if !text.is_empty() {
                     self.ui.message(&text, false);
@@ -1627,13 +1760,17 @@ impl Client {
                 json!({"decision":"decline"}),
             ),
             "item/fileChange/requestApproval" => {
-                let paths = self.active.changes.get(string(&p["itemId"]));
+                let paths = self
+                    .active
+                    .changes
+                    .get(string(&p["itemId"]))
+                    .and_then(reviews::patch_summary);
                 (
                     "Allow file changes?",
                     format!(
                         "{}\n{}\n{}",
                         reason,
-                        paths.cloned().unwrap_or_default(),
+                        paths.as_deref().unwrap_or_default(),
                         string(&p["grantRoot"])
                     ),
                     paths
@@ -1689,7 +1826,17 @@ impl Client {
         }
     }
     fn answer(&mut self, r: &mut Review, allow: bool, delayed: bool) {
-        let allow = allow && self.active.phase == Phase::Running;
+        let mut allow = allow && self.active.phase == Phase::Running;
+        if allow
+            && r.key["method"] == "item/fileChange/requestApproval"
+            && self.active.changes.get(&r.reference) != Some(&r.key["patch"])
+        {
+            allow = false;
+            self.ui.message(
+                "The patch changed during review. Ask Codex to retry it.",
+                true,
+            );
+        }
         if r.call.is_some() {
             if allow {
                 if let Some(call) = r.call.take() {

@@ -26,6 +26,9 @@ def backend():
             threadId=thread, turn=dict(id=turn, status=status)))
 
     new_ids = iter(("alpha", "beta"))
+    source = dict(id="limited", name="Budget fixture", cwd=os.getcwd(), updatedAt=2)
+    rows = [source]
+    checks = iter(("active", "idle"))
     with open("requests.jsonl", "a", buffering=1) as log:
         for line in sys.stdin:
             log.write(line)
@@ -39,7 +42,17 @@ def backend():
             elif method in ("thread/turns/list", "model/list"):
                 result = {"data": [], "nextCursor": None}
             elif method == "thread/list":
-                result = {"data": [dict(id="limited", name="Budget fixture", cwd=os.getcwd())]}
+                result = {"data": rows}
+            elif method == "thread/read":
+                result = {"thread": dict(source, status={"type": next(checks)})}
+            elif method == "thread/fork":
+                child = dict(source, id="branch", forkedFromId="limited", updatedAt=1,
+                             ephemeral=False, status={"type": "idle"})
+                rows.append(child)
+                result = dict(thread=child, model="fixture", sandbox={"type": "readOnly"},
+                              approvalPolicy="on-request", approvalsReviewer=p["approvalsReviewer"])
+            elif method == "thread/name/set":
+                rows[-1]["name"] = p["name"]
             elif method in ("thread/resume", "thread/start"):
                 thread = p.get("threadId") or next(new_ids)
                 result = dict(thread={"id": thread}, model="fixture",
@@ -57,7 +70,14 @@ def backend():
             if method == "turn/interrupt":
                 complete(p["threadId"], p["turnId"], "interrupted")
             elif method == "turn/start":
-                if turn == "first":
+                if turn == "snapshot":
+                    usage = dict(totalTokens=16, inputTokens=12, outputTokens=4,
+                                 cachedInputTokens=5, reasoningOutputTokens=1)
+                    send(method="thread/tokenUsage/updated", params=dict(
+                        threadId="branch", turnId=turn,
+                        tokenUsage=dict(last=usage, total=usage, modelContextWindow=8192)))
+                    complete("branch", turn, "completed")
+                elif turn == "first":
                     send(method="thread/tokenUsage/updated", params=dict(
                         threadId="limited", turnId="metered",
                         tokenUsage={"total": {"totalTokens": 50}}))
@@ -96,13 +116,15 @@ def exercise(app, screen, home):
     from Xlib import X, XK
     from Xlib.ext import xtest
 
+    start = 0
+
     def requests():
         if app.poll() is not None:
             raise AssertionError(f"Client exited with {app.returncode}")
         path = home / "requests.jsonl"
         if not path.exists():
             return []
-        return [json.loads(s) for s in path.read_text().splitlines() if s.endswith("}")]
+        return [json.loads(s) for s in path.read_text().splitlines()[start:] if s.endswith("}")]
 
     def seen(method):
         return [r["params"] for r in requests() if r.get("method") == method]
@@ -129,19 +151,69 @@ def exercise(app, screen, home):
         for char in text:
             key(char)
 
-    def window():
+    def window(title=None):
+        from Xlib.error import BadDrawable, BadWindow
+
         for w in screen.screen().root.query_tree().children:
-            if w.get_attributes().map_state == X.IsViewable and w.get_geometry().width > 500:
-                return w
+            try:
+                if w.get_attributes().map_state == X.IsViewable and (
+                        w.get_wm_name() == title if title else w.get_geometry().width > 500):
+                    return w
+            except (BadWindow, BadDrawable):
+                # The menu or dialog closed between QueryTree and the lookup.
+                continue
+
+    def open_source():
+        key("k", "Control_L")
+        for _ in range(4):  # history menu, archive, refresh, first history row
+            key("Tab")
+        key("Home")  # GTK can return focus to the previously opened branch
+        key("Return")
+        assert expect("thread/turns/list", 1)["threadId"] == "limited"
+
+    def dialog(command, title):
+        key("slash")
+        type_text(command)
+        key("Return")
+        win = wait(lambda: window(title), title)
+        win.set_input_focus(X.RevertToParent, X.CurrentTime)
+        size = win.get_geometry()
+        if command == "fork":
+            key("a", "Control_L")
+            type_text("alternate")
+            key("Return")
+        else:
+            assert size.width <= 850 and size.height <= 565
+            key("Escape")
+        wait(lambda: not window(title), "dialog close")
+        main.set_input_focus(X.RevertToParent, X.CurrentTime)
+        return size.height
 
     expect("thread/list", 1)
     main = wait(window, "GTK window")
     main.set_input_focus(X.RevertToParent, X.CurrentTime)
-    key("k", "Control_L")
-    for _ in range(4):  # history menu, archive, refresh, first history row
-        key("Tab")
+    open_source()
+    empty_height = dialog("status", "Codex status")
+    dialog("fork", "Branch into new chat")
+    assert expect("thread/read", 1) == {"threadId": "limited", "includeTurns": False}
+    assert not seen("thread/fork")  # active source
+    dialog("fork", "Branch into new chat")
+    fork = expect("thread/fork", 1)
+    assert fork["threadId"] == "limited" and fork["sandbox"] == "read-only"
+    assert fork["deferGoalContinuation"] and fork["excludeTurns"]
+    assert not {"input", "dynamicTools", "path"} & fork.keys()
+    assert expect("thread/name/set", 1) == {"threadId": "branch", "name": "alternate"}
+    assert expect("thread/turns/list", 2)["threadId"] == "branch"
+    assert not seen("turn/start") and not seen("thread/resume")
+    type_text("snapshot")
     key("Return")
-    expect("thread/turns/list", 1)
+    turn = expect("turn/start", 1)
+    assert (turn["threadId"], turn["input"][0]["text"]) == ("branch", "snapshot")
+    assert dialog("status", "Codex status") > empty_height  # expanded token table
+    assert len(seen("turn/start")) == 1
+
+    start = len(requests())  # count only requests from the concurrency exercise
+    open_source()
     type_text("metered")
     key("Return")
     expect("turn/start", 1)
@@ -246,4 +318,4 @@ if __name__ == "__main__":
     else:
         with tempfile.TemporaryDirectory(prefix="native-gtk-") as tmp:
             run(Path(sys.argv[1]).resolve(strict=True), Path(tmp))
-        print("PASS concurrent chats, background budget, queue, question, draft and Stop")
+        print("PASS fork, status, concurrent chats, background budget, queue, question, draft and Stop")
