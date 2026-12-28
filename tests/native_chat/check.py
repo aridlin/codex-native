@@ -18,7 +18,7 @@ from Xlib.ext import xtest
 
 from provider import serve
 
-SAVE_CASES = {"save-plan", "files-plan"}
+SAVE_CASES = {"save-plan", "files-plan", "model-plan"}
 KEY_CASES = {"keyring", "key-expiry", "key-forget"}
 TIMED = {"active-plan", "idle-plan"}
 PLAN_CASES = SAVE_CASES | KEY_CASES | TIMED | {"key-first", "resume-plan", "plan", "stop-plan", "drop-plan", "nonce", "audience", "expired", "issuer", "signature", "permission"}
@@ -222,8 +222,28 @@ def exercise(app, screen, home, service, stop, env):
         def files():
             return list((home / "STATE_HOME/codex-native/chat-plan").glob("*/*.json"))
 
+        def change_default(custom):
+            click(524, 318)
+            dialog = wait(lambda: window(True), "model picker")
+            click(200, 61, dialog)
+            key("End" if custom else "Home")
+            key("Return")
+            if custom:
+                click(200, 133, dialog)
+                key("End")
+                key("Return")
+            click(330, dialog.get_geometry().height - 37, dialog)
+            path = home / "CONFIG_HOME/codex-native/chat-plan/registrations.json"
+            expected = {"model": "fast", "effort": "high"} if custom else {"model": "test"}
+            wait(lambda: json.loads(path.read_text())["accounts"][0].get("preferred") == expected,
+                 "default for this registration")
+            assert "which trees" not in path.read_text()
+
         if stop == "resume-plan":
             until("models", 2)
+            if service.custom_model:
+                # The saved conversation must keep its own choice.
+                change_default(False)
             assert not window(True) and service.events.count("partial spring") == 1
             focus(main)
             key("b", ctrl)
@@ -259,6 +279,9 @@ def exercise(app, screen, home, service, stop, env):
         welcome = wait(lambda: window(True), "plan notice")
         focus(welcome)
         key("Return")
+        if stop == "model-plan":
+            service.custom_model = True
+            change_default(True)
         click(133, 363)
         type_text(service.cases["spring"][0])
         if stop == "files-plan":
@@ -323,6 +346,8 @@ def exercise(app, screen, home, service, stop, env):
             assert files()[0].stat().st_mode & 0o077 == 0
             raw = files()[0].read_text()
             assert "Willows thrive" in raw and "which trees" in raw
+            if stop == "model-plan":
+                assert json.loads(raw)["model"] == "fast" and json.loads(raw)["effort"] == "high"
             if stop == "files-plan":
                 assert json.loads(raw)["messages"][0]["files"] == list(service.files)
                 assert all(x not in raw for x in (str(home), "base64", "Synthetic notes", "%PDF-"))

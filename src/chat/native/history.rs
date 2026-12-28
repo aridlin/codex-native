@@ -51,6 +51,8 @@ pub(super) struct Chat {
     pub id: String,
     pub parent: String,
     pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
     updated: i64,
     messages: Vec<Line>,
 }
@@ -64,6 +66,12 @@ impl Chat {
             && self.updated > 0
             && !self.model.is_empty()
             && self.model.len() <= 160
+            && self.effort.as_ref().is_none_or(|s| {
+                !s.is_empty()
+                    && s.len() <= 40
+                    && s.bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))
+            })
             && !self.model.chars().any(char::is_control)
             && (2..=2002).contains(&self.messages.len())
             && self.messages.len().is_multiple_of(2)
@@ -205,7 +213,13 @@ impl History {
         }
         Some(())
     }
-    pub fn save(&mut self, id: &str, parent: &str, model: &str, row: &Value) -> Option<()> {
+    pub fn save(
+        &mut self,
+        id: &str,
+        parent: &str,
+        choice: &super::Preference,
+        row: &Value,
+    ) -> Option<()> {
         if self.known.len() >= MAX_CHATS && !self.known.contains_key(id) {
             return None;
         }
@@ -215,7 +229,8 @@ impl History {
             account: self.account.clone(),
             id: id.into(),
             parent: parent.into(),
-            model: model.into(),
+            model: choice.model.clone(),
+            effort: choice.effort.clone(),
             updated: row["updatedAt"].as_i64()?,
             messages: serde_json::from_value(row["messages"].clone()).ok()?,
         };
@@ -253,6 +268,12 @@ mod tests {
     fn profile() -> Profile {
         Profile(std::env::temp_dir().join(format!("chat-test-{}", glib::uuid_string_random())))
     }
+    fn demo() -> super::super::Preference {
+        super::super::Preference {
+            model: "demo".into(),
+            effort: None,
+        }
+    }
     fn row() -> Value {
         json!({"updatedAt":100,"messages":[{"role":"user","text":"Which tree?"},{"role":"assistant","text":"A willow."}],"temporary":"never serialize this"})
     }
@@ -268,7 +289,7 @@ mod tests {
         let key = scope("install", "registered", "one");
         let (id, parent) = ids();
         let mut store = History::load(&root.0, &key).unwrap().storage.unwrap();
-        store.save(&id, &parent, "demo", &row()).unwrap();
+        store.save(&id, &parent, &demo(), &row()).unwrap();
         let file = store.checked(&id).unwrap();
         assert_eq!(file.metadata().unwrap().mode() & 0o777, 0o600);
         assert_eq!(store.directory.metadata().unwrap().mode() & 0o777, 0o700);
@@ -299,6 +320,8 @@ mod tests {
         let chat = loaded.chats.pop().unwrap();
         assert_eq!(chat.parent, parent);
         assert_eq!(chat.model, "demo");
+        assert!(!text.contains("\"effort\""));
+        assert_eq!(chat.effort, None);
         assert_eq!(chat.row()["messages"], row()["messages"]);
         loaded.storage.as_mut().unwrap().remove(&id).unwrap();
         assert!(!file.exists());
@@ -311,11 +334,11 @@ mod tests {
         let mut store = History::load(&root.0, &key).unwrap().storage.unwrap();
         let mut record = row();
         record["messages"][0]["files"] = json!(["leaf.pdf", "Pasted image.png"]);
-        store.save(&id, &parent, "demo", &record).unwrap();
+        store.save(&id, &parent, &demo(), &record).unwrap();
         for (i, name) in [(0, "/private/data"), (0, "bad\nname"), (1, "leaf.pdf")] {
             let mut bad = record.clone();
             bad["messages"][i]["files"] = json!([name]);
-            assert!(store.save(&id, &parent, "demo", &bad).is_none());
+            assert!(store.save(&id, &parent, &demo(), &bad).is_none());
         }
         drop(store);
         let saved = History::load(&root.0, &key).unwrap().chats.pop().unwrap();
@@ -327,23 +350,23 @@ mod tests {
         let key = scope("install", "test", "sample");
         let (id, parent) = ids();
         let mut store = History::load(&root.0, &key).unwrap().storage.unwrap();
-        store.save(&id, &parent, "demo", &row()).unwrap();
+        store.save(&id, &parent, &demo(), &row()).unwrap();
         let file = store.checked(&id).unwrap();
         let old = fs::read(&file).unwrap();
         let mut malformed = row();
         malformed["messages"][1]["role"] = json!("system");
-        assert!(store.save(&id, &parent, "demo", &malformed).is_none());
+        assert!(store.save(&id, &parent, &demo(), &malformed).is_none());
         malformed["messages"].as_array_mut().unwrap().pop();
-        assert!(store.save(&id, &parent, "demo", &malformed).is_none());
+        assert!(store.save(&id, &parent, &demo(), &malformed).is_none());
         assert_eq!(fs::read(&file).unwrap(), old);
         fs::write(&file, b"external change").unwrap();
-        assert!(store.save(&id, &parent, "demo", &row()).is_none());
+        assert!(store.save(&id, &parent, &demo(), &row()).is_none());
         assert!(store.remove(&id).is_none());
         assert!(store.remove("../outside").is_none());
         assert_eq!(fs::read(&file).unwrap(), b"external change");
         let (other, _) = ids();
         symlink(&file, store.directory.join(format!("{other}.json"))).unwrap();
-        assert!(store.save(&other, &parent, "demo", &row()).is_none());
+        assert!(store.save(&other, &parent, &demo(), &row()).is_none());
         drop(store);
         let loaded = History::load(&root.0, &key).unwrap();
         assert!(loaded.chats.is_empty() && loaded.warning.is_some());

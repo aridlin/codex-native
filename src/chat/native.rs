@@ -19,6 +19,12 @@ use std::{
 
 mod direct;
 mod history;
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Preference {
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+}
 mod streaming;
 use direct::Direct;
 pub use streaming::Partial;
@@ -125,6 +131,7 @@ pub enum Reply {
     StartPlan(u64, u64, Box<direct::Choice>),
     Forgotten(u64, Result<(), Error>),
     RemoveLocal(u64, String, String),
+    ApplyModel(u64, u64, Preference, bool),
     Plan(u64, Box<Result<Direct, Error>>),
     RevokeFailed(u64, Error),
     Accept(u64, u64),
@@ -140,7 +147,7 @@ fn deliver(tx: &Sender, r: Reply) {
 }
 
 pub struct Stream {
-    model: String,
+    choice: Preference,
     prompt: String,
     files: Vec<String>,
     active: Arc<AtomicBool>,
@@ -357,7 +364,7 @@ impl Client {
                 .and_then(|id| direct.parents.get(id))
                 .cloned();
             self.web.loaded = self.web.parent.is_some();
-            self.select_plan_model();
+            self.web.plan_choice.take();
             if !self.web.loaded {
                 self.ui.message("Personal history is separate. Start a new local chat or disconnect and use the website.",false);
             }
@@ -388,8 +395,11 @@ impl Client {
         let client = self.native.client.clone();
         let direct = self.native.direct.as_ref().map(|d| d.transport.clone());
         let mut history = Vec::new();
-        let mut model = String::from("auto");
-        if let Some(plan) = &direct {
+        let mut choice = Preference {
+            model: "auto".into(),
+            effort: None,
+        };
+        if direct.is_some() {
             if let Some(id) = &self.web.id {
                 let Some(prior) = self.plan_history(id) else {
                     self.ui
@@ -398,10 +408,10 @@ impl Client {
                 };
                 history = prior;
             }
-            let Some((slug, _)) = plan.models().get(self.ui.plan_model.selected() as usize) else {
+            let Some(active) = self.plan_selection() else {
                 return;
             };
-            model = slug.clone();
+            choice = active;
         } else if client.is_none() {
             return;
         }
@@ -452,7 +462,7 @@ impl Client {
         };
         self.web.partial = None;
         self.web.streaming = Some(Stream {
-            model: model.clone(),
+            choice: choice.clone(),
             prompt: prompt.clone(),
             files: files.clone(),
             active: active.clone(),
@@ -476,7 +486,7 @@ impl Client {
                 conversation: conversation.as_deref(),
                 parent: &parent,
                 id: &id,
-                model: &model,
+                model: &choice.model,
                 text: &prompt,
             };
             if let (Some(plan), Some(buf)) = (direct, pending) {
@@ -492,9 +502,14 @@ impl Client {
                     })
                     .collect::<Result<Vec<_>, _>>()
                     .and_then(|files| {
-                        plan.send(turn, &history, files, running, |delta| {
-                            buf.receive(&tx, epoch, n, delta)
-                        })
+                        plan.send(
+                            turn,
+                            &history,
+                            files,
+                            choice.effort.as_deref(),
+                            running,
+                            |delta| buf.receive(&tx, epoch, n, delta),
+                        )
                     });
                 if running() {
                     deliver(&tx, Reply::PlanDone(epoch, n, response));
@@ -650,8 +665,7 @@ impl Client {
         self.web.parent = answers.last().map(|m| m.id.clone());
         if let (Some(d), Some(p)) = (&mut self.native.direct, &self.web.parent) {
             d.parents.insert(id.clone(), p.clone());
-            d.models.insert(id.clone(), stream.model.clone());
-            d.latest_model = Some(stream.model.clone());
+            d.models.insert(id.clone(), stream.choice.clone());
         }
         self.web_reply(
             n,
@@ -685,6 +699,7 @@ impl Client {
                     Err(_)=>self.ui.message("Could not confirm full removal. Check your keyring and disconnect in ChatGPT settings.",true),
                 }
             },
+            Reply::ApplyModel(e,n,preference,save) if epoch==e && current==n=>self.apply_plan_model(preference,save),
             Reply::RemoveLocal(e,id,parent) if e==epoch=>self.remove_local(&id,&parent),
             Reply::Plan(e,result) if epoch==e && self.web.pending==Some(Action::Connect)=>self.plan_ready(*result),
             Reply::RevokeFailed(e,Error::Keyring) if epoch==e=>self.ui.message("Check your keyring and disconnect in ChatGPT settings. Removal unconfirmed.",true),

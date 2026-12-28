@@ -34,6 +34,7 @@ pub enum Input {
     Native(Box<native::Reply>),
     Plan,
     DeleteLocal,
+    PlanModel,
     Partial,
     DiscardPartial(u64),
     Connect,
@@ -59,6 +60,7 @@ pub struct Web {
     pub parent: Option<String>,
     pub streaming: Option<native::Stream>,
     pub partial: Option<native::Partial>,
+    pub plan_choice: std::cell::RefCell<Option<(u64, native::Preference)>>,
     pub busy: bool,
     pub serial: u64,
     pub pending: Option<Action>,
@@ -85,6 +87,7 @@ impl Web {
         self.parent = None;
         self.streaming = None;
         self.partial = None;
+        self.plan_choice.take();
         self.window = 32;
         self.window_end = None;
     }
@@ -97,6 +100,7 @@ impl Web {
         self.parent = None;
         self.streaming = None;
         self.partial = None;
+        self.plan_choice.take();
         self.busy = false;
         self.pending = None;
         self.serial += 1;

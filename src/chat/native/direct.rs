@@ -1,4 +1,5 @@
 //! ChatGPT plan access. The default login lasts for the current process.
+mod picker;
 mod vault;
 use super::*;
 use crate::{
@@ -24,6 +25,8 @@ struct Binding {
     save: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     slot: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    preferred: Option<Preference>,
 }
 
 fn digest(value: &str) -> Result<String, Error> {
@@ -74,6 +77,7 @@ impl Registry {
                     subject: None,
                     save: false,
                     slot: None,
+                    preferred: None,
                 });
                 self.accounts.len() - 1
             });
@@ -95,8 +99,9 @@ pub struct Direct {
     pub transport: Arc<Plan>,
     pub index: usize,
     pub parents: HashMap<String, String>,
-    pub models: HashMap<String, String>,
-    pub latest_model: Option<String>,
+    pub models: HashMap<String, Preference>,
+    preferred: Option<Preference>,
+    registration: String,
     pub(super) loaded: history::Loaded,
     resumed: bool,
 }
@@ -346,10 +351,15 @@ impl Client {
                 let count = session.loaded.chats.len();
                 let warning = session.loaded.warning;
                 let resumed = session.resumed;
-                session.latest_model = session.loaded.chats.first().map(|c| c.model.clone());
                 for chat in session.loaded.chats.drain(..) {
                     session.parents.insert(chat.id.clone(), chat.parent.clone());
-                    session.models.insert(chat.id.clone(), chat.model.clone());
+                    session.models.insert(
+                        chat.id.clone(),
+                        Preference {
+                            model: chat.model.clone(),
+                            effort: chat.effort.clone(),
+                        },
+                    );
                     self.inbox.live.insert(chat.id.clone(), chat.row());
                 }
                 self.ui.history_search.local_changed();
@@ -381,44 +391,6 @@ impl Client {
             }
             Err(e) => self.ui.message(&e.to_string(), true),
         }
-    }
-    pub fn sync_plan(&self) {
-        let Some(plan) = &self.native.direct else {
-            self.ui.plan_model.set_visible(false);
-            self.ui.plan_model.set_model(gtk::gio::ListModel::NONE);
-            self.ui.plan_model.set_tooltip_text(None);
-            return;
-        };
-        let picker = &self.ui.plan_model;
-        if picker.model().is_none() {
-            let names = plan
-                .transport
-                .models()
-                .iter()
-                .map(|(_, n)| n.as_str())
-                .collect::<Vec<_>>();
-            picker.set_model(Some(&gtk::StringList::new(&names)));
-            self.select_plan_model();
-        }
-        picker.set_tooltip_text(Some(&format!(
-            "ChatGPT registration {} · Model for this local chat",
-            plan.index
-        )));
-        picker.set_sensitive(self.web.pending.is_none());
-        picker.set_visible(true);
-    }
-    pub(super) fn select_plan_model(&self) {
-        let Some(plan) = &self.native.direct else {
-            return;
-        };
-        let model = self
-            .web
-            .id
-            .as_ref()
-            .and_then(|id| plan.models.get(id))
-            .or(plan.latest_model.as_ref());
-        let index = model.and_then(|m| plan.transport.models().iter().position(|(id, _)| id == m));
-        self.ui.plan_model.set_selected(index.unwrap_or(0) as u32);
     }
     pub fn ask_remove_local(&self) {
         if self.native.sending() || self.web.pending.is_some() {
@@ -606,7 +578,7 @@ fn connect(
     if !pending() {
         return Err(Error::Cancelled);
     }
-    Registry::edit(|r| {
+    let (registration, preferred) = Registry::edit(|r| {
         if r.host != host {
             return Err(Error::Login);
         }
@@ -615,7 +587,7 @@ fn connect(
             return Err(Error::Login);
         }
         binding.save = save;
-        Ok(())
+        Ok((binding.client.clone(), binding.preferred.clone()))
     })?;
     let loaded = if save {
         history::Loaded::open(&scope)
@@ -627,7 +599,8 @@ fn connect(
         index,
         loaded,
         resumed,
-        latest_model: None,
+        registration,
+        preferred,
         models: HashMap::new(),
         parents: HashMap::new(),
     })

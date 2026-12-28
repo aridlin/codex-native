@@ -465,6 +465,7 @@ impl Client {
         match input {
             Input::Plan => self.choose_plan(),
             Input::DeleteLocal => self.ask_remove_local(),
+            Input::PlanModel => self.choose_plan_model(),
             Input::Partial => self.show_partial(),
             Input::DiscardPartial(n) if self.web.serial == n => {
                 self.ui.prompt.grab_focus();

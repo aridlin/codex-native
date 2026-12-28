@@ -1,5 +1,7 @@
 //! Direct, open-source Sign in with ChatGPT. This grant is exclusively for
 //! inference. It cannot authorize the other client’s conversation endpoints.
+mod catalog;
+pub use catalog::{Level, Model};
 mod files;
 mod renewal;
 use super::{Client, Error, Login, MAX_STREAM, Message, Turn, id, sse};
@@ -45,7 +47,7 @@ pub struct Plan {
     session: Mutex<Option<Credentials>>,
     subject: String,
     storage: Option<Box<dyn Storage>>,
-    models: Vec<(String, String)>,
+    models: Vec<Model>,
 }
 struct Credentials {
     token: HeaderValue,
@@ -261,20 +263,7 @@ impl Plan {
                 .header("Authorization", plan.authorization()?)
                 .call(),
         )?;
-        plan.models = catalog["models"]
-            .as_array()
-            .ok_or(Error::UnexpectedResponse)?
-            .iter()
-            .filter(|m| m["visibility"] == "list")
-            .filter_map(|m| {
-                let slug = field(m, "slug").ok()?;
-                let name = field(m, "display_name").ok()?;
-                (slug.len() <= 160 && name.len() <= 160).then(|| (slug.into(), name.into()))
-            })
-            .collect();
-        if plan.models.is_empty() {
-            return Err(Error::UnexpectedResponse);
-        }
+        plan.models = catalog::list(&catalog)?;
         if !pending() {
             return Err(Error::Cancelled);
         }
@@ -315,7 +304,7 @@ impl Credentials {
     }
 }
 impl Plan {
-    pub fn models(&self) -> &[(String, String)] {
+    pub fn models(&self) -> &[Model] {
         &self.models
     }
     fn authorization(&self) -> Result<HeaderValue, Error> {
@@ -377,11 +366,12 @@ impl Plan {
         turn: Turn<'_>,
         history: &[Message],
         files: Vec<Attachment>,
+        effort: Option<&str>,
         active: impl Fn() -> bool,
         mut receive: impl FnMut(&str) -> bool,
     ) -> Result<String, Error> {
-        if !self.models.iter().any(|(slug, _)| slug == turn.model)
-            || !id(turn.id)
+        let mut request = catalog::request(&self.models, turn.model, effort)?;
+        if !id(turn.id)
             || turn.text.trim().is_empty()
             || turn.text.len() > 1024 * 1024
             || history.len() > 2000
@@ -409,7 +399,6 @@ impl Plan {
         let mut user = json!({"role":"user"});
         user["content"] = files::content(turn.text, files)?;
         input.push(user);
-        let mut request = json!({"model":turn.model,"store":false,"stream":true});
         request["input"] = Value::Array(input);
         let body = request.to_string();
         drop(request);

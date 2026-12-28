@@ -654,8 +654,10 @@ From **New chat → ChatGPT → Use plan**, choose **Continue with ChatGPT**. Re
 
 This experimental mode uses [Sign in with ChatGPT for open-source clients](https://developers.openai.com/siwc/token-sharing-open-source/sign-in). An eligible account and permission to use your plan are required. Requests may count against your plan or use credits. Review [Manage usage](https://chatgpt.com/settings/usage) before sending. The Codex task budget controls do not apply here.
 
+- Click the **model name** beside **Manage usage** to choose a model and its reasoning level. The list comes from the signed-in account. **Model default** leaves the reasoning setting up to the service. When the service lists no levels, the selector is disabled.
+- **Use for new chats** remembers the model and effort for this registration, even with local history off. Leave it unchecked to change only the current chat. **Apply** never sends a message.
 - **Stay signed in with the Linux keyring** is off by default. Enable it when approving this app’s own sign-in. On later launches, choose **Use plan → Use saved login** to reconnect without a browser. Your keyring may ask to unlock. The app waits for you to select the login before connecting. Only one window can use that saved login at a time.
-- **Save local chats on this computer** is off by default. Turn it on at sign-in to keep completed turns. On your next launch, use the same registration with saving enabled. Open a chat in Recent to continue it. The client restores the model used for the last completed turn when that model is available. Signing in or opening a saved chat does not submit its text.
+- **Save local chats on this computer** is off by default. Turn it on at sign-in to keep completed turns. On your next launch, use the same registration with saving enabled. Open a chat in Recent to continue it. Saved chats keep their own model and reasoning choices. If a level disappears, the client uses the model default. If a model disappears, it shows the first model in the current list. Signing in or opening a saved chat does not submit its text.
 - Each request includes the text of earlier turns in this local chat. OpenAI receives a [streaming Responses request](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference) with `store: false`. This mode has no tools.
 - Chats appear in Recent alongside your other conversations. They do not sync with the ChatGPT website or mobile app. [The authorization does not grant access to personal conversations.](https://developers.openai.com/cookbook/articles/sign-in-with-chatgpt) Use **Website** for those.
 - **Stop** ends local receipt and restores the draft. The server may finish the request. There is no automatic resend.
@@ -663,6 +665,8 @@ This experimental mode uses [Sign in with ChatGPT for open-source clients](https
 - **Go offline** signs out and keeps loaded text in memory. **×** signs out and clears the in-memory copies. Reconnecting, changing the Codex account or quitting also clears memory. Saved files remain. With saving off, export anything you want to keep before leaving. Draft autosave is independent.
 - To delete a local conversation, open it while signed in, click the trash icon and confirm. This removes its local file and its entry in Recent. Unsent text stays in the composer. To access saved chats for deletion, sign in with saving enabled.
 - **Sign out** on the account picker removes the selected saved login without opening its chats. **Go offline** and **×** also sign out. The app attempts [remote revocation](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions) and removes the local keyring entry. If removal is unconfirmed, check your keyring and disconnect the app in ChatGPT settings. Quitting normally leaves an opted-in login available.
+
+![Model and reasoning in the native ChatGPT picker with an example catalog](screenshots/chat-plan-model.png)
 
 ![Returning to a synthetic account with Use saved login](screenshots/chat-plan-keyring.png)
 
@@ -684,7 +688,7 @@ The private file `$XDG_CONFIG_HOME/codex-native/chat-plan/registrations.json` ho
 
 ![Attaching a PDF, PNG and text file on an 850 × 565 test display](screenshots/chat-plan-files.png)
 
-**Local storage.** Saving creates unencrypted, owner-only JSON files under `$XDG_STATE_HOME/codex-native/chat-plan` (usually `~/.local/state`). Files contain message text, attachment names, model ID, timestamps and local identifiers. They are grouped by installation, registration and verified identity. The app remembers the save preference separately for each registration. Turning saving off leaves previous files untouched and starts a temporary session.
+**Local storage.** Saving creates unencrypted, owner-only JSON files under `$XDG_STATE_HOME/codex-native/chat-plan` (usually `~/.local/state`). Files contain message text, attachment names, model ID, optional reasoning level, timestamps and local identifiers. They are grouped by installation, registration and verified identity. The app remembers the save preference separately for each registration. Turning saving off leaves previous files untouched and starts a temporary session.
 
 One window at a time can own the registration's store. A second connection falls back to temporary chats with a warning. Limits are 512 conversations, 10 MiB per file and 64 MiB total per registration. If a save fails, the client warns you and keeps the response in memory. Export the chat before closing it. The client does not evict older chats automatically.
 

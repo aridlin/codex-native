@@ -83,7 +83,8 @@ pub struct Page {
     code_choice: gtk::ToggleButton,
     pub chat_notice: gtk::Label,
     pub plan_connect: gtk::Button,
-    pub plan_model: gtk::DropDown,
+    pub plan_model: gtk::Button,
+    pub plan_caption: gtk::Label,
     pub plan_usage: gtk::LinkButton,
     pub plan_delete: gtk::Button,
     pub web_external: gtk::Button,
@@ -1073,7 +1074,15 @@ impl Page {
         ));
         on(&plan_connect, tx, || Event::Chat(Input::Plan));
         web_bar.append(&plan_connect);
-        let plan_model = gtk::DropDown::new(None::<gtk::StringList>, gtk::Expression::NONE);
+        let plan_model = gtk::Button::new();
+        let plan_caption = label("Model", "action");
+        plan_caption.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+        plan_caption.set_max_width_chars(23);
+        let model_row = gtk::Box::new(H, 7);
+        model_row.append(&plan_caption);
+        model_row.append(&label("▾", "action"));
+        press::key(&plan_model, &model_row, Style::Key);
+        on(&plan_model, tx, || Event::Chat(Input::PlanModel));
         plan_model.set_visible(false);
         web_bar.append(&plan_model);
         let plan_usage =
@@ -1648,6 +1657,7 @@ impl Page {
             chat_notice,
             plan_connect,
             plan_model,
+            plan_caption,
             partial,
             plan_usage,
             plan_delete,
