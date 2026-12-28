@@ -304,6 +304,11 @@ impl Search {
         self.show_count(&r);
         let b = self.editor.buffer();
         let start = b.iter_at_offset(hit.start);
+        // A previous selection (especially Ctrl+A) covers GTK's match tag.
+        // Keep the editable Canvas selection intact for replacement or undo.
+        if !self.editor.is_editable() && b.has_selection() {
+            b.place_cursor(&start);
+        }
         b.apply_tag(&self.tag, &start, &b.iter_at_offset(hit.end));
         if scroll {
             let name = "preview-match";

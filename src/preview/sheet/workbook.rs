@@ -1,6 +1,6 @@
 //! Value-only workbook previews. Read a few bounded XML parts from the already
 //! open descriptor. No macro, formula, link or external reference is resolved.
-mod xml;
+pub(in crate::preview) mod xml;
 use super::{Field, MAX_CELLS, MAX_COLS, MAX_FIELD, MAX_ROWS, Table};
 use crate::preview::{MB, TEXT_MAX, entities, pdf, run};
 use std::{collections::HashMap, fs::File, time::Instant};

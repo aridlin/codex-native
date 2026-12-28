@@ -73,6 +73,7 @@ const ITEMS: &[Item] = &[
     entry("MCP resources", "/resources", "", "browse data", Codex(||Event::Tools(tools::Action::Open(tools::Kind::Resources)))),
     entry("Connected apps", "/apps", "", "mention connectors", Codex(||Event::Tools(tools::Action::Open(tools::Kind::Apps)))),
     entry("Plugins and skills", "/plugins", "", "installed extensions", Codex(||Event::Tools(tools::Action::Open(tools::Kind::Plugins)))),
+    entry("Select chats", "/manage", "F8", "multiple bulk mark read unread archive restore", Open(crate::management::batch::open)),
     entry("Organize Codex chats", "/sections", "Ctrl Shift O", "filter sidebar", Open(||Event::Sections(sections::Action::Open))),
     entry("Export chat to Markdown", "/export", "", "save copy conversation codex chatgpt", Open(||Event::ShowExport)),
     entry("New chat", "/new", "Ctrl N", "conversation", Open(||Event::New)),

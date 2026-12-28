@@ -72,6 +72,7 @@ fn style(px: i32) -> String {
       .main .composer label.placeholder {{font-size:{px}px;}}
       .main .transcript .code-body, .main .transcript .code-body text,
       .main .transcript label.table-cell, .main .questions label.title,
+      .main .questions textview.answer-edit, .main .questions textview.answer-edit text,
       .main .questions .answer-name, .main .questions entry text {{font-size:{code}px;}}
       .main .transcript .command-text, .main .transcript .command-text text,
       .main .transcript label.task-detail, .main .transcript label.review-entry {{font-size:{small}px;}}

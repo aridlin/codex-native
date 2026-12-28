@@ -141,6 +141,7 @@ enum Event {
     RemoteTimeout(u64),
     Stats(stats::Action),
     Manage(management::Action),
+    Select(management::batch::Action),
     Flow(flow::Action),
     Preferences,
     RemoteConflict(u64),
@@ -249,6 +250,7 @@ enum Request {
     Visit(tasks::Lookup),
     Read(receipts::Mark),
     Manage(management::Request),
+    Batch(management::batch::Request),
     Flow(u64),
     Remote(remote::Request),
     SignIn(sign_in::Request),
@@ -380,6 +382,7 @@ struct Client {
     prompts: prompts::Library,
     export: export::State,
     sections: sections::State,
+    batch: management::batch::State,
     foreground: bool,
     ui: Ui,
     server: Server,
@@ -425,6 +428,7 @@ impl Client {
             prompts: Default::default(),
             export: Default::default(),
             sections: Default::default(),
+            batch: Default::default(),
             tasks: Default::default(),
             board: Default::default(),
             stats: Default::default(),
@@ -764,6 +768,10 @@ impl Client {
             Command::Artifacts => {
                 self.ui.prompt.buffer().set_text("");
                 self.active.log.files(&self.ui.window);
+            }
+            Command::Manage => {
+                self.ui.prompt.buffer().set_text("");
+                self.batch_action(management::batch::Action::Open);
             }
             Command::Sections => {
                 self.ui.prompt.buffer().set_text("");
@@ -1404,6 +1412,7 @@ impl Client {
             }
             Event::UsageTick(full) if full || self.uses_reserve() => self.usage_read(),
             Event::Manage(a) => self.manage(a),
+            Event::Select(action) => self.batch_action(action),
             Event::Drafts => self.show_drafts(),
             Event::Actions => self.show_actions(),
             Event::Activity => self.show_activity(),
@@ -1629,6 +1638,7 @@ impl Client {
                         | Command::Usage
                         | Command::Resources
                         | Command::Status
+                        | Command::Manage
                         | Command::Sections),
                     ) = commands::parse(&content(&self.ui.prompt))
                 {
@@ -1880,6 +1890,10 @@ impl Client {
             }
             _ => {}
         }
+        if let Request::Batch(op) = req {
+            self.batch_reply(op, v);
+            return;
+        }
         if let Request::Manage(op) = req {
             self.managed(op, v);
             return;
@@ -1965,6 +1979,7 @@ impl Client {
             | Request::HistorySearch(..)
             | Request::Pins(..)
             | Request::Read(..)
+            | Request::Batch(_)
             | Request::Manage(_)
             | Request::Flow(_)
             | Request::Remote(_)

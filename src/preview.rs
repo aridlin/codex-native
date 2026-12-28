@@ -4,6 +4,7 @@
 mod canvas;
 mod image;
 mod markdown;
+mod office;
 mod pdf;
 pub(crate) use image::image_format;
 mod search;
@@ -29,6 +30,7 @@ const TEXT_MAX: usize = 512 * 1024;
 const MB: usize = 1024 * 1024;
 enum Page {
     Text(String, String, Option<sheet::Parsed>),
+    Document(office::Document),
     Workbook(sheet::workbook::Book),
     Pdf(Vec<u8>, u32, pdf::Source),
     Image(image::Raster, image::Original),
@@ -241,7 +243,11 @@ fn load(path: &Path, page: u32, workspace: Option<explorer::Selection>) -> Resul
             &["-p", "/proc/self/fd/0", part],
             8 * MB,
         )?;
-        return Ok(Page::Text(office_text(&xml)?, "Document text".into(), None));
+        let text = office_text(&xml)?;
+        return Ok(match office::parse(&xml, &ext) {
+            Some(rich) => Page::Document(office::Document { text, rich }),
+            None => Page::Text(text, "Document text".into(), None),
+        });
     }
     if let Some(format) = image_format(&sig) {
         file.rewind().map_err(|e| e.to_string())?;
@@ -298,6 +304,7 @@ struct State {
     search: search::Search,
     canvases: canvas::Documents,
     markdown: markdown::Markdown,
+    office: office::Viewer,
     sheet: sheet::Sheet,
     scroll: gtk::ScrolledWindow,
     toolbar: gtk::Box,
@@ -436,6 +443,7 @@ impl Preview {
         let line = gtk::Box::new(H, 4);
         line.append(&info);
         let markdown = markdown::Markdown::new(&root, &line);
+        let office = office::Viewer::new(&line);
         let sheet = sheet::Sheet::new(&root, &line);
         root.insert_child_after(&sheet.header, Some(&shelf));
         root.append(&line);
@@ -471,6 +479,7 @@ impl Preview {
             search,
             canvases,
             markdown,
+            office,
             sheet,
             scroll,
             toolbar,
@@ -506,7 +515,7 @@ impl Preview {
                 view.copy();
                 s.status("Selection copied");
             } else {
-                s.editor.clipboard().set_text(&ui::content(&s.editor));
+                s.editor.clipboard().set_text(&s.copy_text());
                 s.status("Copied");
             }
         });
@@ -528,7 +537,7 @@ impl Preview {
                 } else {
                     &ext
                 },
-                &ui::content(&s.editor),
+                &s.copy_text(),
             );
         });
         click(&s, &s.save, |s| s.save_as());
@@ -554,6 +563,7 @@ impl Preview {
         watch_buffer(&s, &s.editor.buffer());
         canvas::connect(&s);
         markdown::connect(&s);
+        click(&s, &s.office.button, |s| s.switch_document());
         click(&s, &s.sheet.button, |s| s.toggle_sheet());
         let weak = Rc::downgrade(&s);
         let keys = gtk::EventControllerKey::new();
@@ -744,6 +754,7 @@ impl State {
         self.search.close();
         self.remember_canvas(!canvas);
         self.sheet.clear();
+        self.office.clear();
         self.copy.set_tooltip_text(Some("Copy text"));
         self.markdown.button.set_visible(canvas);
         let generation = self.epoch.get() + 1;
@@ -844,6 +855,7 @@ impl State {
                 }
                 Ok(_) if turn_page.is_some() => s.status("The PDF changed. Reopen the file."),
                 Ok(Page::Workbook(book)) => s.install_workbook(book, scoped),
+                Ok(Page::Document(doc)) => s.install_document(doc, scoped, line),
                 Ok(Page::Text(text, meta, table)) => {
                     s.set_text(&text);
                     if line == 0 {

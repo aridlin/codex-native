@@ -42,6 +42,7 @@ Click the green project strip before sending to work in a particular folder. Use
 | Cycle through open Codex tasks | Ctrl Tab or Ctrl Shift Tab |
 | See which chats need attention | Ctrl Shift K or `/tasks` |
 | Filter conversations | Recent ▾ above the chat list |
+| Mark, archive or restore several chats | F8 or `/manage` |
 | See progress for the current or most recent live turn | F4, the footer timer or `/progress` |
 | Manage queued follow-ups | Ctrl Shift Q or `/queue` |
 | Jump to one of your messages | Ctrl Shift N or `/jump` |
@@ -143,6 +144,12 @@ Start a task, press **Ctrl N**, and send another request while the first one run
 Click **Recent ▾** to filter the sidebar by **Unread**, **Pinned**, **Needs you**, **Running**, **Drafts**, **Codex** or **ChatGPT**. Keep the title search active to narrow the results. **Needs you** includes questions, approvals, deferred decisions, interrupted chats and paused queues. The number beside the filter counts matching chats in the loaded list. Use **Show more** to check older chats, or × to clear the filter.
 
 ![Filtering the recent chat list](screenshots/recent-filters.png)
+
+Press **F8** or choose **••• → Select chats** to work on several conversations in the current list. For example, filter Recent to **Unread**, choose **Mark read** and click **Select shown**. Use **Review** to see every selection, including any you checked before changing the search inside this window. Confirm to apply the changes. Read markers for ChatGPT and older Codex servers last for this session.
+
+![Six unread conversations selected for marking as read](screenshots/select-chats.png)
+
+Choose **Archive** to move saved Codex chats or open the archive first for **Restore**. Chats with active tasks or drafts are unavailable. The app checks each chat again before moving it and skips chats whose title, folder, timestamp or status changed. **Stop** prevents the next change. An operation already sent can still finish. Refresh the list before retrying an unconfirmed change.
 
 Open **Tasks** with **Ctrl Shift K**, `/tasks`, or **Recent → ••• → Tasks**. It lists open Codex chats in this window and unread results in the loaded history, including ChatGPT. **Needs you** puts live questions and approvals first, followed by deferred decisions, interrupted chats and paused queues. A running task can also be unread. Type a title, model or status and press Enter to visit the first match. Opening the list keeps unread marks intact.
 
@@ -299,12 +306,13 @@ Type `/` at the start of an idle Codex message. Filter by typing more letters. C
 | `/diff` | Open the most recent available patch in the loaded conversation |
 | `/changes` | Browse staged, unstaged and untracked files in the current Git working tree |
 | `/tasks` | View waiting, running and unread chats |
+| `/manage` | Select several chats to mark read or unread, archive or restore |
 | `/queue` | Pause, resume or rearrange this chat’s follow-ups |
 | `/jump` | Find one of your messages in the current transcript |
 | `/agents` | Check agents spawned directly by this chat and inspect their saved messages |
 | `/memory` | Show memory status or change whether this chat can contribute to memory |
 | `/files` | Browse the current chat folder |
-| `/artifacts` | Search file cards in loaded messages and save a copy |
+| `/artifacts` | Search file cards in loaded messages and save one or more files |
 | `/activity` | Revisit questions, permissions and task results |
 | `/progress` | See elapsed time, the latest checklist and recent tools for the current Codex turn |
 | `/actions` | Search actions or view keyboard shortcuts |
@@ -328,13 +336,15 @@ Type `/` at the start of an idle Codex message. Filter by typing more letters. C
 
 The status dialog separates total chat tokens from the last model call. It shows live readings from this page when supplied by the server. A reopened chat may have no reading until its next turn.
 
-Codex questions appear above the composer. Press **Ctrl Shift A** to focus the answer field. Click a suggestion, use **Alt 1–9** or type your own response. For grouped questions, use the arrows or **Alt ← / →** to review earlier answers. Enter in the field advances and submits on the last page when every answer is ready. **Send all** submits the group together. **Skip all** returns no answers.
+Codex questions appear above the composer. Press **Ctrl Shift A** to focus the answer field. Click a suggestion, use **Alt 1–9** or type your own response. **Shift Enter** adds a line. You can paste several lines as one answer. Masked answers stay on one line and remain hidden in review.
+
+For grouped questions, use the arrows or **Alt ← / →** to move between answers. **Enter** advances and submits on the last page when every answer is ready. To check the group first, choose **Review** or press **Alt R**. Select a row to edit it or press **Esc** to return. **Send all** submits the group together. **Skip all** returns no answers.
 
 Required questions wait for a decision. Untouched optional questions time out after 30 seconds. Interacting with an answer cancels that timer. The question form leaves the composer draft alone. Use the official sign-in screen for credentials.
 
 ![Plan mode with a selected answer](screenshots/questions.png)
 
-![Reviewing three answers in a compact Plan chat](screenshots/grouped-questions.png)
+![Reviewing three answers before sending from a compact Plan chat](screenshots/question-review.png)
 
 Connected MCP tools can ask for text, numbers, yes or no, or one or more choices. Check the server name and the filled fields before choosing **Accept**. Only **Accept** sends the values. **Decline** and **Cancel** return a decision without answers. An untouched form cancels after 30 seconds. Once you edit it, the timer allows five minutes of inactivity. Unsupported forms, URL requests and detected credential requests are canceled. Never enter secrets into a tool form.
 
@@ -490,6 +500,10 @@ Press **Ctrl Shift J**, type **/artifacts** or choose **Chat files** from the �
 
 ![Chat files with a video, two images, an attachment and notes](screenshots/chat-files.png)
 
+Check several files, then use **Save…** to choose a destination folder. **Select** checks all matching files across pages. Changing the filter keeps your selections, and the footer counts hidden ones. **Clear** unchecks everything. A duplicate name gets a number such as `mast (2).png`. The results show renamed copies and errors. Only failed files stay checked for retry.
+
+![Saving three files with one selected item hidden by the search](screenshots/save-files.png)
+
 The list is a snapshot. Reopen it after loading earlier messages or receiving another file. Local links point to the current file on disk. A moved or deleted file may be unavailable. Repeated paths appear once. The list retains up to 1,024 entries and 40 MiB of embedded image originals per chat. The saved image uses the original bytes even when the preview is smaller.
 
 Open **Ctrl Shift E** or **/files** to browse the current folder without leaving the conversation. Filter the list, show hidden files, open a subfolder, preview a file, copy its path or attach it to the draft. The browser is read-only. It scans up to 10,000 entries per directory and skips symbolic links, special files and filenames it cannot safely display. Choose a project or send the first message in **No project** to give the chat a folder.
@@ -508,7 +522,11 @@ Choose **Text** and enter a phrase to search inside files under the current fold
 
 Text search ignores case and treats the query literally. It uses the Tree exclusions and skips binary files, invalid UTF-8 and files larger than 512 KiB. Each search accepts up to 256 characters and returns one result per matching line, up to 1,000 lines. Scans stop at 10,000 candidates, 64 MiB or ten seconds of content scanning.
 
-Codex can display generated images, local image links, audio and video in the conversation. Play media with the inline controls or click **Preview** on an audio or video card for a separate player. Remote media links do not trigger background downloads. A document link or **Ctrl P** opens a side preview. ODT, DOCX and supported office documents show extracted text, so layout can differ. The preview can take the full width on small screens.
+Codex can display generated images, local image links, audio and video in the conversation. Play media with the inline controls or click **Preview** on an audio or video card for a separate player. Remote media links do not trigger background downloads. A document link or **Ctrl P** opens a side preview. The preview can take the full width on small screens.
+
+**ODT, OTT and DOCX** previews show headings, emphasis, lists and simple tables in a layout that fits the window. Page breaks, fonts and spacing can differ from the original. **Ctrl M** switches to extracted text. **Ctrl F** searches the current view. Copy and **Edit copy** use the plain text. Large or complex documents fall back to text when available.
+
+![An ODT field guide with headings, a list and a table at 850 × 565](screenshots/office-doc.png)
 
 Click a generated image, an embedded attachment or an image in **Chat files** to open Preview. Drag to pan. With Preview focused, use **+** and **−** to zoom, **0** for Fit, **W** for Width, **1** for 1:1 and **R** to rotate. Rotation affects only the preview. PNG, JPEG, GIF and WebP previews use the first frame and a maximum edge of 2,560 pixels. The 1:1 view uses preview pixels. Hover over the size for original dimensions when scaled down. Press **Ctrl C** in image preview to copy the upright first frame at preview resolution. Zoom and rotation leave this copy unchanged. **Ctrl S** or **Save as** saves the original bytes, including any animation, to a new file. If you edit a source image while it is open, reopen it to save a fresh copy.
 
@@ -672,6 +690,10 @@ Offscreen checks covered dynamic sidebar filters, the timer and plan during a qu
 The multiline draft test adds a line with a file mention and a skill attached, closes the editor with Esc and checks the exact inputs received on Send. A separate 850 × 565 test verified undo, a pending question, and the orange unread marker until returning to the transcript. A synthetic ChatGPT import checked local search, excerpts, older results and isolation from the Codex backend.
 
 The document checks compared PDF, ODT and DOCX text and UTF-8 byte ranges with the submitted input. A modified PDF paused the queued item and preserved a separate draft. The table checks covered quoted multiline cells, original line endings and searching a 1,729-row file.
+
+The formatted document checks covered headings, emphasis, lists, tables, Find, plain text fallback and Edit copy. Saving a group of seven files exercised two missing sources, existing names and a symbolic link. Retrying just the two missing files after restoring them preserved the earlier copies.
+
+On the installed Codex app server, six temporary conversations went through revisioned unread and read changes. Two were also archived and restored by ID. No model turn started. A separate synthetic server changed chats during review to verify that only the unchanged idle chat moved. The question checks included multiline replies, masked answers, keyboard navigation and editing from the review list.
 
 Offscreen tests verified quoting selected text, table cells and code into an existing draft, undo, per-chat muting across restarts, retained orange results and restoring desktop alerts. Workspace text search checks included stale files, nested folders, matching line previews and whole-file attachments. Canvas checks covered selection, undo, switching documents and saving the original Markdown from preview.
 

@@ -171,6 +171,7 @@ pub(super) fn connect(s: &Pane) {
         }
         let Some(s) = weak.upgrade() else { return pass };
         match key {
+            gdk::Key::m if s.office.button.is_mapped() => s.switch_document(),
             gdk::Key::m if s.sheet.button.is_mapped() => s.toggle_sheet(),
             gdk::Key::m if s.markdown.button.is_mapped() => s.switch_markdown(),
             gdk::Key::s if s.markdown.active() && s.editor.is_editable() => s.save_as(),

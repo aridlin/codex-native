@@ -175,7 +175,7 @@ impl Client {
         }
     }
 
-    pub(super) fn recent_match(&self, row: &Value) -> bool {
+    pub(crate) fn recent_match(&self, row: &Value) -> bool {
         let filter = self.inbox.filter;
         let web = inbox::web(row);
         let id = string(&row["id"]);

@@ -36,6 +36,14 @@ impl Mark {
         }
     }
 
+    pub(super) fn remote_params(&self) -> Option<Value> {
+        (!self.web && !self.revision.is_empty()).then(|| self.params())
+    }
+
+    pub(super) fn for_thread(&self, id: &str) -> bool {
+        !self.web && self.id == id
+    }
+
     fn params(&self) -> Value {
         let operation = if self.manual == Some(true) {
             "unread"

@@ -1,10 +1,12 @@
 // A question is answered on its own JSON-RPC request, never as a new turn
 // or an approval. Controls belong to a single request and live only in GTK.
+mod editor;
 use crate::{
     Event, Sender, emit, icons, press,
     transcript::{items, string},
     ui,
 };
+use editor::{Editor, LIMIT};
 use gtk::{
     Orientation::{Horizontal, Vertical},
     gdk, glib,
@@ -32,8 +34,9 @@ struct Request {
 }
 struct Field {
     id: String,
-    entry: gtk::Entry,
-    options: Vec<gtk::Button>,
+    question: gtk::Label,
+    edit: Editor,
+    options: Vec<(gtk::Button, String)>,
 }
 
 // Each question owns a separate entry and scroll position. Changing pages
@@ -44,6 +47,7 @@ struct Form {
     index: Cell<usize>,
     previous: gtk::Button,
     next: gtk::Button,
+    review_label: gtk::Label,
     submit: gtk::Button,
     note: gtk::Label,
     waiting: Cell<bool>,
@@ -59,20 +63,23 @@ fn enter_target(index: usize, ready: &[bool]) -> Option<usize> {
 }
 impl Form {
     fn ready(&self) -> Vec<bool> {
-        self.fields
-            .iter()
-            .map(|f| !f.entry.text().trim().is_empty())
-            .collect()
+        self.fields.iter().map(|f| f.edit.ready()).collect()
     }
     fn focus(&self) -> bool {
-        self.fields[self.index.get()]
-            .entry
-            .grab_focus_without_selecting()
+        if self.reviewing() {
+            self.show(self.index.get());
+            return true;
+        }
+        self.fields[self.index.get()].edit.focus()
     }
     fn refresh(&self) {
         let n = self.fields.len();
         let current = self.index.get();
+        let review = self.reviewing();
+        self.review_label
+            .set_text(if review { "BACK" } else { "REVIEW" });
         for (button, enabled) in [(&self.previous, current > 0), (&self.next, current + 1 < n)] {
+            button.set_visible(!review);
             button.set_sensitive(enabled);
             button.set_opacity(if enabled { 1.0 } else { 0.4 });
         }
@@ -81,9 +88,25 @@ impl Form {
         if self.waiting.get() {
             return;
         }
-        if n > 1 {
+        let multiline = matches!(self.fields[current].edit, Editor::Text(_));
+        if review {
+            self.note.set_text(&format!(
+                "{count} of {n} answered   ·   Select a row to edit"
+            ));
+        } else if n > 1 {
+            let hint = if multiline {
+                "Shift Enter for a new line"
+            } else {
+                "Alt ← → to switch"
+            };
             self.note
-                .set_text(&format!("{count} of {n} answered   ·   Alt ← → to switch"));
+                .set_text(&format!("{count} of {n} answered   ·   {hint}"));
+        } else if multiline {
+            self.note.set_text(if count > 0 {
+                "Enter to answer   ·   Shift Enter for a new line"
+            } else {
+                "Ctrl Shift A to focus   ·   Shift Enter for a new line"
+            });
         } else if count > 0 {
             self.note.set_text("Enter to answer");
         } else {
@@ -97,20 +120,95 @@ impl Form {
         self.waiting.set(false);
         self.index.set(index);
         self.stack.set_visible_child_name(&index.to_string());
+        if let Some(review) = self.stack.child_by_name("review") {
+            self.stack.remove(&review);
+        }
         self.refresh();
-        self.focus();
+        self.fields[index].edit.focus();
+        // GtkStack may transiently focus and select the question on a page
+        // change. Leave the user's primary selection alone while typing.
+        self.fields[index].question.select_region(0, 0);
     }
-    fn connect(self: &Rc<Self>, panel: &gtk::Box) {
-        for field in &self.fields {
+    fn reviewing(&self) -> bool {
+        self.stack.visible_child_name().as_deref() == Some("review")
+    }
+
+    fn review(self: &Rc<Self>) {
+        if self.reviewing() {
+            return self.show(self.index.get());
+        }
+        self.waiting.set(false);
+        let rows = gtk::Box::new(Vertical, 3);
+        let pane = gtk::ScrolledWindow::builder()
+            .child(&rows)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .max_content_height(192)
+            .propagate_natural_height(true)
+            .build();
+        for (i, field) in self.fields.iter().enumerate() {
+            let row = gtk::Button::new();
+            row.add_css_class("task-entry");
+            let line = gtk::Box::new(Horizontal, 10);
+            line.append(&ui::label(&format!("{:02}", i + 1), "section"));
+            let values = gtk::Box::new(Vertical, 1);
+            let question = ui::short(&field.question.text());
+            question.set_single_line_mode(true);
+            question.add_css_class("title");
+            values.append(&question);
+            let summary = ui::short(&field.edit.summary());
+            summary.add_css_class(if field.edit.ready() {
+                "minor"
+            } else {
+                "section"
+            });
+            values.append(&summary);
+            line.append(&values);
+            line.append(&ui::label("EDIT ›", "section"));
+            row.set_child(Some(&line));
             let weak = Rc::downgrade(self);
-            field.entry.connect_changed(move |_| {
+            row.connect_clicked(move |_| {
                 if let Some(form) = weak.upgrade() {
+                    form.show(i);
+                }
+            });
+            rows.append(&row);
+        }
+        self.stack.add_named(&pane, Some("review"));
+        self.stack.set_visible_child(&pane);
+        self.refresh();
+        if let Some(first) = rows.first_child() {
+            first.grab_focus();
+        }
+    }
+
+    fn connect(self: &Rc<Self>, panel: &gtk::Box, review: &gtk::Button) {
+        for (i, field) in self.fields.iter().enumerate() {
+            let weak = Rc::downgrade(self);
+            field.edit.on_edit(move || {
+                if let Some(form) = weak.upgrade() {
+                    let current = &form.fields[i];
+                    if let Editor::Text(view) = &current.edit {
+                        let text = ui::content(view);
+                        for (button, value) in &current.options {
+                            if &text == value {
+                                button.add_css_class("picked");
+                            } else {
+                                button.remove_css_class("picked");
+                            }
+                        }
+                    }
                     form.waiting.set(false);
-                    form.refresh();
+                    // Clipboard reads can finish after the review opened.
+                    // Never let an outdated excerpt stand in for the answer.
+                    if form.reviewing() {
+                        form.show(i);
+                    } else {
+                        form.refresh();
+                    }
                 }
             });
             let weak = Rc::downgrade(self);
-            field.entry.connect_activate(move |_| {
+            field.edit.activate(move || {
                 if let Some(form) = weak.upgrade() {
                     if let Some(to) = enter_target(form.index.get(), &form.ready()) {
                         form.show(to);
@@ -120,6 +218,12 @@ impl Form {
                 }
             });
         }
+        let weak = Rc::downgrade(self);
+        review.connect_clicked(move |_| {
+            if let Some(form) = weak.upgrade() {
+                form.review();
+            }
+        });
         let weak = Rc::downgrade(self);
         self.previous.connect_clicked(move |_| {
             if let Some(form) = weak.upgrade() {
@@ -139,6 +243,10 @@ impl Form {
             let Some(form) = weak.upgrade() else {
                 return glib::Propagation::Proceed;
             };
+            if form.reviewing() && k == gdk::Key::Escape {
+                form.show(form.index.get());
+                return glib::Propagation::Stop;
+            }
             if !mods.contains(gdk::ModifierType::ALT_MASK)
                 || mods.intersects(
                     gdk::ModifierType::CONTROL_MASK
@@ -150,10 +258,12 @@ impl Form {
             }
             let i = form.index.get();
             match k {
+                gdk::Key::r if form.fields.len() > 1 => form.review(),
+                _ if form.reviewing() => return glib::Propagation::Proceed,
                 gdk::Key::Left if i > 0 => form.show(i - 1),
                 gdk::Key::Right if i + 1 < form.fields.len() => form.show(i + 1),
                 _ => {
-                    let Some(b) = k
+                    let Some((b, _)) = k
                         .to_unicode()
                         .and_then(|v| v.to_digit(10))
                         .and_then(|n| n.checked_sub(1))
@@ -162,7 +272,6 @@ impl Form {
                         return glib::Propagation::Proceed;
                     };
                     b.emit_clicked();
-                    form.focus();
                 }
             }
             glib::Propagation::Stop
@@ -287,23 +396,16 @@ impl Questions {
             let question = wrap(string(&q["question"]), "title");
             question.set_selectable(true);
             body.append(&question);
-            let field = gtk::Entry::new();
-            field.set_hexpand(true);
-            field.set_max_length(16384);
-            field.update_property(&[gtk::accessible::Property::Label(question.text().as_str())]);
-            field.set_placeholder_text(Some(if q["isSecret"] == true {
-                gtk::prelude::EntryExt::set_visibility(&field, false);
-                "Masked answer · sends to Codex"
-            } else if items(&q["options"]).is_empty() {
-                "Type an answer"
-            } else {
-                "Choose above or type your own answer   ·   Ctrl Shift A to focus"
-            }));
-            question.set_mnemonic_widget(Some(&field));
+            let edit = Editor::mount(
+                &page,
+                &question,
+                q["isSecret"] == true,
+                !items(&q["options"]).is_empty(),
+            );
             let mut options = Vec::new();
             for option in items(&q["options"]) {
                 let label = string(&option["label"]);
-                if label.trim().is_empty() || label.contains('\0') || label.chars().count() > 16384
+                if label.trim().is_empty() || label.contains('\0') || label.chars().count() > LIMIT
                 {
                     continue;
                 }
@@ -321,30 +423,18 @@ impl Questions {
                 line.append(&wrap(string(&option["description"]), "minor"));
                 choose.set_child(Some(&line));
                 let value = label.to_owned();
-                let edit = field.clone();
+                let input = edit.clone();
                 choose.connect_clicked(move |_| {
-                    edit.set_text(&value);
-                    edit.set_position(-1);
-                });
-                let weak = choose.downgrade();
-                let expected = label.to_owned();
-                let secret = q["isSecret"] == true;
-                field.connect_changed(move |f| {
-                    if let Some(b) = weak.upgrade() {
-                        if !secret && f.text().as_str() == expected {
-                            b.add_css_class("picked")
-                        } else {
-                            b.remove_css_class("picked")
-                        }
-                    }
+                    input.choose(&value);
+                    input.focus();
                 });
                 body.append(&choose);
-                options.push(choose);
+                options.push((choose, label.to_owned()));
             }
-            page.append(&field);
             fields.push(Field {
                 id: string(&q["id"]).to_owned(),
-                entry: field,
+                question,
+                edit,
                 options,
             });
         }
@@ -364,6 +454,13 @@ impl Questions {
         let note = ui::short("Skip if untouched in 30s");
         note.add_css_class("minor");
         buttons.append(&note);
+        let review = gtk::Button::new();
+        let review_label = ui::label("REVIEW", "action");
+        press::key(&review, &review_label, press::Style::Key);
+        review.set_tooltip_text(Some("Review and edit answers  ·  Alt+R"));
+        if qs.len() > 1 {
+            buttons.append(&review);
+        }
         let pass = action(
             if qs.len() > 1 { "SKIP ALL" } else { "SKIP" },
             press::Style::Key,
@@ -384,11 +481,12 @@ impl Questions {
             index: Cell::new(0),
             previous,
             next,
+            review_label,
             submit,
             note,
             waiting: Cell::new(p["isBlocking"] == false),
         });
-        form.connect(&panel);
+        form.connect(&panel, &review);
         // Some server builds wait on optional requests until a client replies.
         // Never invent an answer or discard a response the user has started.
         if p["isBlocking"] == false {
@@ -418,11 +516,9 @@ impl Questions {
         let weak = Rc::downgrade(&form);
         form.submit.connect_clicked(move |_| {
             let Some(form) = weak.upgrade() else { return };
-            if let Some(result) = response(
-                form.fields
-                    .iter()
-                    .map(|f| (f.id.clone(), f.entry.text().to_string())),
-            ) {
+            if let Some(result) =
+                response(form.fields.iter().map(|f| (f.id.clone(), f.edit.value())))
+            {
                 emit(&tx, Event::Answer(id.clone(), result));
             }
         });
@@ -490,6 +586,12 @@ mod tests {
             Some(json!({"answers":{"style":{"answers":["Short"]},"details":{"answers":["żółć"]}}}))
         );
         assert_eq!(skip(), json!({"answers":{}}));
+    }
+    #[test]
+    fn multiline_answers_stay_a_single_verbatim_value() {
+        let text = "  Keep spacing.\n\n  Signed,\nŁukasz  ";
+        let value = response([("details".into(), text.into())]).unwrap();
+        assert_eq!(value["answers"]["details"]["answers"], json!([text]));
     }
     #[test]
     fn no_partial_or_duplicate_submission() {

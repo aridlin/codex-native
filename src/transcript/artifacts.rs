@@ -1,11 +1,16 @@
 //! An index of actual file cards in this transcript. Never scan a directory,
 //! parse raw model output a second time or fetch web content.
+#[path = "artifacts/batch.rs"]
+mod batch;
+#[path = "artifacts/copies.rs"]
+mod copies;
 use super::{Event, Kind, Sender, emit, image_format, kind};
 use crate::{
     explorer, icons,
     press::{self, Style},
     ui::label,
 };
+use copies::save_new;
 use gtk::{
     Orientation::{Horizontal as H, Vertical as V},
     gdk, gio, glib,
@@ -15,9 +20,6 @@ use std::{
     cell::RefCell,
     cmp::Reverse,
     collections::BTreeMap,
-    fs::OpenOptions,
-    io::{self, Read, Write},
-    os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
     rc::{Rc, Weak},
     sync::Arc,
@@ -252,6 +254,7 @@ impl Files {
         let pane = press::plate(&scroll, &rows, Style::Panel);
         pane.set_vexpand(true);
         body.append(&pane);
+        let snapshot: Rc<Vec<_>> = Rc::new(index.items.values().cloned().collect());
         let bottom = gtk::Box::new(H, 8);
         let status = label(
             if index.limited {
@@ -266,6 +269,7 @@ impl Files {
         status.set_max_width_chars(42);
         status.set_ellipsize(gtk::pango::EllipsizeMode::End);
         status.set_lines(2);
+        let batch = batch::Batch::mount(&window, &body, snapshot.clone(), &status);
         bottom.append(&status);
         let close = gtk::Button::new();
         press::key(&close, &label("CLOSE", "action"), Style::Key);
@@ -279,7 +283,6 @@ impl Files {
         body.append(&bottom);
         window.set_child(Some(&body));
         escape(&window);
-        let snapshot: Vec<_> = index.items.values().cloned().collect();
         drop(index);
         let weak = window.downgrade();
         let displayed = rows.downgrade();
@@ -288,6 +291,7 @@ impl Files {
                 .upgrade()
                 .and_then(|b| b.first_child())
                 .and_then(|b| b.first_child())
+                .and_then(|b| b.next_sibling())
                 .and_downcast::<gtk::Button>()
             {
                 first.emit_clicked();
@@ -306,7 +310,8 @@ impl Files {
             let query = query.trim().to_lowercase();
             let matches: Vec<_> = snapshot
                 .iter()
-                .filter(|e| {
+                .enumerate()
+                .filter(|(_, e)| {
                     e.matches(&query)
                         && match filter {
                             1 => !e.mine,
@@ -331,8 +336,11 @@ impl Files {
             } else {
                 count.set_text(&format!("{} / {}", n, snapshot.len()));
             }
-            for e in matches.into_iter().skip(start).take(PAGE) {
-                rows.append(&row(e, base.as_deref(), &parent, tx.as_ref(), &status));
+            batch.filter(matches.iter().map(|(i, _)| *i).collect());
+            for (i, e) in matches.into_iter().skip(start).take(PAGE) {
+                let item = row(e, base.as_deref(), &parent, tx.as_ref(), &status);
+                item.prepend(&batch.check(i, &e.name));
+                rows.append(&item);
             }
             if n == 0 {
                 let message = label(
@@ -532,30 +540,6 @@ fn row(
     });
     line.append(&save);
     line
-}
-
-// Never truncate a file from the transcript or replace an existing destination.
-// Stream the original, including large audio/video, without buffering a movie.
-fn save_new(source: &Source, dest: &Path) -> Result<(), String> {
-    let mut input: Box<dyn Read + '_> = match source {
-        Source::Local(path) => Box::new(explorer::Selection::for_path(path)?.open()?.1),
-        Source::Embedded(data) => Box::new(&data[..]),
-    };
-    let mut output = OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .mode(0o600)
-        .open(dest)
-        .map_err(|e| {
-            if e.kind() == io::ErrorKind::AlreadyExists {
-                "Choose a new name. That file already exists.".into()
-            } else {
-                e.to_string()
-            }
-        })?;
-    io::copy(&mut input, &mut output)
-        .and_then(|_| output.flush())
-        .map_err(|e| format!("Copy incomplete. {e}"))
 }
 
 #[cfg(test)]

@@ -142,6 +142,7 @@ impl Client {
         self.children = Default::default();
         self.export.reset();
         self.sections.reset();
+        self.batch.reset();
         self.server.disconnect();
         self.close_console();
         self.ready = false;

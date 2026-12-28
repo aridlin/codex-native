@@ -110,6 +110,10 @@ paned > separator {background:#216c41;min-width:3px;}
 .questions entry {background:#031c10; border:1px solid #489756; padding:4px 8px; min-height:21px;}
 .questions entry:focus-within {border-color:#86ee76;}
 .questions entry placeholder {color:#abcbab;}
+.questions .answer-editor {background:#031c10;border:1px solid #489756;}
+.questions .answer-editor:focus-within {border-color:#86ee76;}
+.questions .answer-editor scrollbar.vertical slider {min-height:20px;}
+.questions textview.answer-edit,.questions textview.answer-edit text {background:#031c10;color:#f4f1d9;caret-color:#86ee76;}
 button.answer-option {padding:3px 8px;background:#103922; border-left:2px solid #489756;}
 .answer-option .answer-name {font-weight:700;color:#86ee76;}
 button.answer-option:hover,button.answer-option:focus-visible {background:#17512f;}
@@ -234,3 +238,7 @@ button.day-bucket:hover {background:#155835;}
 .usage-chart {background:#031c10; padding:0 3px 4px;}
 button.usage-page:disabled {color:#77977e;}
 button.day-bucket:focus-visible {border-color:#ffb36b;}
+.batch-chat {padding: 7px 12px; border-bottom: 1px solid #155835;}
+.batch-chat:hover, .batch-chat:checked {background:#0d4229;}
+.batch-chat.unseen label {color:#ffac65;}
+.batch-chat:disabled {opacity:0.68;}

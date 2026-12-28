@@ -7,6 +7,7 @@ cargo build --locked
 python3 tests/concurrent_chats.py target/debug/codex-native
 python3 tests/reconnect.py target/debug/codex-native
 python3 -B tests/remote.py target/debug/codex-native
+python3 -B tests/select_chats.py target/debug/codex-native
 ```
 
 Set `XVFB` to an executable path if Xvfb is outside `PATH`. If the system temporary directory forbids execution, set `TMPDIR` to a writable directory that permits it.
@@ -22,6 +23,10 @@ The test also checks orange unread markers through the outgoing read receipts. D
 ## Remote
 
 `remote.py` starts with phone access off and drops the first enable reply. After 12 seconds the panel must offer Retry. The test checks the saved preference before and after the retry, sends the delayed reply after the newer connection succeeds, pairs a synthetic device, then turns access off. This exercises the client with an isolated backend. Live mobile pairing requires a compatible account and phone.
+
+## Select chats
+
+`select_chats.py` opens the batch archive dialog. It cancels during review and then tests Stop while the backend is checking a selected conversation. In the final pass the backend returns renamed, updated, busy and mismatched threads. Only the unchanged, idle conversation can be archived.
 
 ## Concurrent chats
 

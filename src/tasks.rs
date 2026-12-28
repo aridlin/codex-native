@@ -131,7 +131,7 @@ impl Client {
             && !self
                 .pending
                 .values()
-                .any(|r| matches!(r, Request::Manage(_)))
+                .any(|r| matches!(r, Request::Manage(_) | Request::Batch(_)))
     }
 
     pub fn retire_requests(&mut self, page: u64) {
@@ -211,6 +211,7 @@ impl Client {
         self.export.reset();
         self.prompts.reset();
         self.sections.reset();
+        self.batch.reset();
         self.ui.history_search.reset();
         self.tasks.visits = Default::default();
         self.tasks.reveal_pending = None;
@@ -231,7 +232,7 @@ impl Client {
         self.tasks.pages.clear();
         self.end_local_session();
         self.pending
-            .retain(|_, r| !matches!(r, Request::Manage(_) | Request::Models));
+            .retain(|_, r| !matches!(r, Request::Manage(_) | Request::Batch(_) | Request::Models));
         self.models.clear();
         self.reset_management();
         self.web.disconnect();

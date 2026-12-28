@@ -1,5 +1,7 @@
 //! Local pins and Codex thread actions. Buttons capture a stable backend ID, account
 //! epoch and library view. A list index is never used for a mutation.
+pub(crate) mod batch;
+
 use crate::{
     Client, Event, Phase, Request as Rpc, Sender, chat, emit, inbox,
     inbox::full_name,
@@ -945,24 +947,19 @@ impl Client {
         }
         if let Op::Ask(req) | Op::Commit(req) = &op
             && matches!(req.edit, Edit::Archive)
+            && let Some(reason) = self.archive_blocker(target, row)
         {
-            if self.current_target(target) && self.draft_present() {
-                self.ui
-                    .message("Send or clear this chat’s draft before archiving it.", true);
-                return;
-            }
-            if !self.current_target(target) && self.has_other_work(&target.id) {
-                self.ui.message(
-                    "This chat has a draft or a running task. Open it before archiving.",
-                    true,
-                );
-                return;
-            }
-            if row["status"]["type"] == "active" {
-                self.ui
-                    .message("Wait for this chat to finish before archiving it.", true);
-                return;
-            }
+            self.ui.message(
+                match reason {
+                    batch::Blocker::Draft => "Send or clear this chat’s draft before archiving it.",
+                    batch::Blocker::Active => "Wait for this chat to finish before archiving it.",
+                    batch::Blocker::Task | batch::Blocker::Pending => {
+                        "This chat has a draft or an open task. Finish it before archiving."
+                    }
+                },
+                true,
+            );
+            return;
         }
         match op {
             Op::Ask(req) => dialog(&self.ui.window, &self.active.tx, req, row),
@@ -1059,22 +1056,32 @@ impl Client {
                 }
             }
             Edit::Archive => {
-                self.forget_visit(id);
-                if current && self.active.phase == Phase::Idle && !self.draft_present() {
-                    self.reset();
-                }
-                self.inbox.codex.retain(|r| string(&r["id"]) != id);
-                self.inbox.pins.discard_row(id);
+                self.moved(&req.target);
                 "Chat archived · restore it from Archive"
             }
             Edit::Restore => {
-                self.inbox.codex.retain(|r| string(&r["id"]) != id);
+                self.moved(&req.target);
                 "Chat restored to Recent"
             }
         };
         self.render_list();
         self.list(false);
         self.ui.message(message, false);
+    }
+
+    fn moved(&mut self, target: &Target) {
+        let id = &target.id;
+        self.inbox.codex.retain(|r| string(&r["id"]) != id);
+        if !target.archived {
+            self.forget_visit(id);
+            if self.current_target(target)
+                && self.active.phase == Phase::Idle
+                && !self.draft_present()
+            {
+                self.reset();
+            }
+            self.inbox.pins.discard_row(id);
+        }
     }
 
     fn open_branch(
