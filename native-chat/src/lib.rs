@@ -21,6 +21,10 @@ const MAX_STREAM: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
+    UnsupportedFile,
+    AttachmentSize,
+    AttachmentChanged,
+    PlanUnavailable,
     PlanPermission,
     Login,
     InvalidInput,
@@ -39,6 +43,18 @@ impl std::fmt::Display for Error {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // Never forward server HTML, user text or request URLs to diagnostics.
         match self {
+            Self::UnsupportedFile => out.write_str(
+                "Unsupported or invalid attachment. Try an image, PDF, document or UTF-8 text.",
+            ),
+            Self::AttachmentSize => {
+                out.write_str("Use up to 10 files, 20 MiB total and 1 MiB of inline text files.")
+            }
+            Self::AttachmentChanged => {
+                out.write_str("A file changed or is unavailable. Reattach it before sending.")
+            }
+            Self::PlanUnavailable => out.write_str(
+                "ChatGPT plan usage is unavailable. Check your plan settings before retrying.",
+            ),
             Self::PlanPermission => out.write_str(
                 "ChatGPT plan usage was not granted. Review access in ChatGPT settings.",
             ),

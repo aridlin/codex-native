@@ -19,16 +19,34 @@ enum Source {
 }
 
 impl Upload {
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn read(path: &str, version: &Version) -> Option<Vec<u8>> {
+        let bytes = super::inspect::read_bytes(Path::new(path), version)?;
+        version.current(path).then_some(bytes)
+    }
+    pub(crate) fn for_plan(self) -> Result<native_chat::plan::Attachment, native_chat::Error> {
+        let bytes = match self.source {
+            Source::Pasted(b64) => glib::base64_decode(&b64),
+            Source::Disk(path, version) => {
+                Self::read(&path, &version).ok_or(native_chat::Error::AttachmentChanged)?
+            }
+        };
+        Ok(native_chat::plan::Attachment {
+            name: self.name,
+            bytes,
+        })
+    }
+
     /// Runs on the bridge thread. Resolve all files before writing anything
     /// to the browser. Pin and compare the version before and after each read.
     fn payload(self) -> Result<Value, &'static str> {
         let (mime, base64) = match self.source {
             Source::Pasted(b64) => ("image/png".to_owned(), b64),
             Source::Disk(path, version) => {
-                let bytes = super::inspect::read_bytes(Path::new(&path), &version).ok_or(STALE)?;
-                if !version.current(&path) {
-                    return Err(STALE);
-                }
+                let bytes = Self::read(&path, &version).ok_or(STALE)?;
                 let (kind, _) = gio::content_type_guess(
                     Some(Path::new(&self.name)),
                     Some(&bytes[..bytes.len().min(4096)]),
@@ -143,9 +161,17 @@ mod tests {
         assert_eq!(file["mimeType"], "application/pdf");
         assert_eq!(glib::base64_decode(file["base64"].as_str().unwrap()), bytes);
         assert!(!file.to_string().contains(dir.to_str().unwrap()));
+        let plan = prepare(&f).unwrap().pop().unwrap().for_plan().unwrap();
+        assert_eq!(plan.name, "drzewo.pdf");
+        assert_eq!(plan.bytes, bytes);
+        let pending = prepare(&f).unwrap().pop().unwrap();
         let staged = prepare(&f).unwrap();
         fs::remove_file(&p).unwrap();
         symlink(&other, &p).unwrap();
+        assert!(matches!(
+            pending.for_plan(),
+            Err(native_chat::Error::AttachmentChanged)
+        ));
         assert_eq!(encode(staged), Err(STALE));
         fs::remove_file(p).unwrap();
         fs::remove_file(other).unwrap();

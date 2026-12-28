@@ -25,9 +25,10 @@ This suite uses Python's `cryptography` package and generates a temporary RSA si
 unset CODEX_NATIVE_CHAT_REGISTRATION
 CODEX_NATIVE_PLAN_TEST_PORT=39155 cargo build --locked --target-dir target/plan-test
 bash tests/native_chat/run.sh target/plan-test/debug/codex-native \
-    save-plan plan stop-plan nonce audience expired issuer signature permission
+    files-plan save-plan plan stop-plan nonce audience expired issuer signature permission
 ```
 
+- **files-plan** requires PyGObject and GTK 4. It pastes three synthetic files, checks the exact request parts, removes the originals and reopens the chat. The next request must contain just the chat text. Completed local history contains the display names.
 - **save-plan** opts into local history, checks the file after the first completed response, restarts the real app and signs back in. It opens the saved chat, verifies the restored answer through the GTK clipboard, continues the conversation and deletes it with a draft in the composer.
 - **plan** checks registration, PKCE, signed identity, model discovery, refresh, incremental text in GTK, two-turn context, final text and revocation.
 - **stop-plan** interrupts a partial answer, checks the restored draft, signs out and signs in with the issued client ID. The registration file must be private and contain no fixture credentials.

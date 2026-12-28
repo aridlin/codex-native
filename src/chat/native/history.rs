@@ -39,6 +39,8 @@ fn uuid(id: &str, prefix: &str) -> bool {
 struct Line {
     role: String,
     text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    files: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -67,6 +69,16 @@ impl Chat {
             && self.messages.len().is_multiple_of(2)
             && self.messages.iter().enumerate().all(|(i, m)| {
                 m.role == if i % 2 == 0 { "user" } else { "assistant" }
+                    && (m.files.is_empty()
+                        || (i % 2 == 0
+                            && m.files.len() <= 10
+                            && m.files.iter().all(|s| {
+                                !s.is_empty()
+                                    && s.len() <= 255
+                                    && s.trim() == s
+                                    && !s.contains(['/', '\\'])
+                                    && !s.chars().any(char::is_control)
+                            })))
                     && !m.text.is_empty()
                     && !m.text.contains('\0')
             })
@@ -290,6 +302,24 @@ mod tests {
         assert_eq!(chat.row()["messages"], row()["messages"]);
         loaded.storage.as_mut().unwrap().remove(&id).unwrap();
         assert!(!file.exists());
+    }
+    #[test]
+    fn only_display_names_on_user_turns_survive_reload() {
+        let root = profile();
+        let key = scope("install", "test", "sample");
+        let (id, parent) = ids();
+        let mut store = History::load(&root.0, &key).unwrap().storage.unwrap();
+        let mut record = row();
+        record["messages"][0]["files"] = json!(["leaf.pdf", "Pasted image.png"]);
+        store.save(&id, &parent, "demo", &record).unwrap();
+        for (i, name) in [(0, "/private/data"), (0, "bad\nname"), (1, "leaf.pdf")] {
+            let mut bad = record.clone();
+            bad["messages"][i]["files"] = json!([name]);
+            assert!(store.save(&id, &parent, "demo", &bad).is_none());
+        }
+        drop(store);
+        let saved = History::load(&root.0, &key).unwrap().chats.pop().unwrap();
+        assert_eq!(saved.row()["messages"], record["messages"]);
     }
     #[test]
     fn malformed_partial_or_changed_data_cannot_replace_a_completed_chat() {

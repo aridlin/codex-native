@@ -24,6 +24,12 @@ class Fixture:
         self.release = {}
         self.key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         self.history = []
+        self.with_files = False
+        self.files = {
+            'trees.pdf': b'%PDF-1.6 synthetic',
+            'leaves.png': base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAIklEQVR4nGNkaGAgCTCRppxhVANRgIk4ZQgwqoEYQHIoAQC7HwCg8pZY7gAAAABJRU5ErkJggg=='),
+            'notes.txt': b'Synthetic notes',
+        }
         self.cases = {'spring': ('which trees like water', 'Willows thrive', 'Willows thrive in damp soil. Alders also grow well near ponds.'), 'alpha': ('and birds', 'Look for herons', 'Look for herons on the bank.')}
 
     def gate(self, key):
@@ -101,7 +107,7 @@ class Fixture:
                 self.key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
             self.note('token')
             return reply(dict(access_token='short', id_token=jwt, scope=self.q['scope'], expires_in=2, refresh_token='test-renew', token_type='Bearer'))
-        assert self.scenario in ('plan', 'stop-plan', 'save-plan', 'resume-plan')
+        assert self.scenario in ('plan', 'stop-plan', 'save-plan', 'files-plan', 'resume-plan')
         assert req.headers['Authorization'] == 'Bearer renewed'
         if path.path == '/v1/models':
             self.note('models')
@@ -112,7 +118,20 @@ class Fixture:
         name = 'alpha' if self.history else 'spring'
         prompt, partial, final = self.cases[name]
         self.history.append(dict(role='user', content=prompt))
-        assert data['input'] == self.history
+        if self.scenario == 'files-plan':
+            self.with_files = True
+            pdf, png, text = self.files.values()
+            parts = [
+                dict(type='input_text', text=prompt),
+                dict(type='input_file', filename='trees.pdf',
+                     file_data='data:application/pdf;base64,' + base64.b64encode(pdf).decode()),
+                dict(type='input_image', image_url='data:image/png;base64,' + base64.b64encode(png).decode()),
+                dict(type='input_text', text='Attached file notes.txt\n' + text.decode()),
+            ]
+            assert data['input'] == [dict(role='user', content=parts)]
+        else:
+            # Even after reopening a saved chat only the original prompt text returns.
+            assert data['input'] == self.history
         req.send_response(200)
         req.send_header('Content-Type', 'text/event-stream')
         req.send_header('Connection', 'close')

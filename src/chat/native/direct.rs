@@ -138,7 +138,7 @@ impl Client {
         let heading = crate::ui::label("CHATGPT PLAN    /    LOCAL CHAT", "section");
         pane.append(&heading);
         let text = crate::ui::label(
-            "Sign in at auth.openai.com, then close the browser. OpenAI receives the text in this local chat. Usage counts toward your ChatGPT plan and may use credits.\n\nPersonal history stays separate. Connecting clears offline copies. Draft autosave still applies.",
+            "Sign in at auth.openai.com, then close the browser. OpenAI receives chat text and attached files. Usage counts toward your ChatGPT plan and may use credits.\n\nPersonal history stays separate. Connecting clears offline copies. Draft autosave still applies.",
             "",
         );
         text.set_wrap(true);
@@ -321,7 +321,7 @@ impl Client {
                 }
                 if Registry::edit(|r| Ok(!std::mem::replace(&mut r.welcomed, true))).unwrap_or(true)
                 {
-                    gtk::AlertDialog::builder().message("You’re using your ChatGPT plan").detail("Manage plan usage and credit limits in ChatGPT settings. Only text in the current local chat is sent.").buttons(["Got it"]).build().show(Some(&self.ui.window));
+                    gtk::AlertDialog::builder().message("You’re using your ChatGPT plan").detail("Manage plan usage and credit limits in ChatGPT settings. Each message sends this chat’s text and any files you attach to that message.").buttons(["Got it"]).build().show(Some(&self.ui.window));
                 }
             }
             Err(e) => self.ui.message(&e.to_string(), true),

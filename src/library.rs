@@ -271,7 +271,9 @@ impl Client {
             .id
             .as_ref()
             .is_some_and(|id| id.starts_with("plan-"));
-        u.attachments.show_upload_button(!native && !local_id);
+        let text_only = native && !plan;
+        u.attachments
+            .show_upload_button(plan || (!native && !local_id));
         u.plan_usage.set_visible(plan);
         u.plan_delete
             .set_visible(local_id && plan && self.web.loaded);
@@ -287,13 +289,15 @@ impl Client {
         );
         u.chat_tip.set_text(if local_id && !plan {
             "Local session ended"
+        } else if plan {
+            "Files sent once  ·  20 MiB"
         } else if native {
             "Native chat  ·  Text only"
         } else {
             "Attached files upload on Send"
         });
         u.attachments
-            .set_sensitive(!sending && (!native || !u.attachments.is_empty()));
+            .set_sensitive(!sending && (!text_only || !u.attachments.is_empty()));
         u.spinner
             .set_visible(self.web.busy || self.web.pending.is_some());
         if self.foreground {
@@ -438,13 +442,13 @@ impl Client {
         u.send.set_sensitive(
             available
                 && live
-                && (!native || u.attachments.is_empty())
+                && (!text_only || u.attachments.is_empty())
                 && u.attachments.ready()
                 && !ui::content(&u.prompt).trim().is_empty(),
         );
         u.action.set_text("▷  SEND");
         u.send
-            .set_tooltip_text(Some(if native && !u.attachments.is_empty() {
+            .set_tooltip_text(Some(if text_only && !u.attachments.is_empty() {
                 "Native chat currently supports text only. Remove attachments first."
             } else if native && live {
                 "Send through the native connection"
@@ -707,7 +711,16 @@ impl Client {
             for (index, m) in list[start..end].iter().enumerate() {
                 let text = string(&m["text"]);
                 if m["role"] == "user" {
-                    self.active.log.user(text);
+                    let files: Vec<_> = items(&m["files"])
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect();
+                    if files.is_empty() {
+                        self.active.log.user(text);
+                    } else {
+                        self.active.log.user_with_files(text, &files);
+                    }
                 } else if m["role"] == "assistant" && !text.is_empty() {
                     self.active
                         .log
@@ -741,7 +754,7 @@ impl Client {
             return;
         }
         if self.native.uses_native() {
-            if !self.ui.attachments.is_empty() {
+            if !self.native.using_plan() && !self.ui.attachments.is_empty() {
                 self.ui.message(
                     "Native chat currently supports text only. Remove attachments first.",
                     true,

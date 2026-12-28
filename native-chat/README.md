@@ -6,7 +6,7 @@ The [GTK client](../src/chat/native.rs) uses two separate transports. Neither em
 
 [PlanLogin and Plan](src/plan.rs) implement [OpenAI's open-source client flow](https://developers.openai.com/siwc/token-sharing-open-source/sign-in). The host saves an installation identifier and registration bindings. The library uses PKCE, validates the callback state and issued client ID, checks the signed identity against the issuer's JWKS and requires explicit direct plan permission. Session credentials stay in memory. Refresh is serialized per session. Explicit sign-out attempts revocation.
 
-Only the signed-in model catalog and streaming Responses endpoint accept this grant. Completed turns are assembled locally and supplied as text on the next send. The client never asks for a personal conversation with a plan grant. A disconnected stream is incomplete unless a completion event arrived. A debug-only loopback provider exercises these paths without user credentials. Live access remains unverified.
+Only the signed-in model catalog and streaming Responses endpoint accept this grant. Completed turns are assembled locally and supplied as text on the next send. [Current attachments](src/plan/files.rs) become inline image, document or text parts in that request. The transport takes bytes and display names. It never opens a local path, fetches a URL or creates a separate remote file. The client never asks for a personal conversation with a plan grant. A disconnected stream is incomplete unless a completion event arrived. A debug-only loopback provider exercises these paths without user credentials. Live access remains unverified.
 
 ## Separate history protocol
 

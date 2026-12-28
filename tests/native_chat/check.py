@@ -1,5 +1,6 @@
 """Drive the real GTK client with XTEST in an isolated loopback namespace."""
 
+import json
 import os
 import shutil
 import signal
@@ -15,7 +16,8 @@ from Xlib.ext import xtest
 
 from provider import serve
 
-PLAN_CASES = {"save-plan", "resume-plan", "plan", "stop-plan", "nonce", "audience", "expired", "issuer", "signature", "permission"}
+SAVE_CASES = {"save-plan", "files-plan"}
+PLAN_CASES = SAVE_CASES | { "resume-plan", "plan", "stop-plan", "nonce", "audience", "expired", "issuer", "signature", "permission"}
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from reconnect import isolated_screen, process, wait
@@ -44,7 +46,7 @@ def install_standins(home, env):
     mock.chmod(0o700)
 
 
-def exercise(app, screen, home, service, stop):
+def exercise(app, screen, home, service, stop, env):
     root = screen.screen().root
     ctrl = ("Control_L",)
 
@@ -168,7 +170,7 @@ def exercise(app, screen, home, service, stop):
             click(657, 318)
             dialog = wait(lambda: window(True), "plan consent")
             size = dialog.get_geometry()
-            if stop == "save-plan":
+            if stop in SAVE_CASES:
                 click(29, 218, dialog)
             click(size.width - 85, size.height - 35, dialog)
 
@@ -183,7 +185,7 @@ def exercise(app, screen, home, service, stop):
             key("b", ctrl)
             click(86, 212)
             time.sleep(0.6)
-            expect_text(72, 188, service.cases["spring"][2], copy_button=True)
+            expect_text(72, 208 if service.with_files else 188, service.cases["spring"][2], copy_button=True)
             click(106, 528)
             type_text(service.cases["alpha"][0])
             expect_text(106, 528, service.cases["alpha"][0])
@@ -205,7 +207,7 @@ def exercise(app, screen, home, service, stop):
             assert not service.failures and len(service.history) == 4
             return
         until("keys")
-        if stop not in {"plan", "stop-plan", "save-plan"}:
+        if stop not in SAVE_CASES | {"plan", "stop-plan"}:
             time.sleep(0.7)
             assert service.events == ["authorize", "token", "keys"] and not service.failures
             return
@@ -215,19 +217,37 @@ def exercise(app, screen, home, service, stop):
         key("Return")
         click(133, 363)
         type_text(service.cases["spring"][0])
+        if stop == "files-plan":
+            paths = []
+            for name, raw in service.files.items():
+                paths.append(home / name)
+                paths[-1].write_bytes(raw)
+            with process(["python3", "-B", "file_clipboard.py", *paths],
+                         env=env, stdout=subprocess.PIPE) as clip:
+                assert clip.stdout.readline().strip() == b"ready"
+                time.sleep(0.65)
+                focus(main)
+                key("v", ctrl)
+                time.sleep(1.2)
         key("Return")
         until("partial spring")
-        expect_text(60, 157, service.cases["spring"][1])
+        if stop != "files-plan":
+            expect_text(60, 157, service.cases["spring"][1])
         assert not files()
         if stop == "stop-plan":
             click(775, 518)
         service.gate("spring").set()
         until("final spring")
-        if stop == "save-plan":
+        if stop in SAVE_CASES:
             wait(lambda: len(files()) == 1, "one saved conversation", 4)
             assert files()[0].stat().st_mode & 0o077 == 0
             raw = files()[0].read_text()
             assert "Willows thrive" in raw and "which trees" in raw
+            if stop == "files-plan":
+                assert json.loads(raw)["messages"][0]["files"] == list(service.files)
+                assert all(x not in raw for x in (str(home), "base64", "Synthetic notes", "%PDF-"))
+                for path in paths:
+                    path.unlink()
             assert all(v not in raw for v in ("replacement", "test-renew", "synthetic-person", "renewed", "issued_fixture_1"))
             return
         assert not files()
@@ -325,10 +345,10 @@ def run(stop):
             from plan_provider import serve as provider
         with isolated_screen(home) as (screen, env), provider() as service:
             install_standins(home, env)
-            scenarios = ("save-plan", "resume-plan") if stop == "save-plan" else (stop,)
+            scenarios = (stop, "resume-plan") if stop in SAVE_CASES else (stop,)
             for scenario in scenarios:
                 with process(["/fixture/app"], env=env, cwd=home) as app:
-                    exercise(app, screen, home, service, scenario)
+                    exercise(app, screen, home, service, scenario, env)
         print("PASS", stop or "login, stream, refresh, offline")
 
 

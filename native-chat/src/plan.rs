@@ -1,7 +1,9 @@
 //! Direct, open-source Sign in with ChatGPT. This grant is exclusively for
 //! inference. It cannot authorize the other client’s conversation endpoints.
+mod files;
 use super::{Client, Error, Login, MAX_STREAM, Message, Turn, id, sse};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
+pub use files::Attachment;
 use oauth2::CsrfToken;
 use ring::signature::{RSA_PKCS1_2048_8192_SHA256, RsaPublicKeyComponents};
 use serde_json::{Value, json};
@@ -348,11 +350,13 @@ impl Plan {
         Err(Error::Network)
     }
     /// Only explicit local user/assistant turns are included. No account
-    /// history identifiers, workspace instructions, tool calls or attachments.
+    /// history identifiers, workspace instructions, tools or earlier attachments.
     pub fn send(
         &self,
         turn: Turn<'_>,
         history: &[Message],
+        files: Vec<Attachment>,
+        active: impl Fn() -> bool,
         mut receive: impl FnMut(&Message) -> bool,
     ) -> Result<String, Error> {
         if !self.models.iter().any(|(slug, _)| slug == turn.model)
@@ -378,14 +382,28 @@ impl Plan {
             }
             input.push(json!({"role":m.role,"content":m.text}));
         }
-        input.push(json!({"role":"user","content":turn.text}));
-        let body =
-            json!({"model":turn.model,"input":input,"store":false,"stream":true}).to_string();
+        if !active() {
+            return Err(Error::Cancelled);
+        }
+        let mut user = json!({"role":"user"});
+        user["content"] = files::content(turn.text, files)?;
+        input.push(user);
+        let mut request = json!({"model":turn.model,"store":false,"stream":true});
+        request["input"] = Value::Array(input);
+        let body = request.to_string();
+        drop(request);
+        if !active() {
+            return Err(Error::Cancelled);
+        }
+        let auth = self.authorization()?;
+        if !active() {
+            return Err(Error::Cancelled);
+        }
         let mut response = Client::checked(
             self.http
                 .agent
                 .post(format!("{}/responses", self.http.root))
-                .header("Authorization", self.authorization()?)
+                .header("Authorization", auth)
                 .header("Accept", "text/event-stream")
                 .header("Content-Type", "application/json")
                 .send(&body),
@@ -429,7 +447,17 @@ fn read_reply(reader: impl Read, mut receive: impl FnMut(&str) -> bool) -> Resul
                     }
                     return Ok(false);
                 }
-                "response.failed" | "error" => return Err(Error::Remote),
+                "response.failed" | "error" => {
+                    let code = v["response"]["error"]["code"]
+                        .as_str()
+                        .or_else(|| v["error"]["code"].as_str())
+                        .or_else(|| v["code"].as_str());
+                    return Err(match code {
+                        Some("subscription_sharing_usage_limit_exceeded") => Error::Status(429),
+                        Some("subscription_sharing_usage_unavailable") => Error::PlanUnavailable,
+                        _ => Error::Remote,
+                    });
+                }
                 "response.incomplete" => return Err(Error::Incomplete),
                 _ => {}
             }
@@ -538,5 +566,18 @@ mod tests {
         assert_eq!(result, "Cześć");
         let failed = format!("{partial}data: {{\"type\":\"response.failed\"}}\n\n");
         assert_eq!(read_reply(failed.as_bytes(), |_| true), Err(Error::Remote));
+        for (event, expected) in [
+            (
+                json!({"type":"response.failed","response":{"error":{"code":"subscription_sharing_usage_limit_exceeded"}}}),
+                Error::Status(429),
+            ),
+            (
+                json!({"type":"error","code":"subscription_sharing_usage_unavailable"}),
+                Error::PlanUnavailable,
+            ),
+        ] {
+            let stream = format!("{partial}data: {event}\n\n");
+            assert_eq!(read_reply(stream.as_bytes(), |_| true), Err(expected));
+        }
     }
 }

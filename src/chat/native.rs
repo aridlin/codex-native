@@ -137,6 +137,7 @@ fn deliver(tx: &Sender, r: Reply) {
 pub struct Stream {
     model: String,
     prompt: String,
+    files: Vec<String>,
     active: Arc<AtomicBool>,
     messages: Vec<Message>,
 }
@@ -396,12 +397,24 @@ impl Client {
             return;
         }
         if self.web.pending.is_some()
-            || !self.ui.attachments.ready()
-            || !self.ui.attachments.is_empty()
+            || !self.ui.attachments.validate()
+            || direct.is_none() && !self.ui.attachments.is_empty()
             || prompt.trim().is_empty()
         {
             return;
         }
+        let uploads = if direct.is_some() {
+            match self.ui.attachments.uploads() {
+                Ok(files) => files,
+                Err(error) => {
+                    self.ui.message(error, true);
+                    return;
+                }
+            }
+        } else {
+            Vec::new()
+        };
+        let files: Vec<_> = uploads.iter().map(|u| u.name().to_owned()).collect();
         let conversation = self.web.id.clone();
         let parent = match (&conversation, self.web.parent.clone()) {
             (Some(_), None) => {
@@ -421,6 +434,7 @@ impl Client {
         self.web.streaming = Some(Stream {
             model: model.clone(),
             prompt: prompt.clone(),
+            files: files.clone(),
             active: active.clone(),
             messages: vec![],
         });
@@ -432,7 +446,7 @@ impl Client {
         }
         self.ui.prompt.buffer().set_text("");
         self.ui.show_chat(true);
-        self.active.log.user(&prompt);
+        self.active.log.user_with_files(&prompt, &files);
         self.ui.bottom();
         self.ui.message("", false);
         let (tx, epoch, n) = (self.active.tx.clone(), self.native.epoch, self.web.serial);
@@ -469,7 +483,18 @@ impl Client {
                 true
             };
             let response = if let Some(plan) = direct {
-                plan.send(turn, &history, receive)
+                let running = || !tx.is_closed() && active.load(Ordering::Acquire);
+                uploads
+                    .into_iter()
+                    .map(|u| {
+                        if running() {
+                            u.for_plan()
+                        } else {
+                            Err(Error::Cancelled)
+                        }
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+                    .and_then(|files| plan.send(turn, &history, files, running, receive))
             } else if let Some(client) = client {
                 client.send(turn, receive)
             } else {
@@ -499,8 +524,9 @@ impl Client {
             store(&mut stream.messages, m);
             let snapshots = std::mem::take(&mut stream.messages);
             let prompt = stream.prompt.clone();
+            let files = stream.files.clone();
             self.web_render(true);
-            self.active.log.user(&prompt);
+            self.active.log.user_with_files(&prompt, &files);
             for msg in &snapshots {
                 self.active.log.delta(&msg.id, &msg.text)
             }
@@ -569,7 +595,11 @@ impl Client {
         } else {
             self.ui.title.text().to_string()
         };
-        messages.push(json!({"role":"user","text":prompt}));
+        let mut request = json!({"role":"user","text":prompt});
+        if !stream.files.is_empty() {
+            request["files"] = json!(&stream.files);
+        }
+        messages.push(request);
         messages.extend(answers.iter().map(text));
         self.web.parent = answers.last().map(|m| m.id.clone());
         if let (Some(d), Some(p)) = (&mut self.native.direct, &self.web.parent) {
