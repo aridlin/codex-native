@@ -42,6 +42,7 @@ impl Request {
                 | Self::Agents(_)
                 | Self::Terminals(_)
                 | Self::Tools(_)
+                | Self::Skills(_)
                 | Self::Suggest(..)
                 | Self::Attach
                 | Self::PreparePlan(_)
@@ -195,9 +196,11 @@ impl Client {
         self.active.memory.reset();
         self.active.flow.close_manager();
         self.active.tools.reset();
+        self.active.skills.reset();
         self.retire_requests(page);
     }
     pub fn change_account(&mut self) {
+        self.close_console();
         self.flush_recovery();
         self.recovery = Default::default();
         self.board.close();
@@ -322,6 +325,22 @@ impl Client {
             Event::Rpc(_, v) if !self.ready && !v["method"].is_null() => return,
             _ => {}
         }
+        // Terminal traffic is independent of task state. Avoid redrawing
+        // every sidebar badge, approval, composer and task for each key.
+        if let Event::Console(a) = &e
+            && a.input_only()
+        {
+            return self.console_action(a.clone());
+        }
+        if let Event::Rpc(_, v) = &e
+            && v["method"].is_null()
+            && v["error"].is_null()
+            && let Some(rpc) = v["id"].as_u64()
+            && matches!(self.pending.get(&rpc),Some(Request::Console(op)) if op.acknowledgement())
+        {
+            self.pending.remove(&rpc);
+            return;
+        }
         if let Event::Rpc(_, v) = &e
             && matches!(string(&v["method"]), "turn/started" | "turn/completed")
             && !self.tasks.retired_reviews.is_empty()
@@ -434,6 +453,7 @@ impl Client {
         self.active.memory.reset();
         self.active.flow.close_manager();
         self.active.tools.reset();
+        self.active.skills.reset();
         self.ui.preview.leave_workspace();
         self.ui.suggestions.reset();
         let key = self.active.tx.page;
@@ -725,7 +745,9 @@ impl Client {
                         || task.proposal.is_some()
                 })
                 .count();
-        self.ui.switcher.sync(menu, running, drafts);
+        self.ui
+            .switcher
+            .sync(menu, running + usize::from(self.console.busy()), drafts);
         self.refresh_board();
         for (row, badge) in self.chats.iter().zip(&self.tasks.badges) {
             let web = inbox::web(row);

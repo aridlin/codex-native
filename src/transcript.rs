@@ -304,8 +304,8 @@ fn code(rows: &gtk::Box, language: &str, text: &str, tx: Option<&Sender>) {
         .child(&view)
         .hscrollbar_policy(gtk::PolicyType::Automatic)
         .vscrollbar_policy(gtk::PolicyType::Automatic)
-        .min_content_height((text.lines().take(16).count().max(1) as i32) * 19 + 24)
         .build();
+    crate::text_size::code_view(&scroll, text);
     frame.append(&scroll);
     rows.append(&frame);
 }

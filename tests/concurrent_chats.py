@@ -311,6 +311,10 @@ def exercise(app, screen, home):
             elif command == "plugins":
                 assert expect("plugin/installed", 1) == {"cwds": [str(home)]}
                 assert expect("skills/list", 2)["cwds"] == [str(home)]
+            elif command == "skillslist":
+                assert expect("plugin/installed", 2) == {"cwds": [str(home)]}
+                assert expect("skills/list", 3) == {"cwds": [str(home)], "forceReload": True}
+                assert not seen("skills/config/write")
             elif command == "sections":
                 assert expect("threadSection/list", 2)["cursor"] == "sections-next"
             elif command == "artifacts":
@@ -371,6 +375,7 @@ def exercise(app, screen, home):
     dialog("resources", "Codex tools")
     dialog("apps", "Codex tools")
     dialog("plugins", "Codex tools")
+    dialog("skillslist", "Codex skills")
     dialog("sections", "Codex sections")
     dialog("artifacts", "Chat files")
     dialog("actions", "Actions and shortcuts")

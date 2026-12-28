@@ -19,6 +19,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("/export", "Save this Codex chat as Markdown"),
     ("/sections", "Organize and filter Codex chats"),
     ("/skills", "Choose an installed skill"),
+    ("/skillslist", "Manage skills for this folder"),
     ("/resources", "Browse shared MCP resources"),
     ("/mcp", "Browse servers and tools"),
     ("/apps", "Mention a connected app"),
@@ -31,6 +32,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("/agents", "Inspect delegated tasks and messages"),
     ("/changes", "Review Git changes in this folder"),
     ("/memory", "Manage memory for this chat"),
+    ("/terminal", "Open an interactive terminal"),
     ("/terminals", "Manage background commands"),
     ("/fork", "Branch into a new conversation"),
     ("/compact", "Summarize context and keep history"),
@@ -289,7 +291,7 @@ mod tests {
         assert_eq!(choices("/").len(), COMMANDS.len());
         assert_eq!(choices("/d").len(), 3);
         for (idx, (name, _)) in COMMANDS.iter().enumerate() {
-            assert_eq!(choices(name), vec![idx]);
+            assert_eq!(choices(name).first(), Some(&idx));
             assert!(crate::commands::parse(name).is_some());
         }
         for text in [

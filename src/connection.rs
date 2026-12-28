@@ -131,6 +131,7 @@ impl Client {
         self.active.memory.reset();
         self.active.flow.close_manager();
         self.active.tools.reset();
+        self.active.skills.reset();
         self.active.reviews.clear();
         self.active.retrying = None;
         self.finish();
@@ -142,6 +143,7 @@ impl Client {
         self.export.reset();
         self.sections.reset();
         self.server.disconnect();
+        self.close_console();
         self.ready = false;
         self.discard_transport_requests();
         self.index_serial += 1;

@@ -438,6 +438,7 @@ impl Ui {
         main.add_css_class("main");
         main.set_hexpand(true);
         root.set_child(Some(&main));
+        crate::text_size::mount(&root, &main);
         // A drawer on narrow windows avoids a sidebar-sized minimum width.
         let small = Rc::new(Cell::new(false));
         let compact = small.clone();
@@ -560,6 +561,10 @@ impl Ui {
             if mods.contains(gdk::ModifierType::CONTROL_MASK) {
                 match k {
                     gdk::Key::period => emit(&keys, Event::Actions),
+                    gdk::Key::grave => emit(&keys, Event::Console(crate::console::Action::Open)),
+                    gdk::Key::S if mods.contains(gdk::ModifierType::SHIFT_MASK) => {
+                        emit(&keys, Event::Skills(crate::skill_manager::Action::Open))
+                    }
                     gdk::Key::X if mods.contains(gdk::ModifierType::SHIFT_MASK) => {
                         emit(&keys, Event::Activity)
                     }
@@ -932,6 +937,7 @@ impl Page {
         let flow = crate::flow::Controls::new(tx);
         col.append(&flow.strip);
         let follow = crate::scroll::Follow::mount(&history, &jump);
+        crate::text_size::track(&history, &transcript);
         // A full-width preview hides the transcript without changing focus
         // or the scroll position. Recheck unread results when it reappears.
         let watch = tx.clone();
@@ -977,6 +983,7 @@ impl Page {
             .propagate_natural_height(true)
             .hscrollbar_policy(gtk::PolicyType::Never)
             .build();
+        crate::text_size::composer(&scroll, &prompt);
         let overlay = gtk::Overlay::new();
         overlay.set_child(Some(&scroll));
         let placeholder = label("Ask Codex anything", "placeholder");

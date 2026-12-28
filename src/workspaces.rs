@@ -758,6 +758,7 @@ fn dialog(parent: &gtk::ApplicationWindow, state: Rc<Settings>) {
     body.append(&error);
     let updates = crate::updates::controls();
     crate::alerts::controls(&updates);
+    crate::text_size::controls(&updates);
     stack.add_titled(&updates, Some("updates"), "App");
     let actions = gtk::Box::new(Horizontal, 10);
     actions.set_halign(gtk::Align::End);

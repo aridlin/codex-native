@@ -27,7 +27,7 @@ If GitHub’s public release feed is rate limited, the updater respects the repo
 
 The app shares your installed Codex backend, sign-in and model access. When the server requests authentication, select [**Sign in → Open browser**](screenshots/sign-in.png) and finish in your default browser. Save drafts before changing accounts. Other clients using this Codex profile share the change. You can also run `codex login` in a terminal. The optional ChatGPT web browser has a separate sign-in.
 
-You can start typing immediately. **No project** creates a private dated folder when you first send a message or save or start a goal. The default is `~/Documents/Codex/YYYY-MM-DD/chat-…`. Open the tools icon beside **Remote** to choose a mounted drive or browse for a folder and save it. A selected drive gets a `Codex` directory. A specific folder is used directly. The preference is saved in `$XDG_CONFIG_HOME/codex-native/workspaces.json`, normally under `~/.config`. If a selected drive disappears, the client retains the draft and reports the problem. Changing this setting leaves earlier chats and projects in place.
+You can start typing immediately. **No project** creates a private dated folder when you first send a message or save or start a goal. Starting a workspace terminal also creates this folder. The default is `~/Documents/Codex/YYYY-MM-DD/chat-…`. Open the tools icon beside **Remote** to choose a mounted drive or browse for a folder and save it. A selected drive gets a `Codex` directory. A specific folder is used directly. The preference is saved in `$XDG_CONFIG_HOME/codex-native/workspaces.json`, normally under `~/.config`. If a selected drive disappears, the client retains the draft and reports the problem. Changing this setting leaves earlier chats and projects in place.
 
 Click the green project strip before sending to work in a particular folder. Use the small × to return to automatic storage. New chats start without a project. Hover over the strip to see the path.
 
@@ -50,10 +50,13 @@ Click the green project strip before sending to work in a particular folder. Use
 | Search Codex messages across chats | Ctrl Shift F |
 | Find in this chat | Ctrl F, Enter or F3 for next, Shift Enter or Shift F3 for previous, Esc to close |
 | Toggle sidebar | Ctrl B |
+| Change chat text size | Ctrl + or Ctrl −, Ctrl scroll, Ctrl 0 to reset |
 | Attach files | Ctrl O or the paperclip |
 | Browse the chat folder | Ctrl Shift E or `/files` |
 | Find and save files from messages | Ctrl Shift J or `/artifacts` |
 | Find a tool or mention an app | Ctrl Shift M |
+| Manage skills | Ctrl Shift S or `/skillslist` |
+| Open or hide the workspace terminal | Ctrl + backtick or `/terminal` |
 | Inspect background commands | Ctrl Shift T |
 | See allowance, token activity and chat estimates | Ctrl Shift P or `/usage` |
 | Browse MCP resources | Ctrl Shift M → Resources or `/resources` |
@@ -79,6 +82,14 @@ Click the green project strip before sending to work in a particular folder. Use
 The sidebar folds away below 980 pixels. In an open chat up to 820 pixels tall, the folder menu in the title bar holds project, sandbox, review, model and reasoning controls. The message field shares a row with its actions. The app remembers your model, the reasoning level for each model, and review choice. New chats keep browser access off and start in Read only. Only your messages use bubbles. Select the command count to inspect the individual steps. The view follows streaming replies and late-loading media until you scroll up. Scroll to the bottom or use the down arrow to resume. **Ctrl F** searches loaded messages, code and collapsed commands. Load older turns to include them. Empty Backspace is ignored and the GTK error bell is disabled for this process.
 
 ![Chat view on an 850-pixel-wide laptop window](screenshots/laptop.png)
+
+### Adjust chat text
+
+Use **Ctrl +** and **Ctrl −** or hold **Ctrl** and scroll in the chat. **Ctrl 0** restores 15 px. You can also choose a size from 12 to 24 px under **Settings → App → Chat text**. The client remembers the setting across restarts.
+
+Messages, code, tables, questions and the composer reflow together. If you have scrolled up, the view keeps your place in the conversation. At the bottom it continues following replies. PDF and image previews have their own zoom.
+
+![Enlarged text, table and code in an 850 × 565 chat window](screenshots/text-size.png)
 
 ### Search actions
 
@@ -222,9 +233,11 @@ Type `/` at the start of an idle Codex message. Filter by typing more letters. C
 | `/sections` | Manage Codex chat sections or filter Recent |
 | `/export` | Preview a saved Codex conversation as Markdown |
 | `/skills` | Choose an enabled Codex skill for this message |
+| `/skillslist` | Search installed skills, attach one, or change which skills Codex can use |
 | `/mcp` | Search MCP servers and their tools |
 | `/apps` | Browse installed apps and mention one in a draft |
 | `/plugins` | Find installed plugins and attach an enabled skill |
+| `/terminal` | Open an interactive Bash terminal in the chat folder |
 | `/terminals` | List this chat’s background commands and stop one if needed |
 | `/fork` | Branch the open conversation into a new chat |
 | `/compact` | Ask the server to summarize the conversation context, including after reopening a chat |
@@ -273,7 +286,30 @@ Press **Ctrl Shift T** to see background commands that Codex still manages for t
 
 ![Two background commands, each with a separate Stop button](screenshots/terminals.png)
 
-The commands `/activity`, `/actions`, `/drafts`, `/files`, `/mcp`, `/apps`, `/plugins`, `/sections`, `/agents`, `/changes`, `/memory` and `/terminals` also work during a running Codex turn. Type the full command by itself and press Enter. Use the keyboard shortcuts to keep an existing draft.
+The commands `/activity`, `/actions`, `/drafts`, `/files`, `/mcp`, `/apps`, `/plugins`, `/sections`, `/agents`, `/changes`, `/memory`, `/skillslist`, `/terminal` and `/terminals` also work during a running Codex turn. Type the full command by itself and press Enter. Use the keyboard shortcuts to keep an existing draft.
+
+### Workspace terminal
+
+Press **Ctrl + backtick** or type `/terminal`, check the folder and access mode, then choose **Start**. In a new chat with no project, Start creates the automatic folder. Opening the panel alone creates nothing. The terminal runs Bash through the installed Codex app server. Typing in it sends no chat message and starts no model turn.
+
+The shell starts without Bash profiles or a history file. Network access is off. The server applies **Read only** or **Workspace write** to the session. In write mode the requested writable folder is the chat folder. The terminal retains up to 5,000 lines of scrollback.
+
+- **Ctrl C** interrupts a foreground command. **Ctrl D** at an empty prompt exits Bash.
+- **Ctrl Shift C** copies the selection. **Ctrl Shift V** pastes.
+- Use **Hide** to keep the session running. Each window has one shell. Switching chats or permissions keeps the running session in its original folder and mode. Stop it and reopen the terminal to switch.
+- **Stop** and closing a live terminal ask for confirmation. Reconnecting never replays shell commands.
+
+The optional terminal needs GTK 4 VTE (`libvte-2.91-gtk4.so.0`, package `vte4` on CachyOS), `/bin/bash`, `/usr/bin/script` from util-linux and an app server with interactive command support. Codex Native tries the system VTE library first and then `~/.local/lib/codex-native/`. Without VTE, chat and the background command list still work.
+
+![Workspace terminal showing a local file in a read-only session](screenshots/terminal.png)
+
+### Manage skills
+
+Press **Ctrl Shift S** or type `/skillslist` to see the skills the server found for this folder and profile. Filter by **Enabled** or **Disabled**, use **Ctrl F** to search and **F5** to refresh. Choose an enabled skill to attach it to the current draft. Send when ready.
+
+Check the skill path before confirming **Enable** or **Disable**. Changes apply to the shared Codex profile and can affect other clients. Codex Native checks the selected skill again before saving and verifies the effective setting afterwards. Disabling a skill leaves any existing draft attachment in place. Remove its chip separately.
+
+![A disabled skill selected alongside a plugin skill and a project skill](screenshots/skill-manager.png)
 
 ### Chat memory
 
@@ -474,7 +510,7 @@ A local model spawned a child agent on the installed server. An isolated notific
 
 The client prefers the installed desktop backend at `/usr/lib/chatgpt/resources/codex`, then `codex` on PATH. Set `CODEX_NATIVE_BIN` to an absolute executable path to override it. The desktop reference was package 26.1218.51550 with Codex 0.180.0-alpha.5.1. The native client identifies itself as `codex_native`. It uses the [Codex app server](https://developers.openai.com/codex/app-server/) via standard input and output, including thread listing, loading, resuming, streaming, steering and interruption. The server loads normal project instructions and configuration. The client supplies no replacement base or developer prompt.
 
-A regular launch requests thread metadata from your Codex profile. Live messages can consume usage, change conversation history and invoke your configured tools. Concurrent Codex tasks share your account allowance and can edit the same files if you give them overlapping projects. Use separate folders for independent edits. Avoid editing the same thread from multiple clients simultaneously. Wait for a ChatGPT browser send to finish before switching conversations. Desktop-specific injected instructions, an interactive terminal emulator and voice are outside this build.
+A regular launch requests thread metadata from your Codex profile. Live messages can consume usage, change conversation history and invoke your configured tools. Concurrent Codex tasks share your account allowance and can edit the same files if you give them overlapping projects. Use separate folders for independent edits. Avoid editing the same thread from multiple clients simultaneously. Wait for a ChatGPT browser send to finish before switching conversations. Desktop-specific injected instructions and voice are outside this build.
 
 The executable needs GTK 4.12 or later and compatible Linux system libraries. Archivo Black and IBM Plex Mono provide the intended typography. Phone QR rendering uses `/usr/bin/qrencode`. The optional browser uses Node, the installed ChatGPT package's Playwright Core at `/usr/lib/chatgpt/resources/cua_node/lib/node_modules/playwright-core`, and an installed Playwright Chromium or Firefox, or a supported system Chromium. The helper scripts are embedded in the binary.
 
@@ -506,6 +542,8 @@ Tests with the installed server covered branching before and after a turn, resto
 The installed server stored and reordered synthetic chats in sections, returned filtered search results and kept the chats when a section was deleted. An export check saved 12 turns from two history pages. Another compared copied Markdown with a private file and checked that a sample command appeared only after opting in. A fixture plugin supplied a skill to the local model on Send. Canvas checks covered selection, case matching, replacement, undo and redo at 1120 × 700 and 850 × 565.
 
 An isolated notification service checked questions, approval requests and completed tasks with a full-width Canvas. Alerts opened the correct chat without answering a question or granting permission. Returning to the latest message cleared the orange row and sent a single read receipt. File checks covered original image bytes, private copies, attachment changes, video playback and a six-page PDF.
+
+A disposable profile on the installed Codex server verified interactive shell input, output, resize, interrupt, stop, disconnect and workspace writes. Skills checks used a local model and isolated configuration. Text size checks covered wrapped drafts, restored preferences, scrolling within a long conversation and independent PDF controls.
 
 The Tasks check opened a question in another chat, let a simulated approval expire and verified that an old Stop confirmation could not interrupt the next turn. A separate local model check covered queue edits with attachments, pause and resume, cross-page reordering and rejected steering. Laptop tests checked duplicate prompts, older messages, generated images, pan, zoom and rotation.
 

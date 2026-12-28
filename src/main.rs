@@ -7,6 +7,7 @@ mod board;
 mod changes;
 mod chat_memory;
 mod code_review;
+mod console;
 mod drafts;
 mod elicitation;
 mod explorer;
@@ -19,12 +20,14 @@ mod pins;
 mod plans;
 mod recall;
 mod receipts;
+mod skill_manager;
 mod stats;
 mod status;
 mod suggestions;
 mod task_menu;
 mod tasks;
 mod terminals;
+mod text_size;
 mod tool_log;
 mod tools;
 mod turn_view;
@@ -114,6 +117,8 @@ enum Event {
     Memory(chat_memory::Action),
     Terminals(terminals::Action),
     Tools(tools::Action),
+    Skills(skill_manager::Action),
+    Console(console::Action),
     ShowExport,
     ChatFiles,
     Sections(sections::Action),
@@ -182,6 +187,7 @@ fn emit(tx: &Sender, e: Event) {
             | Event::Changes
             | Event::Terminals(_)
             | Event::Tools(_)
+            | Event::Skills(_)
             | Event::CodeReview(_)
             | Event::AttachWorkspace(_)
             | Event::ShowPlan
@@ -219,6 +225,8 @@ enum Request {
     Memory(chat_memory::Request),
     Terminals(terminals::Request),
     Tools(tools::Request),
+    Skills(skill_manager::Request),
+    Console(console::Request),
     Export(export::Request),
     Sections(sections::Request),
     ConfigureReview,
@@ -270,6 +278,7 @@ struct Conversation {
     memory: chat_memory::State,
     terminals: terminals::State,
     tools: tools::State,
+    skills: skill_manager::State,
     code_review: Option<code_review::Job>,
     review_roots: HashSet<String>,
     tx: Sender,
@@ -313,6 +322,7 @@ impl Conversation {
             memory: Default::default(),
             terminals: Default::default(),
             tools: Default::default(),
+            skills: Default::default(),
             code_review: None,
             review_roots: HashSet::new(),
             receipts,
@@ -350,6 +360,7 @@ struct Client {
     tasks: tasks::Tasks,
     board: board::State,
     stats: stats::State,
+    console: console::State,
     drafts: drafts::Drafts,
     recovery: drafts::Recovery,
     export: export::State,
@@ -401,6 +412,7 @@ impl Client {
             tasks: Default::default(),
             board: Default::default(),
             stats: Default::default(),
+            console: Default::default(),
             ui,
             prefs,
             server: Server::default(),
@@ -581,6 +593,7 @@ impl Client {
         self.active.memory.reset();
         self.active.flow.close_manager();
         self.active.tools.reset();
+        self.active.skills.reset();
         self.active.picker.reset();
         self.ui.recall.reset();
         if self.foreground {
@@ -727,6 +740,14 @@ impl Client {
             Command::Files => {
                 self.ui.prompt.buffer().set_text("");
                 self.explore();
+            }
+            Command::SkillList => {
+                self.ui.prompt.buffer().set_text("");
+                self.skill_action(skill_manager::Action::Open);
+            }
+            Command::Shell => {
+                self.ui.prompt.buffer().set_text("");
+                self.console_action(console::Action::Open);
             }
             Command::Skills => {
                 self.ui.prompt.grab_focus();
@@ -1269,6 +1290,8 @@ impl Client {
             Event::Changes => self.open_changes(),
             Event::Terminals(action) => self.terminals_action(action),
             Event::Tools(action) => self.tools_action(action),
+            Event::Skills(action) => self.skill_action(action),
+            Event::Console(action) => self.console_action(action),
             Event::ShowExport => self.open_export(),
             Event::ChatFiles if self.foreground => {
                 if self.web.active {
@@ -1509,6 +1532,8 @@ impl Client {
                         | Command::Files
                         | Command::Jump
                         | Command::Terminals
+                        | Command::Shell
+                        | Command::SkillList
                         | Command::Changes
                         | Command::Memory
                         | Command::Agents
@@ -1679,6 +1704,12 @@ impl Client {
         if let Request::Adjust(op) = req {
             return self.picker_reply(op, v);
         }
+        if let Request::Console(op) = req {
+            return self.console_reply(op, v);
+        }
+        if let Request::Skills(op) = req {
+            return self.skill_reply(op, v);
+        }
         if let Request::Tools(op) = req {
             return self.tools_reply(op, v);
         }
@@ -1838,6 +1869,8 @@ impl Client {
             | Request::Memory(_)
             | Request::Terminals(_)
             | Request::Tools(_)
+            | Request::Console(_)
+            | Request::Skills(_)
             | Request::Export(_)
             | Request::Sections(_)
             | Request::Locate(..)
@@ -2082,6 +2115,10 @@ impl Client {
         }
     }
     fn notify(&mut self, m: &str, p: &Value) {
+        if m == "command/exec/outputDelta" {
+            self.console_output(p);
+            return;
+        }
         if self.agent_notification(m, p) {
             return;
         }
@@ -2551,6 +2588,19 @@ impl Client {
     }
 }
 fn main() -> glib::ExitCode {
+    if std::env::args_os()
+        .nth(1)
+        .is_some_and(|s| s == "--workspace-pty")
+    {
+        std::process::exit(
+            console::pty::run()
+                .unwrap_or_else(|e| {
+                    eprintln!("Cannot start workspace terminal: {e}");
+                    1
+                })
+                .into(),
+        );
+    }
     let app = gtk::Application::builder()
         .application_id("io.github.aridlin.CodexNative")
         .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
