@@ -1,7 +1,10 @@
 //! Commands share a disclosure until another transcript row intervenes.
 //! Keep strings, not GTK layouts, for folded groups. Search can read the
 //! model directly and materialize just the page containing a match.
-use crate::transcript::{activity, items, string};
+use crate::{
+    activity::{Detail, Kind},
+    transcript::{activity, items, string},
+};
 use gtk::{glib, prelude::*, subclass::prelude::*};
 use serde_json::Value;
 use std::{
@@ -92,6 +95,8 @@ fn plain(text: &str) -> (String, bool) {
 #[derive(Default)]
 struct Entry {
     command: bool,
+    detail: Option<Detail>,
+    revealed: bool,
     text: String,
     clipped: bool,
     output: Output,
@@ -102,12 +107,15 @@ struct Entry {
 }
 
 impl Entry {
+    fn private(&self) -> bool {
+        !self.live && self.detail.as_ref().is_some_and(|x| x.kind != Kind::Search)
+    }
     fn body(&self) -> String {
         let mut text = self.text.clone();
         if self.output.clipped {
             text.push_str("\n[… earlier output omitted …]");
         }
-        if !self.output.text.is_empty() {
+        if !self.output.text.is_empty() && (!self.private() || self.revealed) {
             text.push('\n');
             text.push_str(&self.output.text);
         }
@@ -119,13 +127,14 @@ impl Entry {
         let raw = string(&item["status"]);
         self.failed = matches!(raw, "failed" | "declined" | "cancelled" | "interrupted")
             || item["success"] == false
+            || !item["error"].is_null()
             || exit.is_some_and(|x| x != 0);
         let status = match raw {
             "declined" | "cancelled" | "interrupted" => raw,
             _ if self.failed => "failed",
             _ => "completed",
         };
-        if !self.command && self.failed {
+        if !self.command && self.detail.is_none() && self.failed {
             self.text = format!("[{status}]  {}", self.text);
         }
         self.status = status.to_uppercase();
@@ -156,6 +165,9 @@ struct Activity {
 
 impl Activity {
     fn command(&mut self, id: &str) -> usize {
+        self.started(id, 0)
+    }
+    fn started(&mut self, id: &str, kind: usize) -> usize {
         if let Some(&n) = self.by_id.get(id) {
             return n;
         }
@@ -163,10 +175,10 @@ impl Activity {
         if !id.is_empty() {
             self.by_id.insert(id.into(), n);
         }
-        self.counts[0] += 1;
+        self.counts[kind] += 1;
         self.running += 1;
         self.rows.push(Entry {
-            command: true,
+            command: kind == 0,
             live: true,
             status: "RUNNING".into(),
             ..Default::default()
@@ -189,6 +201,9 @@ impl Activity {
                 }
                 self.bytes -= row.output.text.len();
                 row.output.text = String::new();
+                if let Some(detail) = &mut row.detail {
+                    detail.release_links()
+                }
                 row.output.clipped = true;
                 row.revision += 1;
                 if self.bytes <= GROUP_OUTPUT {
@@ -204,14 +219,52 @@ impl Activity {
             return;
         }
         let n = self.command(id);
-        if self.rows[n].live {
+        if self.rows[n].live && self.rows[n].command {
             self.output(n, s, false);
         }
     }
+    fn progress(&mut self, p: &Value) {
+        let Some(&n) = self.by_id.get(string(&p["itemId"])) else {
+            return;
+        };
+        let row = &self.rows[n];
+        if row.live && row.detail.as_ref().is_some_and(|d| d.kind == Kind::Mcp) {
+            let message = crate::activity::progress(p);
+            if !message.is_empty() {
+                self.output(n, &message, true);
+            }
+        }
+    }
+    fn detail(&mut self, kind: Kind, item: &Value, complete: bool) {
+        let id = string(&item["id"]);
+        if !complete && id.is_empty() {
+            return;
+        }
+        let n = self.started(id, if kind == Kind::Search { 2 } else { 3 });
+        let row = &mut self.rows[n];
+        if !row.live || row.command || row.detail.as_ref().is_some_and(|d| d.kind != kind) {
+            return;
+        }
+        let (detail, heading, body) = Detail::parse(kind, item, complete);
+        row.detail = Some(detail);
+        row.text = heading;
+        row.revision += 1;
+        if complete {
+            self.running -= 1;
+            row.complete(item);
+            self.failures += usize::from(row.failed);
+            self.output(n, &body, true);
+        } else if !body.is_empty() {
+            self.output(n, &body, true);
+        }
+    }
     fn start(&mut self, item: &Value, complete: bool) {
+        if let Some(kind) = Kind::from(item) {
+            return self.detail(kind, item, complete);
+        }
         let n = self.command(string(&item["id"]));
         let row = &mut self.rows[n];
-        if !row.live {
+        if !row.live || !row.command {
             return;
         }
         if let Some(command) = item["command"].as_str() {
@@ -231,7 +284,9 @@ impl Activity {
     }
     fn push(&mut self, item: &Value) {
         let (kind, text) = match string(&item["type"]) {
-            "commandExecution" => return self.start(item, true),
+            "commandExecution" | "webSearch" | "dynamicToolCall" | "mcpToolCall" => {
+                return self.start(item, true);
+            }
             "fileChange" => (
                 1,
                 items(&item["changes"])
@@ -240,7 +295,6 @@ impl Activity {
                     .collect::<Vec<_>>()
                     .join("\n"),
             ),
-            "webSearch" => (2, format!("Search  {}", string(&item["query"]))),
             _ => (3, activity(item)),
         };
         let mut row = Entry {
@@ -314,6 +368,8 @@ struct Card {
     scroll: gtk::ScrolledWindow,
     status: gtk::Label,
     buttons: [gtk::Button; 2],
+    extras: gtk::Box,
+    reveal: gtk::Button,
     revision: usize,
 }
 
@@ -381,10 +437,36 @@ impl Card {
             .build();
         status.add_css_class("command-state");
         let buttons = [copy(panel, index, false), copy(panel, index, true)];
-        if row.command {
+        let extras = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+        let reveal = gtk::Button::new();
+        if row.command || row.detail.is_some() {
             let bar = gtk::Box::new(gtk::Orientation::Horizontal, 3);
             bar.add_css_class("code-toolbar");
             bar.append(&status);
+            if !row.command {
+                reveal.add_css_class("code-action");
+                reveal.set_tooltip_text(Some("Tool responses may contain private information"));
+                let weak = panel.downgrade();
+                reveal.connect_clicked(move |_| {
+                    let Some(panel) = weak.upgrade() else { return };
+                    {
+                        let mut log = panel.imp().log.borrow_mut();
+                        let row = &mut log.rows[index];
+                        row.revealed = !row.revealed;
+                        row.revision += 1;
+                    }
+                    panel.update();
+                    if let Some(summary) = panel
+                        .ancestor(gtk::Expander::static_type())
+                        .and_downcast::<gtk::Expander>()
+                        .and_then(|e| e.label_widget())
+                    {
+                        summary.notify("label");
+                    }
+                });
+                bar.append(&extras);
+                bar.append(&reveal);
+            }
             for b in &buttons {
                 bar.append(b);
             }
@@ -429,6 +511,8 @@ impl Card {
             scroll,
             status,
             buttons,
+            extras,
+            reveal,
             revision: usize::MAX,
         }
     }
@@ -441,6 +525,29 @@ impl Card {
             self.revision != usize::MAX && adj.upper() - adj.page_size() - adj.value() < 4.;
         self.revision = row.revision;
         self.status.set_text(&row.status);
+        if let Some(detail) = &row.detail {
+            self.status
+                .set_text(&format!("{}   /   {}", detail.kind.label(), row.status));
+            self.buttons[0].set_visible(false);
+            self.buttons[1].set_visible(row.private() && row.revealed);
+            self.reveal
+                .set_visible(row.private() && !row.output.text.is_empty());
+            self.reveal.set_label(if row.revealed {
+                "Hide text"
+            } else if row.failed {
+                "Show error"
+            } else {
+                "Show text"
+            });
+            while let Some(w) = self.extras.first_child() {
+                self.extras.remove(&w);
+            }
+            if !row.live
+                && let Some(sources) = detail.sources()
+            {
+                self.extras.append(&sources);
+            }
+        }
         if row.failed {
             self.status.add_css_class("failed");
         }
@@ -561,6 +668,13 @@ impl ToolGroup {
         expander.add_css_class("task-log");
         expander.set_label_widget(Some(&summary));
         expander.set_child(Some(&panel));
+        // Move focus before GTK unparents the focused toolbar button. Doing
+        // this in notify::expanded would be too late during a mouse fold.
+        expander.connect_activate(|e| {
+            if e.is_expanded() {
+                e.grab_focus();
+            }
+        });
         let body = panel.clone();
         expander.connect_expanded_notify(move |e| {
             if e.is_expanded() {
@@ -568,6 +682,19 @@ impl ToolGroup {
                 body.show_page(n.saturating_sub(1) / PAGE * PAGE);
             } else {
                 body.clear();
+                // Re-expanding a group should never reveal previous private
+                // tool output unless the user asks for it again.
+                let mut changed = false;
+                for row in &mut body.imp().log.borrow_mut().rows {
+                    if row.revealed {
+                        row.revealed = false;
+                        row.revision += 1;
+                        changed = true;
+                    }
+                }
+                if changed && let Some(label) = e.label_widget() {
+                    label.notify("label");
+                }
             }
         });
         rows.append(&expander);
@@ -578,7 +705,7 @@ impl ToolGroup {
         }
     }
     pub fn start(&self, item: &Value) {
-        if item["type"] != "commandExecution" {
+        if item["type"] != "commandExecution" && Kind::from(item).is_none() {
             return;
         }
         self.edit(|a| a.start(item, false));
@@ -593,6 +720,13 @@ impl ToolGroup {
             self.refresh(true);
             return;
         }
+        self.schedule();
+    }
+    pub fn progress(&self, p: &Value) {
+        self.panel.imp().log.borrow_mut().progress(p);
+        self.schedule();
+    }
+    fn schedule(&self) {
         if self.panel.imp().queued.replace(true) {
             return;
         }
@@ -688,6 +822,54 @@ mod tests {
         assert_eq!(log.rows[1].status, "FAILED");
         assert_eq!(log.rows[1].body(), "cargo test");
         assert_eq!(log.rows[2].body(), "Search  GTK");
+    }
+
+    #[test]
+    fn interleaved_mcp_progress_and_explicit_reveal() {
+        let mut log = Activity::default();
+        let start = json!({"id":"tools","type":"mcpToolCall","server":"calendar","tool":"agenda","arguments":{"value":"hidden-argument"}});
+        log.start(&start, false);
+        log.start(&start, false);
+        log.start(
+            &json!({"id":"b","type":"dynamicToolCall","tool":"render"}),
+            false,
+        );
+        log.progress(&json!({"itemId":"b","message":"wrong kind"}));
+        log.progress(&json!({"itemId":"tools","message":"Halfway\nthere"}));
+        assert_eq!(log.rows[0].body(), "calendar   /   agenda\nHalfway there");
+        assert_eq!(log.rows[1].body(), "render");
+        let mut done = start;
+        done["result"] = json!({"content":[{"type":"text","text":"Three meetings"},{"type":"image","data":"hidden-image"}],"_meta":{"foo":"hidden-meta"},"structuredContent":{"data":"hidden-body"}});
+        done["durationMs"] = json!(370);
+        log.push(&done);
+        log.progress(&json!({"itemId":"tools","message":"late"}));
+        log.push(&done);
+        assert_eq!(log.summary(), "2 tool calls  ·  1 running");
+        assert!(!log.rows[0].body().contains("Three meetings"));
+        assert_eq!(log.rows[0].status, "COMPLETED  ·  370 ms");
+        log.rows[0].revealed = true;
+        assert!(log.rows[0].body().ends_with("Three meetings"));
+        assert!(!log.rows[0].body().contains("hidden-"));
+        log.push(&json!({"type":"dynamicToolCall","id":"b","tool":"render","success":false,"contentItems":[{"type":"inputText","text":"No data"}]}));
+        assert_eq!(log.summary(), "2 tool calls  ·  1 unsuccessful");
+        assert!(!log.rows[1].body().contains("No data"));
+        log.rows[1].revealed = true;
+        assert!(log.rows[1].body().ends_with("No data"));
+    }
+
+    #[test]
+    fn interrupted_progress_and_failures_close_exactly_once() {
+        let mut log = Activity::default();
+        let started = json!({"type":"mcpToolCall","id":"tool","server":"notes","tool":"lookup"});
+        log.start(&started, false);
+        log.progress(&json!({"itemId":"tool","message":"Looking"}));
+        log.push(&json!({"type":"mcpToolCall","tool":"index","server":"notes","error":{"message":"unavailable"}}));
+        log.finish();
+        log.push(&started);
+        assert_eq!(log.summary(), "2 tool calls  ·  2 unsuccessful");
+        assert!(!log.rows[1].body().contains("unavailable"));
+        assert_eq!(log.rows[1].output.text, "unavailable");
+        assert_eq!(log.rows[0].status, "STOPPED");
     }
 
     #[test]

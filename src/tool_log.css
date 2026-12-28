@@ -19,3 +19,8 @@
     color:#d5eacd;
     background:#041d12;
 }
+.transcript .source-picker > button {padding:2px 6px;}
+.transcript .source-picker > button label {font-size:12px;font-weight:700;color:#b7fda2;}
+.tool-sources contents {border:1px solid #388a51; padding:4px;}
+.tool-sources button {border-left:2px solid #388a51; background:#0b321f;}
+.tool-sources button:focus-visible, .tool-sources button:hover {border-color:#86ee76; background:#155835;}

@@ -1,4 +1,4 @@
-mod inline;
+pub(crate) mod inline;
 #[path = "media.rs"]
 mod media;
 pub(crate) use media::thumbnail;
@@ -417,6 +417,7 @@ pub struct Transcript {
     live: HashMap<String, Reply>,
     tools: Option<ToolGroup>,
     commands: HashMap<String, ToolGroup>,
+    delegation: crate::agents::Inline,
     checklist: Option<Checklist>,
     changes: Option<Changes>,
     last_changes: Option<Changes>,
@@ -450,6 +451,7 @@ impl Transcript {
             live: HashMap::new(),
             tools: None,
             commands: HashMap::new(),
+            delegation: Default::default(),
             checklist: None,
             changes: None,
             last_changes: None,
@@ -476,6 +478,7 @@ impl Transcript {
         }
         self.commands.clear();
         self.tools = None;
+        self.delegation = Default::default();
         self.checklist = None;
         if let Some(changes) = self.changes.take()
             && changes.available()
@@ -529,6 +532,11 @@ impl Transcript {
     pub fn command_start(&mut self, i: &Value) {
         self.command(string(&i["id"])).start(i);
     }
+    pub fn progress(&mut self, p: &Value) {
+        if let Some(group) = self.commands.get(string(&p["itemId"])) {
+            group.progress(p);
+        }
+    }
     pub fn command_output(&mut self, p: &Value) {
         self.command(string(&p["itemId"])).delta(p);
     }
@@ -565,6 +573,7 @@ impl Transcript {
         self.thread = None;
         self.first_prompt = false;
         self.commands.clear();
+        self.delegation = Default::default();
         self.checklist = None;
         self.changes = None;
         self.last_changes = None;
@@ -657,7 +666,15 @@ impl Transcript {
                     );
                 }
             }
-            "commandExecution" => self.command(string(&i["id"])).push(i),
+            "commandExecution" | "webSearch" | "mcpToolCall" | "dynamicToolCall" => {
+                self.command(string(&i["id"])).push(i)
+            }
+            "collabAgentToolCall" | "subAgentActivity" => {
+                if let Some(tx) = &self.media.tx {
+                    self.tools = None;
+                    self.delegation.update(&self.rows, tx, i);
+                }
+            }
             _ if !activity(i).is_empty() => {
                 self.tools
                     .get_or_insert_with(|| ToolGroup::new(&self.rows))

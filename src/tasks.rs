@@ -38,6 +38,8 @@ impl Request {
             Self::Image(..)
                 | Self::Adjust(_)
                 | Self::Goal(_)
+                | Self::Memory(_)
+                | Self::Agents(_)
                 | Self::Terminals(_)
                 | Self::Tools(_)
                 | Self::Suggest(..)
@@ -188,6 +190,9 @@ impl Client {
         self.active.goal.reset();
         self.active.picker.reset();
         self.active.terminals.reset();
+        self.active.git_changes.reset();
+        self.active.agents.reset();
+        self.active.memory.reset();
         self.active.tools.reset();
         self.retire_requests(page);
     }
@@ -198,6 +203,7 @@ impl Client {
         self.tasks.reveal_pending = None;
         self.tasks.navigation += 1;
         self.index_serial += 1;
+        self.children = Default::default();
         self.identity = Value::Null;
         self.inbox = inbox::Inbox {
             limit: 40,
@@ -415,6 +421,9 @@ impl Client {
     fn enter_page(&mut self, mut target: Hidden, keep_current: bool) {
         self.active.picker.close();
         self.active.terminals.reset();
+        self.active.git_changes.reset();
+        self.active.agents.reset();
+        self.active.memory.reset();
         self.active.tools.reset();
         self.ui.preview.leave_workspace();
         self.ui.suggestions.reset();

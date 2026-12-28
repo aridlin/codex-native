@@ -561,6 +561,15 @@ impl Ui {
                     gdk::Key::G if mods.contains(gdk::ModifierType::SHIFT_MASK) => {
                         emit(&keys, Event::Goal(crate::goal::Action::Open))
                     }
+                    gdk::Key::B if mods.contains(gdk::ModifierType::SHIFT_MASK) => {
+                        emit(&keys, Event::Agents(crate::agents::Action::Open))
+                    }
+                    gdk::Key::H if mods.contains(gdk::ModifierType::SHIFT_MASK) => {
+                        emit(&keys, Event::Changes)
+                    }
+                    gdk::Key::Y if mods.contains(gdk::ModifierType::SHIFT_MASK) => {
+                        emit(&keys, Event::Memory(crate::chat_memory::Action::Open))
+                    }
                     gdk::Key::T if mods.contains(gdk::ModifierType::SHIFT_MASK) => {
                         emit(&keys, Event::Terminals(crate::terminals::Action::Open))
                     }

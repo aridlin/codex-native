@@ -50,6 +50,9 @@ Click the green project strip before sending to work in a particular folder. Use
 | Find and save files from messages | Ctrl Shift J or `/artifacts` |
 | Find a tool or mention an app | Ctrl Shift M |
 | Inspect background commands | Ctrl Shift T |
+| Inspect delegated tasks | Ctrl Shift B or `/agents` |
+| Review the Git working tree | Ctrl Shift H or `/changes` |
+| Review this chat’s memory options | Ctrl Shift Y or `/memory` |
 | Mention a file or select a skill | Type `@` or `$` in the composer |
 | Paste files, a screenshot or text | Ctrl V |
 | Send or steer the current task | Enter |
@@ -158,6 +161,9 @@ Type `/` at the start of an idle Codex message. Filter by typing more letters. C
 | `/review` or `/review check the parser` | Choose the scope of an inline code review |
 | `/status` | Inspect the folder, model, reasoning, permissions, token counts, account allowance and chat limits |
 | `/diff` | Open the most recent available patch in the loaded conversation |
+| `/changes` | Browse staged, unstaged and untracked files in the current Git working tree |
+| `/agents` | Check agents spawned directly by this chat and inspect their saved messages |
+| `/memory` | Show memory status or change whether this chat can contribute to memory |
 | `/files` | Browse the current chat folder |
 | `/artifacts` | Search file cards in loaded messages and save a copy |
 | `/drafts` | Open the list of unsent drafts |
@@ -189,6 +195,14 @@ Connected MCP tools can ask for text, numbers, yes or no, or one or more choices
 
 ## Tools and background terminals
 
+Select **Inspect** on the agent row in a conversation or press **Ctrl Shift B** to see tasks delegated directly by this chat. Select **Messages** to read an agent’s saved turns, newest first. **Next** shows older turns. Press **F5** for a fresh snapshot. A running agent may have no saved reply yet. Inspection leaves the agent and your main chat running, preserves your draft and sends no new prompt. Known child completions are grouped under the parent task so they don’t each trigger a separate task-completed notification.
+
+![A delegated task and reply in the agent window](screenshots/agents.png)
+
+Expand a group of tools in the conversation to see web searches, MCP progress, durations and failures. Select **Sources** to review up to eight links before opening one in your browser. **Show text** and **Show error** reveal available text output. Folding the group hides it again. **Ctrl F** searches retained visible text and web results. Tool arguments, app metadata and binary or structured responses are omitted.
+
+![Search results and a tool response in a compact chat](screenshots/activity.png)
+
 Press **Ctrl Shift M** to keep your draft open while you search tool names and descriptions. Choose a server and select a tool to insert its qualified name at the cursor. **Apps** shows the installed connector snapshot that Codex reports. **Mention** adds a visible reference and a removable app chip. Selecting a specific app tool also inserts its name. You can edit the text and remove the chip separately. The picker never runs the selected tool or sends a message.
 
 ![Searching server tools in the native client](screenshots/tools.png)
@@ -203,9 +217,23 @@ Press **Ctrl Shift T** to see background commands that Codex still manages for t
 
 ![Two background commands, each with a separate Stop button](screenshots/terminals.png)
 
-The commands `/mcp`, `/apps`, `/plugins`, `/sections` and `/terminals` also work during a running Codex turn. Type the full command by itself and press Enter. Use the keyboard shortcuts to keep an existing draft.
+The commands `/mcp`, `/apps`, `/plugins`, `/sections`, `/agents`, `/changes`, `/memory` and `/terminals` also work during a running Codex turn. Type the full command by itself and press Enter. Use the keyboard shortcuts to keep an existing draft.
+
+### Chat memory
+
+Press **Ctrl Shift Y** to see profile memory status. **Show** requests the selected summary for a loaded Codex chat. A missing summary can mean that memory is unavailable, disabled or empty. The server requires a started or resumed thread to read a summary. Opening this panel never resumes the chat.
+
+**Allow** and **Exclude** ask for confirmation before changing whether this chat can contribute to future memory updates. The backend offers no current eligibility reading, so the panel only confirms changes it has sent. Excluding a chat leaves existing memories and the current conversation’s loaded context intact. Profile settings still apply.
+
+![A selected memory summary from an isolated profile](screenshots/chat-memory.png)
 
 ## Review changes and commands
+
+Press **Ctrl Shift H** or type **/changes** to inspect the Git working tree containing this chat’s folder. Filter by path or group and select a file to see its current patch. A file with both staged and unstaged edits appears twice. Press **F5** to refresh. The view covers the whole working tree, including changes made outside Codex. Use `/diff` for the latest recorded chat patch.
+
+![Git changes in the current working tree](screenshots/changes.png)
+
+The browser is read-only. It requires Git and coreutils, skips submodule contents, and limits snapshots to 10,000 entries and Git output to 2 MiB. It declines repositories with locally configured clean or process filters.
 
 **Ctrl Shift R** or **/review** opens the code review picker. In a new chat without a project, choose a folder first. Select a target, check the project path and access level, then choose **Start review**. This asks the Codex server to run a review in the open conversation. Your unsent draft and files stay in the composer.
 
@@ -359,6 +387,8 @@ Once connected, open [**Remote → Devices**](screenshots/devices.png) to view p
 The screenshots use synthetic conversations and local sample files on an offscreen display. The app icon is an original Dither Press terminal bubble. The installed launcher uses an SVG and portable windows embed multiple raster sizes.
 
 Tests with the installed server and a local model checked the next model call after a live switch, restoration of the original settings on the next turn, rejection of incompatible changes and manual read state updates.
+
+A local model spawned a child agent on the installed server. An isolated notification service received one completion alert for the parent and none for the child. The agent view showed the child’s saved reply and reopened from the parent history without resuming the child. A separate disposable Codex profile checked memory settings, summary display and delayed replies. Git checks used a temporary repository with staged and unstaged edits and unusual filenames. Tests compared copied patches and the unchanged Git index. Web result and tool progress checks used synthetic events.
 
 The client prefers the installed desktop backend at `/usr/lib/chatgpt/resources/codex`, then `codex` on PATH. Set `CODEX_NATIVE_BIN` to an absolute executable path to override it. The desktop reference was package 26.1218.51550 with Codex 0.180.0-alpha.5.1. The native client identifies itself as `codex_native`. It uses the [Codex app server](https://developers.openai.com/codex/app-server/) via standard input and output, including thread listing, loading, resuming, streaming, steering and interruption. The server loads normal project instructions and configuration. The client supplies no replacement base or developer prompt.
 

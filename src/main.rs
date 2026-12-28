@@ -1,5 +1,9 @@
+mod activity;
+mod agents;
 mod alerts;
 mod app_icon;
+mod changes;
+mod chat_memory;
 mod code_review;
 mod drafts;
 mod elicitation;
@@ -99,6 +103,9 @@ enum Event {
     ChoosePreview,
     Explore,
     Goal(goal::Action),
+    Agents(agents::Action),
+    Changes,
+    Memory(chat_memory::Action),
     Terminals(terminals::Action),
     Tools(tools::Action),
     ShowExport,
@@ -157,6 +164,9 @@ fn emit(tx: &Sender, e: Event) {
         Event::Edit
             | Event::Suggest(_)
             | Event::Goal(_)
+            | Event::Agents(_)
+            | Event::Memory(_)
+            | Event::Changes
             | Event::Terminals(_)
             | Event::Tools(_)
             | Event::CodeReview(_)
@@ -191,6 +201,8 @@ fn emit(tx: &Sender, e: Event) {
 }
 enum Request {
     Goal(goal::Op),
+    Agents(agents::Request),
+    Memory(chat_memory::Request),
     Terminals(terminals::Request),
     Tools(tools::Request),
     Export(export::Request),
@@ -238,6 +250,9 @@ enum Phase {
 struct Conversation {
     interrupted: bool,
     goal: goal::State,
+    git_changes: changes::State,
+    agents: agents::State,
+    memory: chat_memory::State,
     terminals: terminals::State,
     tools: tools::State,
     code_review: Option<code_review::Job>,
@@ -278,6 +293,9 @@ impl Conversation {
         Self {
             interrupted: false,
             goal: goal::State::default(),
+            git_changes: Default::default(),
+            agents: Default::default(),
+            memory: Default::default(),
             terminals: Default::default(),
             tools: Default::default(),
             code_review: None,
@@ -325,6 +343,7 @@ struct Client {
     pending: HashMap<u64, Request>,
     latest: u64,
     ready: bool,
+    children: agents::Children,
     identity: Value,
     login: u64,
     index_serial: u64,
@@ -368,6 +387,7 @@ impl Client {
             pending: HashMap::new(),
             latest: 0,
             ready: false,
+            children: Default::default(),
             identity: Value::Null,
             login: 0,
             index_serial: 0,
@@ -535,6 +555,9 @@ impl Client {
         self.active.code_review = None;
         self.active.goal.reset();
         self.active.terminals.reset();
+        self.active.git_changes.reset();
+        self.active.agents.reset();
+        self.active.memory.reset();
         self.active.tools.reset();
         self.active.picker.reset();
         self.ui.recall.reset();
@@ -678,6 +701,18 @@ impl Client {
             Command::Skills => {
                 self.ui.prompt.grab_focus();
                 self.ui.prompt.buffer().set_text("$");
+            }
+            Command::Changes => {
+                self.ui.prompt.buffer().set_text("");
+                self.open_changes();
+            }
+            Command::Memory => {
+                self.ui.prompt.buffer().set_text("");
+                self.memory_open();
+            }
+            Command::Agents => {
+                self.ui.prompt.buffer().set_text("");
+                self.agents_open();
             }
             Command::Terminals => {
                 self.ui.prompt.buffer().set_text("");
@@ -1181,6 +1216,9 @@ impl Client {
     fn event(&mut self, e: Event) {
         match e {
             Event::Goal(action) => self.goal_action(action),
+            Event::Agents(action) => self.agents_action(action),
+            Event::Memory(action) => self.memory_action(action),
+            Event::Changes => self.open_changes(),
             Event::Terminals(action) => self.terminals_action(action),
             Event::Tools(action) => self.tools_action(action),
             Event::ShowExport => self.open_export(),
@@ -1396,6 +1434,9 @@ impl Client {
                     && !self.web.active
                     && let Some(
                         cmd @ (Command::Terminals
+                        | Command::Changes
+                        | Command::Memory
+                        | Command::Agents
                         | Command::Apps
                         | Command::Mcp
                         | Command::Plugins
@@ -1548,6 +1589,12 @@ impl Client {
         {
             self.disconnected("Could not verify this Codex session. Check your sign-in and retry.");
             return;
+        }
+        if let Request::Agents(op) = req {
+            return self.agents_reply(op, v);
+        }
+        if let Request::Memory(op) = req {
+            return self.memory_reply(op, v);
         }
         if let Request::Terminals(op) = req {
             return self.terminals_reply(op, v);
@@ -1702,6 +1749,8 @@ impl Client {
         let r = &v["result"];
         match req {
             Request::Goal(_)
+            | Request::Agents(_)
+            | Request::Memory(_)
             | Request::Terminals(_)
             | Request::Tools(_)
             | Request::Export(_)
@@ -1946,6 +1995,9 @@ impl Client {
         }
     }
     fn notify(&mut self, m: &str, p: &Value) {
+        if self.agent_notification(m, p) {
+            return;
+        }
         if m == "thread/section/changed" {
             self.list(false);
             return;
@@ -2091,6 +2143,7 @@ impl Client {
                 .delta(string(&p["itemId"]), string(&p["delta"])),
             "turn/diff/updated" => self.active.log.diff(string(&p["diff"])),
             "turn/plan/updated" => self.active.log.plan_steps(p),
+            "item/mcpToolCall/progress" => self.active.log.progress(p),
             "item/commandExecution/outputDelta" => self.active.log.command_output(p),
             "item/fileChange/patchUpdated" => {
                 self.active
@@ -2098,7 +2151,10 @@ impl Client {
                     .insert(string(&p["itemId"]).into(), p["changes"].clone());
             }
             "item/started" => {
-                if i["type"] == "commandExecution" {
+                if matches!(
+                    string(&i["type"]),
+                    "commandExecution" | "webSearch" | "mcpToolCall" | "dynamicToolCall"
+                ) {
                     self.active.log.command_start(i);
                 }
                 let text = activity(i);

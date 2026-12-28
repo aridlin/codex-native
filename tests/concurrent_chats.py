@@ -52,6 +52,12 @@ def backend():
                 result = dict(data=[model], nextCursor=None)
             elif method == "thread/turns/list":
                 result = {"data": [], "nextCursor": None}
+            elif method == "thread/list" and "parentThreadId" in p:
+                # Ignore the filter as an older backend might. The client
+                # must still verify the source and parent of each row.
+                result = {"data": [source], "nextCursor": None}
+            elif method == "memory/status":
+                result = dict(v2Ready=True, v2ConsolidatedThreads=1)
             elif method == "thread/list":
                 result = {"data": rows}
             elif method == "mcpServerStatus/list":
@@ -286,6 +292,16 @@ def exercise(app, screen, home):
                 assert expect("app/read", 1)["appIds"] == ["paper-demo"]
             elif command == "terminals":
                 assert expect("thread/backgroundTerminals/list", 1)["threadId"] == "branch"
+            elif command == "agents":
+                wait(lambda: any("parentThreadId" in p for p in seen("thread/list")), "agent list")
+                agent_filter = next(p for p in seen("thread/list") if "parentThreadId" in p)
+                assert agent_filter["parentThreadId"] == "branch"
+                assert agent_filter["sourceKinds"] == ["subAgentThreadSpawn"]
+                assert agent_filter["currentAccountOnly"] and not agent_filter["archived"]
+                assert len(seen("thread/turns/list")) == 2
+            elif command == "memory":
+                assert expect("memory/status", 1) == {}
+                assert not seen("thread/memory/read") and not seen("thread/memoryMode/set")
             elif command == "plugins":
                 assert expect("plugin/installed", 1) == {"cwds": [str(home)]}
                 assert expect("skills/list", 2)["cwds"] == [str(home)]
@@ -349,6 +365,9 @@ def exercise(app, screen, home):
     dialog("plugins", "Codex tools")
     dialog("sections", "Codex sections")
     dialog("artifacts", "Chat files")
+    dialog("agents", "Chat agents")
+    dialog("memory", "Chat memory")
+    dialog("changes", "Git changes")
     dialog("export", "Export Codex chat")
     assert not seen("thread/section/move") and not seen("plugin/install")
     dialog("terminals", "Background terminals")

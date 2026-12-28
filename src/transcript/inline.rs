@@ -34,7 +34,7 @@ pub(super) fn code_end(s: &str, width: usize) -> Option<usize> {
 
 const MAX_LINE: usize = 16 * 1024;
 
-fn web_host(raw: &str) -> Option<String> {
+pub(crate) fn web_host(raw: &str) -> Option<String> {
     if raw.len() > 4096 || raw.chars().any(|c| c.is_control() || c.is_whitespace() ||
         matches!(c, '\\' | '<' | '>' | '"' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')) {
         return None;
@@ -355,7 +355,7 @@ pub(super) fn paragraph(ctx: &media::Context, label: &gtk::Label, text: &str) {
     formatter.apply(label, &rich);
 }
 
-fn open_link(parent: &gtk::Window, host: String, uri: String) {
+pub(crate) fn open_link(parent: &gtk::Window, host: String, uri: String) {
     use gtk::Orientation::{Horizontal as H, Vertical as V};
     let window = gtk::Window::builder()
         .transient_for(parent)
