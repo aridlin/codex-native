@@ -167,6 +167,10 @@ impl Client {
         );
     }
     pub fn set_product(&mut self, web: bool) {
+        if self.foreground && self.web.active != web {
+            self.ui.preview.leave_workspace();
+            self.ui.suggestions.reset();
+        }
         self.web.active = web;
         self.ui.product(web);
         if web {

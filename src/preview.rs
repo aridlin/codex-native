@@ -1,7 +1,7 @@
 //! Local read-only preview and a separate, unsaved text canvas. No document is
 //! executed. All converters consume an open file descriptor, never a shell or
 //! a filename interpreted as a command, URL, wildcard or archive destination.
-use crate::{patch, press, ui};
+use crate::{explorer, patch, press, ui};
 use gtk::{
     Orientation::{Horizontal as H, Vertical as V},
     gdk, gio, glib,
@@ -143,16 +143,20 @@ fn office_text(bytes: &[u8]) -> Result<String, String> {
     }
 }
 
-fn load(path: &Path, page: u32) -> Result<Page, String> {
+fn load(path: &Path, page: u32, workspace: Option<explorer::Selection>) -> Result<Page, String> {
     if !path.is_absolute() {
         return Err("Select a local file.".into());
     }
     // O_NONBLOCK prevents waiting on a named pipe presented as a file.
-    let mut file = OpenOptions::new()
-        .read(true)
-        .custom_flags(0o4000)
-        .open(path)
-        .map_err(|e| e.to_string())?;
+    let mut file = if let Some(choice) = workspace {
+        choice.open()?.1
+    } else {
+        OpenOptions::new()
+            .read(true)
+            .custom_flags(0o4000)
+            .open(path)
+            .map_err(|e| e.to_string())?
+    };
     let meta = file.metadata().map_err(|e| e.to_string())?;
     if !meta.is_file() {
         return Err("Choose a regular file.".into());
@@ -292,6 +296,9 @@ struct State {
     scroll: gtk::ScrolledWindow,
     toolbar: gtk::Box,
     review: gtk::Box,
+    shelf: gtk::Box,
+    browser: RefCell<Option<Rc<explorer::Browser>>>,
+    workspace_id: Cell<u64>,
     undo: gtk::Button,
     redo: gtk::Button,
     save: gtk::Button,
@@ -350,6 +357,9 @@ impl Preview {
         let close = icon("window-close-symbolic", "Hide panel");
         top.append(&close);
         root.append(&press::plate(&top, &top, press::Style::Field));
+        let shelf = gtk::Box::new(V, 0);
+        shelf.set_visible(false);
+        root.append(&shelf);
         let review = gtk::Box::new(V, 0);
         review.set_visible(false);
         root.append(&review);
@@ -413,6 +423,9 @@ impl Preview {
             scroll,
             toolbar,
             review,
+            shelf,
+            browser: RefCell::default(),
+            workspace_id: Cell::new(0),
             undo,
             redo,
             save,
@@ -431,6 +444,7 @@ impl Preview {
             saving: Cell::new(false),
         });
         click(&s, &close, |s| {
+            s.clear_browser();
             s.review_id.set(s.review_id.get().wrapping_add(1));
             s.root.set_visible(false);
         });
@@ -560,10 +574,7 @@ impl Preview {
         &self.0.root
     }
     pub fn reopen(&self) {
-        if self.0.epoch.get() == 0
-            || self.0.file.borrow().is_some()
-            || self.0.review.first_child().is_some()
-        {
+        if self.0.epoch.get() == 0 || !self.0.editor.is_editable() {
             self.canvas(String::new(), String::new());
         } else {
             self.0.root.set_visible(true);
@@ -571,12 +582,52 @@ impl Preview {
     }
     pub fn open(&self, path: PathBuf) {
         self.0.guard(move |s| {
+            s.clear_browser();
             s.file.replace(Some(path));
             s.render(1);
         });
     }
     pub fn canvas(&self, language: String, text: String) {
         self.0.guard(move |s| s.write_canvas(&language, &text));
+    }
+    pub fn explore(&self, base: PathBuf, tx: &crate::Sender) {
+        let tx = tx.clone();
+        let ticket = self.0.workspace_id.get();
+        self.0.guard(move |s| {
+            if s.workspace_id.get() != ticket {
+                return;
+            }
+            s.clear_browser();
+            let weak = Rc::downgrade(s);
+            let browser = explorer::Browser::new(base, tx, move |choice| {
+                let Some(s) = weak.upgrade() else {
+                    return;
+                };
+                if let Some(file) = choice {
+                    s.file.replace(Some(file.path()));
+                    s.render(1);
+                } else {
+                    s.folder();
+                }
+            });
+            s.shelf.append(&browser.widget);
+            s.shelf.set_visible(true);
+            s.browser.replace(Some(browser.clone()));
+            s.folder();
+            browser.focus();
+        });
+    }
+    pub fn leave_workspace(&self) {
+        self.0.clear_browser();
+    }
+    pub fn accepts(&self, choice: &explorer::Selection) -> bool {
+        self.0.root.is_visible()
+            && self
+                .0
+                .browser
+                .borrow()
+                .as_ref()
+                .is_some_and(|b| b.accepts(choice))
     }
     pub fn diff(&self, patch: String) {
         let weak = Rc::downgrade(&self.0);
@@ -595,6 +646,7 @@ impl Preview {
             };
             match result {
                 Ok(doc) => s.guard(move |s| {
+                    s.clear_browser();
                     s.file.take();
                     s.prepare(&doc.summary(), false);
                     s.heading.set_text("CHANGES");
@@ -619,6 +671,25 @@ impl Preview {
 }
 
 impl State {
+    fn clear_browser(&self) {
+        self.workspace_id
+            .set(self.workspace_id.get().wrapping_add(1));
+        if let Some(browser) = self.browser.take() {
+            self.shelf.remove(&browser.widget);
+            self.shelf.set_visible(false);
+            self.root.set_visible(false);
+            self.file.take();
+            self.epoch.set(self.epoch.get().wrapping_add(1));
+        }
+    }
+    fn folder(&self) {
+        self.file.take();
+        self.prepare("Workspace", false);
+        self.heading.set_text("FILES");
+        self.toolbar.set_visible(false);
+        self.scroll.set_visible(false);
+        self.info.set_visible(false);
+    }
     fn status(&self, text: &str) {
         self.info.set_text(text);
         self.info.set_tooltip_text(Some(text));
@@ -713,6 +784,7 @@ impl State {
         self.scroll.vadjustment().set_value(0.0);
     }
     fn write_canvas(&self, lang: &str, text: &str) {
+        self.clear_browser();
         self.file.take();
         self.prepare(&file_name(lang), true);
         self.set_text(&text.replace('\0', "�"));
@@ -726,11 +798,14 @@ impl State {
         };
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let epoch = self.prepare(&name, false);
+        let selection = self.browser.borrow().as_ref().and_then(|b| b.selection());
+        let scoped = selection.is_some();
+        self.external.set_visible(!scoped);
         self.page.set(page);
         self.name.set_tooltip_text(Some(&path.to_string_lossy()));
         let weak = Rc::downgrade(self);
         glib::MainContext::default().spawn_local(async move {
-            let result = gio::spawn_blocking(move || load(&path, page))
+            let result = gio::spawn_blocking(move || load(&path, page, selection))
                 .await
                 .unwrap_or_else(|_| Err("Preview worker stopped.".into()));
             let Some(s) = weak.upgrade().filter(|s| s.epoch.get() == epoch) else {
@@ -742,7 +817,7 @@ impl State {
                     s.set_text(&text);
                     s.status(&meta);
                     s.copy.set_visible(true);
-                    s.edit.set_visible(true);
+                    s.edit.set_visible(!scoped);
                 }
                 Ok(Page::Picture(data, count)) => {
                     match gdk::Texture::from_bytes(&glib::Bytes::from_owned(data)) {

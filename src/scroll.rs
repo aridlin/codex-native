@@ -107,6 +107,10 @@ impl Follow {
     pub fn following(&self) -> bool {
         self.0.following.get()
     }
+    pub fn seek(&self) {
+        self.0.restore.set(None);
+        self.0.following.set(false);
+    }
     pub fn bottom(&self, history: &gtk::ScrolledWindow) {
         self.0.restore.set(None);
         self.0.following.set(true);

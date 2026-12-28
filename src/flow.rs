@@ -156,6 +156,7 @@ struct Draft {
     // Attachment spans are relative to the empty prompt, so editing the
     // message preserves every inline file and its original contents.
     files: Value,
+    references: Vec<crate::suggestions::Reference>,
 }
 impl Draft {
     fn capture(c: &Client, id: u64) -> Result<Self, &'static str> {
@@ -176,6 +177,7 @@ impl Draft {
             versions,
             browser: c.ui.browser.is_active(),
             files: args["input"].take(),
+            references: a.references(&c.active.path),
         })
     }
     fn valid(&self) -> bool {
@@ -199,6 +201,7 @@ impl Draft {
                 }
             }
         }
+        crate::suggestions::append(&mut input, &self.text, &self.references);
         input
     }
     fn summary(&self) -> String {
@@ -767,6 +770,7 @@ mod tests {
             paths: vec![],
             versions: vec![],
             browser: false,
+            references: vec![],
             files: json!([{"type":"text","text":"file","text_elements":[{"byteRange":{"start":0,"end":4}}]},
                         {"type":"image","url":"data:image/png;base64,AAAA"}]),
         }

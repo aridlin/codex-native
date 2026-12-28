@@ -1,0 +1,607 @@
+//! Single-folder workspace browser. All traversal is relative to pinned
+//! directory descriptors. No recursive indexing, no file content on a scan.
+use crate::{Event, Sender, emit, icons, ui};
+use gtk::{
+    Orientation::{Horizontal as H, Vertical as V},
+    gio, glib,
+    prelude::*,
+};
+use std::{
+    cell::{Cell, RefCell},
+    fs::{self, File, OpenOptions},
+    os::unix::{
+        fs::{MetadataExt, OpenOptionsExt},
+        io::AsRawFd,
+    },
+    path::{Component, Path, PathBuf},
+    rc::Rc,
+    sync::Arc,
+};
+
+const LIMIT: usize = 10_000;
+const INVALID: &str = "Choose a regular file inside this workspace.";
+const CHANGED: &str = "Workspace folder changed. Reopen Files to refresh.";
+// Linux O_PATH and O_NOFOLLOW. The handle can be inspected before any read,
+// so a special file (including a FIFO) cannot block the worker.
+const PATH_ONLY: i32 = 0o10000000;
+const NO_FOLLOW: i32 = 0o400000;
+
+fn fd(handle: &File) -> PathBuf {
+    format!("/proc/self/fd/{}", handle.as_raw_fd()).into()
+}
+fn pin(path: &Path) -> Result<File, String> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(PATH_ONLY | NO_FOLLOW)
+        .open(path)
+        .map_err(|e| e.to_string())
+}
+fn walk(base: &File, relative: &Path) -> Result<File, String> {
+    let mut entry = base.try_clone().map_err(|e| e.to_string())?;
+    for component in relative.components() {
+        let Component::Normal(name) = component else {
+            return Err(INVALID.into());
+        };
+        entry = pin(&fd(&entry).join(name))?;
+        let kind = entry.metadata().map_err(|e| e.to_string())?.file_type();
+        if !kind.is_dir() && !kind.is_file() {
+            return Err(INVALID.into());
+        }
+    }
+    Ok(entry)
+}
+fn root_handle(path: &Path) -> Result<File, String> {
+    let relative = path.strip_prefix("/").map_err(|_| INVALID)?;
+    let handle = walk(&pin(Path::new("/"))?, relative)?;
+    if !handle.metadata().is_ok_and(|m| m.is_dir()) {
+        return Err(CHANGED.into());
+    }
+    Ok(handle)
+}
+
+#[derive(Debug)]
+struct Root {
+    path: PathBuf,
+    handle: File,
+}
+impl Root {
+    fn new(path: PathBuf) -> Result<Arc<Self>, String> {
+        let handle = root_handle(&path)?;
+        Ok(Arc::new(Self { path, handle }))
+    }
+    fn entry(&self, relative: &Path) -> Result<File, String> {
+        let new = root_handle(&self.path)?.metadata().map_err(|_| CHANGED)?;
+        let original = self.handle.metadata().map_err(|_| CHANGED)?;
+        if (new.dev(), new.ino()) != (original.dev(), original.ino()) {
+            return Err(CHANGED.into());
+        }
+        walk(&self.handle, relative)
+    }
+}
+
+/// A file selected by a specific browser instance. Both preview and the
+/// attachment worker must read this descriptor, not reopen the display path.
+#[derive(Clone, Debug)]
+pub struct Selection {
+    root: Arc<Root>,
+    relative: PathBuf,
+}
+impl Selection {
+    pub fn path(&self) -> PathBuf {
+        self.root.path.join(&self.relative)
+    }
+    pub fn open(self) -> Result<(PathBuf, File), String> {
+        let leaf = self.root.entry(&self.relative)?;
+        if !leaf.metadata().is_ok_and(|m| m.is_file()) {
+            return Err(INVALID.into());
+        }
+        let input = File::open(fd(&leaf)).map_err(|e| e.to_string())?;
+        Ok((self.path(), input))
+    }
+}
+
+#[derive(Clone, Debug)]
+struct Entry {
+    name: String,
+    lower: String,
+    folder: bool,
+}
+impl Entry {
+    fn icon(&self) -> &'static str {
+        if self.folder {
+            return "folder-symbolic";
+        }
+        match self
+            .lower
+            .rsplit_once('.')
+            .map(|(_, x)| x)
+            .unwrap_or_default()
+        {
+            "jpg" | "jpeg" | "gif" | "webp" | "png" | "bmp" | "svg" => "image-x-generic-symbolic",
+            "mp3" | "ogg" | "flac" | "wav" | "m4a" => "audio-x-generic-symbolic",
+            "mp4" | "mkv" | "webm" => "video-x-generic-symbolic",
+            _ => "text-x-generic-symbolic",
+        }
+    }
+}
+#[derive(Default)]
+struct Listing {
+    entries: Vec<Entry>,
+    skipped: usize,
+    limited: bool,
+}
+fn list(root: &Root, dir: &Path) -> Result<Listing, String> {
+    let handle = root.entry(dir)?;
+    let stream = fs::read_dir(fd(&handle)).map_err(|e| e.to_string())?;
+    let mut page = Listing::default();
+    for (index, entry) in stream.enumerate() {
+        if index == LIMIT {
+            page.limited = true;
+            break;
+        }
+        let Some((name, kind)) = entry
+            .ok()
+            .and_then(|e| Some((e.file_name().into_string().ok()?, e.file_type().ok()?)))
+        else {
+            page.skipped += 1;
+            continue;
+        };
+        if (!kind.is_file()&&!kind.is_dir())||name.chars().any(|c|c.is_control() || matches!(c,'\u{061c}'|'\u{200e}'..='\u{200f}'|'\u{2028}'..='\u{202e}'|'\u{2066}'..='\u{2069}')){
+            page.skipped+=1;continue;
+        }
+        page.entries.push(Entry {
+            lower: name.to_lowercase(),
+            name,
+            folder: kind.is_dir(),
+        });
+    }
+    page.entries.sort_unstable_by(|a, b| {
+        b.folder
+            .cmp(&a.folder)
+            .then_with(|| a.lower.cmp(&b.lower))
+            .then_with(|| a.name.cmp(&b.name))
+    });
+    Ok(page)
+}
+fn icon(name: &str, tip: &str) -> gtk::Button {
+    let b = icons::button(name);
+    b.set_tooltip_text(Some(tip));
+    b.update_property(&[gtk::accessible::Property::Label(tip)]);
+    b
+}
+#[derive(Default)]
+struct Criteria {
+    needle: String,
+    hidden: bool,
+}
+impl Criteria {
+    fn shows(&self, entry: &Entry) -> bool {
+        (self.hidden || !entry.name.starts_with('.')) && entry.lower.contains(&self.needle)
+    }
+}
+
+pub struct Browser {
+    pub widget: gtk::Box,
+    folder: gtk::Box,
+    up: gtk::Button,
+    crumb: gtk::Label,
+    attach: gtk::Button,
+    search: gtk::SearchEntry,
+    status: gtk::Label,
+    store: gio::ListStore,
+    visible: gtk::FilterListModel,
+    list: gtk::ListView,
+    root: RefCell<Option<Arc<Root>>>,
+    base: PathBuf,
+    dir: RefCell<PathBuf>,
+    selected: RefCell<Option<Selection>>,
+    generation: Cell<u64>,
+    suffix: RefCell<Option<String>>,
+    tx: Sender,
+    show: Box<dyn Fn(Option<Selection>)>,
+}
+
+impl Browser {
+    pub fn new(base: PathBuf, tx: Sender, show: impl Fn(Option<Selection>) + 'static) -> Rc<Self> {
+        let widget = gtk::Box::new(V, 6);
+        widget.add_css_class("explorer");
+        let nav = gtk::Box::new(H, 4);
+        nav.add_css_class("folder-nav");
+        let up = icon("go-previous-symbolic", "Parent folder");
+        nav.append(&up);
+        let home = gtk::Button::new();
+        home.set_hexpand(true);
+        home.set_tooltip_text(Some("Workspace root"));
+        let crumb = ui::short("");
+        crumb.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+        home.set_child(Some(&crumb));
+        nav.append(&home);
+        let attach = icon("mail-attachment-symbolic", "Attach to this chat");
+        attach.set_visible(false);
+        nav.append(&attach);
+        let copy = icon("edit-copy-symbolic", "Copy full path");
+        nav.append(&copy);
+        widget.append(&nav);
+
+        let folder = gtk::Box::new(V, 6);
+        folder.set_vexpand(true);
+        widget.append(&folder);
+        let line = gtk::Box::new(H, 4);
+        let search = gtk::SearchEntry::new();
+        search.set_placeholder_text(Some("Filter this folder"));
+        search.set_hexpand(true);
+        search.set_width_chars(6);
+        line.append(&search);
+        let hidden = gtk::ToggleButton::with_label(".*");
+        hidden.set_tooltip_text(Some("Show hidden files and folders"));
+        line.append(&hidden);
+        let refresh = icon("view-refresh-symbolic", "Refresh folder");
+        line.append(&refresh);
+        folder.append(&line);
+
+        let criteria = Rc::new(RefCell::new(Criteria::default()));
+        let test = criteria.clone();
+        let filter = gtk::CustomFilter::new(move |obj| {
+            obj.downcast_ref::<glib::BoxedAnyObject>()
+                .is_some_and(|o| test.borrow().shows(&o.borrow::<Entry>()))
+        });
+        let store = gio::ListStore::new::<glib::BoxedAnyObject>();
+        let visible = gtk::FilterListModel::new(Some(store.clone()), Some(filter.clone()));
+        let selected = gtk::SingleSelection::new(Some(visible.clone()));
+        let factory = gtk::SignalListItemFactory::new();
+        let list = gtk::ListView::new(Some(selected), Some(factory.clone()));
+        list.set_single_click_activate(true);
+        list.add_css_class("file-list");
+        let scroll = gtk::ScrolledWindow::builder()
+            .child(&list)
+            .vexpand(true)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .build();
+        folder.append(&scroll);
+        let status = ui::short("");
+        status.add_css_class("minor");
+        folder.append(&status);
+        let browser = Rc::new(Self {
+            widget,
+            folder,
+            up,
+            crumb,
+            attach,
+            search,
+            status,
+            store,
+            visible,
+            list,
+            root: RefCell::default(),
+            base,
+            dir: RefCell::default(),
+            selected: RefCell::default(),
+            generation: Cell::new(0),
+            suffix: RefCell::default(),
+            tx,
+            show: Box::new(show),
+        });
+        let weak = Rc::downgrade(&browser);
+        factory.connect_bind(move |_, obj| {
+            let Some(row) = obj.downcast_ref::<gtk::ListItem>() else {
+                return;
+            };
+            let Some(value) = row.item().and_downcast::<glib::BoxedAnyObject>() else {
+                return;
+            };
+            if let Some(b) = weak.upgrade() {
+                row.set_child(Some(&b.row(&value.borrow::<Entry>())));
+            }
+        });
+        let weak = Rc::downgrade(&browser);
+        browser.list.connect_activate(move |_, i| {
+            if let Some(b) = weak.upgrade() {
+                b.activate(i);
+            }
+        });
+        let weak = Rc::downgrade(&browser);
+        browser.search.connect_activate(move |_| {
+            if let Some(b) = weak.upgrade() {
+                b.activate(0);
+            }
+        });
+        let weak = Rc::downgrade(&browser);
+        browser.up.connect_clicked(move |_| {
+            if let Some(b) = weak.upgrade() {
+                b.back();
+            }
+        });
+        let weak = Rc::downgrade(&browser);
+        home.connect_clicked(move |_| {
+            if let Some(b) = weak.upgrade() {
+                if b.selection().is_some() {
+                    b.back();
+                }
+                b.scan(PathBuf::new(), true);
+            }
+        });
+        let weak = Rc::downgrade(&browser);
+        refresh.connect_clicked(move |_| {
+            if let Some(b) = weak.upgrade() {
+                let dir = b.dir.borrow().clone();
+                b.scan(dir, false);
+            }
+        });
+        let weak = Rc::downgrade(&browser);
+        copy.connect_clicked(move |button| {
+            if let Some(b) = weak.upgrade() {
+                let path = b
+                    .selection()
+                    .map_or_else(|| b.base.join(&*b.dir.borrow()), |s| s.path());
+                copy_path(button, &path);
+            }
+        });
+        let weak = Rc::downgrade(&browser);
+        browser.attach.connect_clicked(move |_| {
+            if let Some(b) = weak.upgrade()
+                && let Some(s) = b.selection()
+            {
+                emit(&b.tx, Event::AttachWorkspace(s));
+            }
+        });
+        let weak = Rc::downgrade(&browser);
+        let by_name = criteria.clone();
+        let query = filter.clone();
+        browser.search.connect_changed(move |entry| {
+            by_name.borrow_mut().needle = entry.text().to_lowercase();
+            query.changed(gtk::FilterChange::Different);
+            if let Some(b) = weak.upgrade() {
+                b.count();
+            }
+        });
+        let weak = Rc::downgrade(&browser);
+        hidden.connect_toggled(move |button| {
+            criteria.borrow_mut().hidden = button.is_active();
+            filter.changed(gtk::FilterChange::Different);
+            if let Some(b) = weak.upgrade() {
+                b.count();
+            }
+        });
+        browser.scan(PathBuf::new(), false);
+        browser
+    }
+    pub fn selection(&self) -> Option<Selection> {
+        self.selected.borrow().clone()
+    }
+    pub fn accepts(&self, choice: &Selection) -> bool {
+        self.root
+            .borrow()
+            .as_ref()
+            .is_some_and(|root| Arc::ptr_eq(root, &choice.root))
+    }
+    pub fn focus(&self) {
+        self.search.grab_focus();
+    }
+    fn count(&self) {
+        let suffix = self.suffix.borrow();
+        let Some(extra) = suffix.as_ref() else { return };
+        let n = self.visible.n_items();
+        let total = self.store.n_items();
+        let text = if total == 0 {
+            "Empty folder".to_owned()
+        } else if total == 1 && n == 1 {
+            "1 item".to_owned()
+        } else if total == n {
+            format!("{n} items")
+        } else {
+            format!("{n} of {total} items")
+        };
+        self.status.set_text(&format!("{text}{extra}"));
+        self.status.set_tooltip_text(Some(&self.status.text()));
+    }
+    fn scan(self: &Rc<Self>, dir: PathBuf, reset: bool) {
+        let ticket = self.generation.get().wrapping_add(1);
+        self.generation.set(ticket);
+        self.suffix.take();
+        self.store.remove_all();
+        if reset {
+            self.search.set_text("");
+        }
+        self.up.set_sensitive(!dir.as_os_str().is_empty());
+        self.dir.replace(dir.clone());
+        let root_name = self.base.file_name().unwrap_or_default().to_string_lossy();
+        let mut crumb = if root_name.is_empty() {
+            "/".into()
+        } else {
+            root_name.into_owned()
+        };
+        for part in dir.iter() {
+            crumb.push_str(" / ");
+            crumb.push_str(&part.to_string_lossy());
+        }
+        self.crumb.set_text(&crumb);
+        self.crumb
+            .set_tooltip_text(Some(&format!("Back to workspace root · {crumb}")));
+        self.status.set_text("Reading folder…");
+        self.status.set_tooltip_text(None);
+        let pinned = self.root.borrow().clone();
+        let base = self.base.clone();
+        let weak = Rc::downgrade(self);
+        glib::MainContext::default().spawn_local(async move {
+            let result = gio::spawn_blocking(move || -> Result<_, String> {
+                let root = match pinned {
+                    Some(r) => r,
+                    None => Root::new(base)?,
+                };
+                let listing = list(&root, &dir)?;
+                Ok((root, listing))
+            })
+            .await
+            .unwrap_or_else(|_| Err("Folder worker stopped.".into()));
+            let Some(b) = weak.upgrade().filter(|b| b.generation.get() == ticket) else {
+                return;
+            };
+            match result {
+                Ok((root, listing)) => {
+                    b.root.replace(Some(root));
+                    let mut extra = String::new();
+                    if listing.limited {
+                        extra.push_str(" · first 10k entries");
+                    }
+                    if listing.skipped != 0 {
+                        extra.push_str(&format!(" · {} skipped", listing.skipped));
+                    }
+                    b.suffix.replace(Some(extra));
+                    let objects: Vec<_> = listing
+                        .entries
+                        .into_iter()
+                        .map(glib::BoxedAnyObject::new)
+                        .collect();
+                    b.store.extend_from_slice(&objects);
+                    b.count();
+                }
+                Err(message) => {
+                    b.status.set_text(&message);
+                    b.status.set_tooltip_text(Some(&message));
+                }
+            }
+        });
+    }
+    fn choice(&self, entry: &Entry) -> Option<Selection> {
+        Some(Selection {
+            root: self.root.borrow().as_ref()?.clone(),
+            relative: self.dir.borrow().join(&entry.name),
+        })
+    }
+    fn row(&self, entry: &Entry) -> gtk::Box {
+        let row = gtk::Box::new(H, 8);
+        row.set_tooltip_text(Some(&entry.name));
+        row.append(&icons::icon(entry.icon()));
+        let name = ui::short(&entry.name);
+        name.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+        row.append(&name);
+        if entry.folder {
+            row.add_css_class("folder-row");
+            row.append(&icons::icon("go-next-symbolic"));
+        } else if let Some(sel) = self.choice(entry) {
+            let attach = icon("mail-attachment-symbolic", "Attach to this chat");
+            let tx = self.tx.clone();
+            attach.connect_clicked(move |_| emit(&tx, Event::AttachWorkspace(sel.clone())));
+            row.append(&attach);
+        }
+        row
+    }
+    fn activate(self: &Rc<Self>, i: u32) {
+        let Some(value) = self.visible.item(i).and_downcast::<glib::BoxedAnyObject>() else {
+            return;
+        };
+        let entry = value.borrow::<Entry>();
+        let Some(choice) = self.choice(&entry) else {
+            return;
+        };
+        if entry.folder {
+            self.scan(choice.relative, true);
+        } else {
+            self.selected.replace(Some(choice.clone()));
+            self.folder.set_visible(false);
+            self.attach.set_visible(true);
+            self.up.set_sensitive(true);
+            self.up.set_tooltip_text(Some("Back to folder"));
+            (self.show)(Some(choice));
+            self.up.grab_focus();
+        }
+    }
+    fn back(self: &Rc<Self>) {
+        if self.selected.take().is_some() {
+            self.folder.set_visible(true);
+            self.attach.set_visible(false);
+            self.up
+                .set_sensitive(!self.dir.borrow().as_os_str().is_empty());
+            self.up.set_tooltip_text(Some("Parent folder"));
+            (self.show)(None);
+            self.list.grab_focus();
+        } else {
+            let parent = self.dir.borrow().parent().map(Path::to_path_buf);
+            if let Some(parent) = parent {
+                self.scan(parent, true);
+            }
+        }
+    }
+}
+fn copy_path(button: &gtk::Button, path: &Path) {
+    if let Some(text) = path.to_str() {
+        button.clipboard().set_text(text);
+        button.add_css_class("copied");
+        let weak = button.downgrade();
+        glib::timeout_add_local_once(std::time::Duration::from_millis(650), move || {
+            if let Some(b) = weak.upgrade() {
+                b.remove_css_class("copied");
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{io::Read, os::unix::fs::symlink};
+    struct Fixture(PathBuf);
+    impl Fixture {
+        fn new() -> Self {
+            let path =
+                std::env::temp_dir().join(format!("files-test-{}", glib::uuid_string_random()));
+            fs::create_dir(&path).unwrap();
+            fs::create_dir(path.join("src")).unwrap();
+            fs::write(path.join("src/a.rs"), "original").unwrap();
+            Self(path)
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+    #[test]
+    fn listing_and_filter() {
+        let Fixture(ref base) = Fixture::new();
+        fs::write(base.join(".hidden"), "").unwrap();
+        fs::write(base.join("Bar.rs"), "").unwrap();
+        symlink("src", base.join("link")).unwrap();
+        let root = Root::new(base.clone()).unwrap();
+        let items = list(&root, Path::new("")).unwrap();
+        assert_eq!(items.skipped, 1);
+        assert_eq!(items.entries[0].name, "src");
+        assert!(!Criteria::default().shows(&items.entries[1]));
+        let criteria = Criteria {
+            needle: "bar".into(),
+            hidden: false,
+        };
+        assert!(criteria.shows(&items.entries[2]));
+    }
+    #[test]
+    fn replaced_workspace_cannot_be_reused() {
+        let Fixture(ref base) = Fixture::new();
+        let project = base.join("src");
+        let root = Root::new(project.clone()).unwrap();
+        fs::rename(&project, base.join("old")).unwrap();
+        fs::create_dir(&project).unwrap();
+        fs::write(project.join("a.rs"), "replacement").unwrap();
+        assert!(root.entry(Path::new("a.rs")).is_err());
+    }
+    #[test]
+    fn selection_rejects_symlink_swaps_and_traversal() {
+        let Fixture(ref base) = Fixture::new();
+        let root = Root::new(base.clone()).unwrap();
+        let choice = |path: &str| Selection {
+            root: root.clone(),
+            relative: path.into(),
+        };
+        for path in ["../src/a.rs", "/src/a.rs", "src", ""] {
+            assert!(choice(path).open().is_err());
+        }
+        let (_, mut input) = choice("src/a.rs").open().unwrap();
+        fs::rename(base.join("src/a.rs"), base.join("b.rs")).unwrap();
+        symlink("../b.rs", base.join("src/a.rs")).unwrap();
+        assert!(choice("src/a.rs").open().is_err());
+        symlink("src", base.join("link")).unwrap();
+        assert!(root.entry(Path::new("link")).is_err());
+        let mut contents = String::new();
+        input.read_to_string(&mut contents).unwrap();
+        assert_eq!(contents, "original");
+    }
+}

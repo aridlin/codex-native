@@ -17,6 +17,8 @@ pub struct Ui {
     pub search: gtk::SearchEntry,
     pub usage: crate::usage::Usage,
     pub preview: crate::preview::Preview,
+    pub explore: gtk::Button,
+    pub history_search: crate::history_search::Search,
     pub forget: gtk::Button,
     pub import: gtk::Button,
     pub source_info: gtk::Label,
@@ -64,11 +66,13 @@ pub struct Page {
     pub browser: gtk::ToggleButton,
     pub unpin: gtk::Button,
     pub follow: crate::scroll::Follow,
+    pub find: Rc<crate::find::Find>,
     hints: gtk::Label,
     pub history: gtk::ScrolledWindow,
     pub older: gtk::Button,
     pub prompt: gtk::TextView,
     pub picker: crate::palette::Picker,
+    pub suggestions: crate::suggestions::Suggestions,
     pub send: gtk::Button,
     pub model: gtk::DropDown,
     pub effort: gtk::DropDown,
@@ -215,6 +219,10 @@ impl Ui {
         let open = icon("document-open-symbolic", "Preview a file  ·  Ctrl+P");
         on(&open, tx, || Event::ChoosePreview);
         header.append(&open);
+        let explore = icon("workspace-tree", "Browse chat files  ·  Ctrl+Shift+E");
+        on(&explore, tx, || Event::Explore);
+        explore.set_visible(false);
+        header.append(&explore);
         header.append(&workspaces.button);
         header.append(&remote.button);
         let controls = gtk::WindowControls::new(gtk::PackType::End);
@@ -258,7 +266,7 @@ impl Ui {
         press::key(&new, &row, Style::Key);
         sidebar.append(&new);
         let search = gtk::SearchEntry::new();
-        search.set_placeholder_text(Some("Search chats"));
+        search.set_placeholder_text(Some("Search titles"));
         sidebar.append(&plate(&search, &search, Style::Field));
         let recent = gtk::Box::new(H, 4);
         let caption = label("RECENT", "section");
@@ -293,6 +301,8 @@ impl Ui {
         });
         recent.append(&archive);
         recent.append(&refresh);
+        let history_search = crate::history_search::Search::new(&window, tx);
+        recent.append(&history_search.button);
         sidebar.append(&recent);
         let list = gtk::ListBox::new();
         list.set_selection_mode(gtk::SelectionMode::Single);
@@ -423,6 +433,9 @@ impl Ui {
                         Event::Cycle(mods.contains(gdk::ModifierType::SHIFT_MASK)),
                     ),
                     gdk::Key::p => emit(&keys, Event::ChoosePreview),
+                    gdk::Key::E if mods.contains(gdk::ModifierType::SHIFT_MASK) => {
+                        emit(&keys, Event::Explore)
+                    }
                     gdk::Key::C if mods.contains(gdk::ModifierType::SHIFT_MASK) => {
                         emit(&keys, Event::BlankCanvas)
                     }
@@ -458,6 +471,8 @@ impl Ui {
             search,
             usage,
             preview,
+            explore,
+            history_search,
             forget,
             import,
             source_info,
@@ -751,7 +766,7 @@ impl Page {
             .top_margin(4)
             .build();
         prompt.add_css_class("prompt");
-        crate::find::mount(window, &col, &panel, &history, &transcript, &prompt);
+        let find = crate::find::mount(window, &col, &panel, &history, &transcript, &prompt, &older);
         let scroll = gtk::ScrolledWindow::builder()
             .child(&prompt)
             .min_content_height(28)
@@ -1013,8 +1028,11 @@ impl Page {
         let buffer = prompt.buffer();
         let picker = crate::palette::Picker::new(&prompt, &composer, tx);
         let menu = picker.clone();
+        let suggestions =
+            crate::suggestions::Suggestions::new(&prompt, &composer, &attachments, tx);
+        let completions = suggestions.clone();
         key.connect_key_pressed(move |_, k, _, mods| {
-            if menu.handle(k, mods) {
+            if menu.handle(k, mods) || completions.handle(k, mods) {
                 return glib::Propagation::Stop;
             }
             if k == gdk::Key::BackSpace && buffer.char_count() == 0 {
@@ -1098,11 +1116,13 @@ impl Page {
             browser,
             unpin,
             follow,
+            find,
             hints,
             history,
             older,
             prompt,
             picker,
+            suggestions,
             send,
             model,
             effort,

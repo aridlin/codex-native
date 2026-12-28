@@ -22,3 +22,17 @@
 .preview .patch button.image-button { padding:2px 3px; }
 .preview .patch button.text-button { border:1px solid #33724d; color:#86ee76; padding:3px 4px; }
 .preview .patch button.text-button:hover,.preview .patch button.text-button:focus-visible { background:#86ee76; color:#031c10; }
+.preview .explorer .folder-nav { border-left:3px solid #86ee76; background:#103922; }
+.preview .explorer .folder-nav button:hover { background:#155835; }
+.preview .explorer .folder-nav label { font-size:13px; font-weight:700; }
+.preview .explorer button.image-button { padding:2px 4px; }
+.preview .explorer button.image-button:hover,.preview .explorer button.copied,.preview .explorer button:checked { background:#86ee76; color:#031c10; }
+.preview .explorer searchentry { font-size:13px; padding:3px 6px; border:1px solid #33724d; color:#f4f1d9; background:#031c10; }
+.preview .explorer searchentry:focus-within { border-color:#86ee76; }
+.preview .explorer button.text-button { border:1px solid #33724d; padding:2px 6px; font-weight:700; }
+.preview .explorer scrolledwindow { border:1px solid #216c41; }
+.preview .file-list { background:#031c10; color:#e4ead5; font-size:13px; }
+.preview .file-list row { border-left:3px solid transparent; padding:1px 5px 1px 8px; min-height:32px; }
+.preview .file-list row:hover { background:#103922; }
+.preview .file-list row:selected { background:#15452b; border-left-color:#86ee76; }
+.preview .file-list .folder-row { color:#86ee76; font-weight:700; margin-right:6px; }

@@ -14,7 +14,9 @@ use std::collections::{HashSet, VecDeque};
 
 pub struct Questions {
     pane: gtk::Box,
-    requests: VecDeque<(Value, gtk::Box)>,
+    // Keep the correct negative response alongside each request. Forms and
+    // Codex questions share a queue, but their wire replies are different.
+    requests: VecDeque<(Value, gtk::Box, Value)>,
     tx: Sender,
 }
 fn response(pairs: impl IntoIterator<Item = (String, String)>) -> Option<Value> {
@@ -30,7 +32,7 @@ fn response(pairs: impl IntoIterator<Item = (String, String)>) -> Option<Value> 
 pub fn skip() -> Value {
     json!({"answers":{}})
 }
-fn wrap(s: &str, style: &str) -> gtk::Label {
+pub(crate) fn wrap(s: &str, style: &str) -> gtk::Label {
     let l = ui::label(&s.replace('\0', "�"), style);
     l.set_wrap(true);
     l.set_wrap_mode(gtk::pango::WrapMode::WordChar);
@@ -38,7 +40,7 @@ fn wrap(s: &str, style: &str) -> gtk::Label {
     l.set_hexpand(true);
     l
 }
-fn action(text: &str, style: press::Style) -> gtk::Button {
+pub(crate) fn action(text: &str, style: press::Style) -> gtk::Button {
     let b = gtk::Button::new();
     press::key(&b, &ui::label(text, "action"), style);
     b
@@ -57,8 +59,23 @@ impl Questions {
     pub fn widget(&self) -> &gtk::Box {
         &self.pane
     }
+    pub fn elicit(&mut self, req: &Value, p: &Value) -> bool {
+        if self.requests.iter().any(|(id, ..)| id == req) {
+            return true;
+        }
+        if self.requests.len() >= 8 {
+            return false;
+        }
+        let Some(panel) = crate::elicitation::panel(&self.tx, req, p) else {
+            return false;
+        };
+        self.requests
+            .push_back((req.clone(), panel, crate::elicitation::cancel()));
+        self.show_next();
+        true
+    }
     pub fn ask(&mut self, req: &Value, p: &Value) -> bool {
-        if self.requests.iter().any(|(id, _)| id == req) {
+        if self.requests.iter().any(|(id, ..)| id == req) {
             return true;
         }
         let qs = items(&p["questions"]);
@@ -229,12 +246,12 @@ impl Questions {
         });
         buttons.append(&submit);
         panel.append(&buttons);
-        self.requests.push_back((req.clone(), panel));
+        self.requests.push_back((req.clone(), panel, skip()));
         self.show_next();
         true
     }
     fn show_next(&self) {
-        if let Some((_, widget)) = self.requests.front() {
+        if let Some((_, widget, _)) = self.requests.front() {
             if self.pane.first_child().is_none() {
                 self.pane.append(widget);
             }
@@ -244,22 +261,25 @@ impl Questions {
         }
     }
     pub fn resolve(&mut self, id: &Value) -> bool {
-        let Some(n) = self.requests.iter().position(|(key, _)| key == id) else {
+        let Some(n) = self.requests.iter().position(|(key, ..)| key == id) else {
             return false;
         };
-        let (_, widget) = self.requests.remove(n).unwrap();
+        let (_, widget, _) = self.requests.remove(n).unwrap();
         if n == 0 {
             self.pane.remove(&widget);
             self.show_next();
         }
         true
     }
-    pub fn drain(&mut self) -> Vec<Value> {
+    pub fn drain(&mut self) -> Vec<(Value, Value)> {
         if let Some(w) = self.pane.first_child() {
             self.pane.remove(&w);
         }
         self.pane.set_visible(false);
-        self.requests.drain(..).map(|(id, _)| id).collect()
+        self.requests
+            .drain(..)
+            .map(|(id, _, fallback)| (id, fallback))
+            .collect()
     }
 }
 

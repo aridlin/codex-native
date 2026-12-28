@@ -9,6 +9,8 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("/default", "Return to the normal workflow"),
     ("/status", "See the model, folder and usage"),
     ("/diff", "Review the last changes"),
+    ("/files", "Browse the chat folder"),
+    ("/skills", "Choose an installed skill"),
     ("/fork", "Branch into a new conversation"),
     ("/compact", "Summarize context and keep history"),
     ("/new", "Open a new chat"),

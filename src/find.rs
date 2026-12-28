@@ -168,7 +168,14 @@ impl Target {
                 (label.upcast_ref(), y as f32)
             }
             Self::Code(view) => {
-                if !view.is_mapped() || span.end > view.buffer().char_count() {
+                // Expanding a command maps the view before GTK gives it a
+                // width. Scrolling at zero size can strand the text origin
+                // above the viewport even when the whole output fits.
+                if !view.is_mapped()
+                    || view.width() <= 0
+                    || view.height() <= 0
+                    || span.end > view.buffer().char_count()
+                {
                     return;
                 }
                 let iter = view.buffer().iter_at_offset(span.start);
@@ -187,9 +194,16 @@ impl Target {
                 (view.upcast_ref(), y as f32)
             }
         };
-        if let Some(point) = source.compute_point(history, &graphene::Point::new(0., y)) {
-            let outer = history.vadjustment();
-            center(&outer, outer.value() + f64::from(point.y()));
+        // Use the unscrolled document as the coordinate system. During a
+        // prepend GTK may already have the new adjustment value but still
+        // expose last frame's viewport translation.
+        if let Some(doc) = history
+            .child()
+            .and_downcast::<gtk::Viewport>()
+            .and_then(|v| v.child())
+            && let Some(point) = source.compute_point(&doc, &graphene::Point::new(0., y))
+        {
+            center(&history.vadjustment(), f64::from(point.y()));
         }
     }
 }
@@ -310,13 +324,15 @@ impl Index {
     }
 }
 
-struct Find {
+pub struct Find {
     rows: gtk::Box,
     history: gtk::ScrolledWindow,
     prompt: gtk::TextView,
     bar: gtk::Box,
     field: gtk::Entry,
     count: gtk::Label,
+    earlier: gtk::Button,
+    remaining: Cell<Option<u8>>,
     buttons: [gtk::Button; 2],
     index: RefCell<Index>,
     typed: Cell<bool>,
@@ -324,6 +340,46 @@ struct Find {
     generation: Cell<u64>,
 }
 impl Find {
+    pub fn seek(self: &Rc<Self>, query: &str) {
+        if query.is_empty() {
+            return;
+        }
+        self.bar.set_visible(true);
+        self.field.set_text(query);
+        self.field.grab_focus();
+        self.field.select_region(0, -1);
+        self.typed.set(true);
+        self.changed();
+        // Full turns can include large patches and images. Limit automatic
+        // loading and offer an explicit next page for older matches.
+        self.remaining.set(Some(2));
+    }
+    pub fn load_next(self: &Rc<Self>, has_more: bool, follow: &crate::scroll::Follow) -> bool {
+        let Some(n) = self.remaining.take() else {
+            if !has_more {
+                self.earlier.set_visible(false);
+            }
+            return false;
+        };
+        if !self.visible() {
+            return false;
+        }
+        follow.seek();
+        self.changed();
+        self.typed.set(true);
+        self.refresh(0);
+        if self.index.borrow().count > 0 || !has_more {
+            return false;
+        }
+        if n > 0 {
+            self.remaining.set(Some(n - 1));
+            self.count.set_text("Looking earlier…");
+            true
+        } else {
+            self.earlier.set_visible(true);
+            false
+        }
+    }
     fn changed(&self) {
         self.stale.set(Some(Instant::now()));
     }
@@ -345,6 +401,8 @@ impl Find {
         }
         self.generation.set(self.generation.get().wrapping_add(1));
         self.bar.set_visible(false);
+        self.remaining.set(None);
+        self.earlier.set_visible(false);
         self.field.set_text("");
         self.index.replace(Index::default());
         self.stale.set(None);
@@ -390,6 +448,7 @@ impl Find {
             });
             return;
         }
+        self.earlier.set_visible(false);
         let advance = if typed && direction > 0 { 0 } else { direction };
         index.cursor =
             (index.cursor as i64 + i64::from(advance)).rem_euclid(index.count as i64) as usize;
@@ -430,7 +489,8 @@ pub fn mount(
     history: &gtk::ScrolledWindow,
     transcript: &gtk::Box,
     prompt: &gtk::TextView,
-) {
+    older: &gtk::Button,
+) -> Rc<Find> {
     thread_local! {static STYLED: std::cell::Cell<bool> = const {std::cell::Cell::new(false)};}
     if !STYLED.with(|x| x.replace(true)) {
         let css = gtk::CssProvider::new();
@@ -449,6 +509,9 @@ pub fn mount(
     field.set_width_chars(12);
     field.set_icon_from_icon_name(gtk::EntryIconPosition::Primary, Some("edit-find-symbolic"));
     let count = gtk::Label::new(None);
+    let earlier = gtk::Button::with_label("Earlier");
+    earlier.set_tooltip_text(Some("Load the next page of earlier messages"));
+    earlier.set_visible(false);
     let icon = |name: &str, tip: &str| {
         let b = crate::icons::button(name);
         b.set_tooltip_text(Some(tip));
@@ -459,6 +522,7 @@ pub fn mount(
     let close = icon("window-close-symbolic", "Close search · Esc");
     bar.append(&field);
     bar.append(&count);
+    bar.append(&earlier);
     bar.append(&previous);
     bar.append(&next);
     bar.append(&close);
@@ -471,11 +535,26 @@ pub fn mount(
         bar,
         field,
         count,
+        earlier,
+        remaining: Cell::new(None),
         buttons: [previous, next],
         index: RefCell::default(),
         typed: Cell::new(false),
         stale: Cell::new(None),
         generation: Cell::new(0),
+    });
+    let load = older.downgrade();
+    let weak = Rc::downgrade(&f);
+    f.earlier.connect_clicked(move |_| {
+        if let Some(load) = load
+            .upgrade()
+            .filter(|b| b.is_sensitive() && b.is_visible())
+            && let Some(f) = weak.upgrade()
+        {
+            f.remaining.set(Some(0));
+            f.field.grab_focus_without_selecting();
+            load.emit_clicked();
+        }
     });
     for (i, b) in f.buttons.iter().enumerate() {
         b.set_sensitive(false);
@@ -507,6 +586,8 @@ pub fn mount(
             && f.visible()
         {
             f.typed.set(true);
+            f.remaining.set(None);
+            f.earlier.set_visible(false);
             f.changed();
         }
     });
@@ -529,6 +610,7 @@ pub fn mount(
     });
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+    let mounted = f.clone();
     keys.connect_key_pressed(move |_, key, _, mods| {
         let ctrl = mods.contains(gdk::ModifierType::CONTROL_MASK);
         let shift = mods.contains(gdk::ModifierType::SHIFT_MASK);
@@ -565,6 +647,7 @@ pub fn mount(
             w.remove_controller(&keys);
         }
     });
+    mounted
 }
 
 #[cfg(test)]

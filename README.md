@@ -33,10 +33,13 @@ Click the green project strip before sending to work in a particular folder. Use
 | --- | --- |
 | New chat | Ctrl N |
 | Cycle through open Codex tasks | Ctrl Tab or Ctrl Shift Tab |
-| Search conversations | Ctrl K |
+| Filter Codex and ChatGPT titles | Ctrl K |
+| Search Codex messages across chats | Ctrl Shift F |
 | Find in this chat | Ctrl F, Enter or F3 for next, Shift Enter or Shift F3 for previous, Esc to close |
 | Toggle sidebar | Ctrl B |
 | Attach files | Ctrl O or the paperclip |
+| Browse the chat folder | Ctrl Shift E or `/files` |
+| Mention a file or select a skill | Type `@` or `$` in the composer |
 | Paste files, a screenshot or text | Ctrl V |
 | Send or steer the current task | Enter |
 | Queue a follow-up during a task | Ctrl Enter |
@@ -67,6 +70,12 @@ Start a task, press **Ctrl N**, and send another request while the first one run
 
 ![Find matches in messages and code](screenshots/search.png)
 
+Use **Ctrl Shift F** or the magnifying glass in the sidebar to search message text. Enter a phrase and press Enter. Use Page Up and Page Down to browse results, then the arrow keys and Enter to open a chat. This uses the server’s `thread/search` for the current account’s unarchived Codex chats. It requires a compatible backend. The client keeps no separate search index.
+
+![Search results with highlighted phrases in Codex history](screenshots/messages.png)
+
+The chat opens with **Find** set to your phrase. It looks for a literal match in the rendered chat and automatically checks up to two more pages of older turns. Select **Earlier** to look further back. The server identifies a conversation, so the first visible match can differ from the snippet, especially in formatted text.
+
 ## Commands and questions
 
 Type `/` at the start of an idle Codex message. Filter by typing more letters. Choose with ↑ or ↓ and Enter, or click a command. Tab completes the name so you can keep typing. Esc hides the menu.
@@ -79,6 +88,8 @@ Type `/` at the start of an idle Codex message. Filter by typing more letters. C
 | `/default` or `/default start the migration` | Switch back to Default |
 | `/status` | Inspect the folder, model, reasoning, permissions, token counts, account allowance and chat limits |
 | `/diff` | Open the most recent available patch in the loaded conversation |
+| `/files` | Browse the current chat folder |
+| `/skills` | Choose an enabled Codex skill for this message |
 | `/fork` | Branch the open conversation into a new chat |
 | `/compact` | Ask the server to summarize the conversation context, including after reopening a chat |
 | `/new` or `/clear` | Start a new chat and keep the old conversation in history |
@@ -91,6 +102,8 @@ The status dialog separates total chat tokens from the last model call. It shows
 Codex questions appear above the composer. Select a suggestion or type your own answer for each question. **Answer** submits the choices together. **Skip** returns no answers. Required questions wait for a decision. Untouched optional questions time out after 30 seconds. Interacting with an answer cancels that timer. The question form leaves the composer draft alone. Use the official sign-in screen for credentials.
 
 ![Plan mode with a selected answer](screenshots/questions.png)
+
+Connected MCP tools can ask for text, numbers, yes or no, or one or more choices. Check the server name and the filled fields before choosing **Accept**. Only **Accept** sends the values. **Decline** and **Cancel** return a decision without answers. An untouched form cancels after 30 seconds. Once you edit it, the timer allows five minutes of inactivity. Unsupported forms, URL requests and detected credential requests are canceled. Never enter secrets into a tool form.
 
 ## Review changes and commands
 
@@ -134,6 +147,10 @@ Use the switch in [New chat](screenshots/chatgpt.png). The recent list combines 
 
 ## Files, media and Canvas
 
+Open **Ctrl Shift E** or **/files** to browse the current folder without leaving the conversation. Filter the list, show hidden files, open a subfolder, preview a file, copy its path or attach it to the draft. The browser is read-only. It scans up to 10,000 entries per directory and skips symbolic links, special files and filenames it cannot safely display. Choose a project or send the first message in **No project** to give the chat a folder.
+
+![Workspace files and a draft with a selected skill](screenshots/files.png)
+
 Codex can display generated images, local image links, audio and video in the conversation. Play media with the inline controls. Remote media links do not trigger background downloads. A file link or **Ctrl P** opens a side preview. PDFs support page navigation. ODT, DOCX and supported office documents show extracted text, so layout can differ. The preview can take the full width on small screens.
 
 Fenced code blocks offer copy and **Canvas** actions. Open a code block or start an empty local Canvas with **Ctrl Shift C**. Edit text with syntax highlighting, undo, redo and Save As. This editor does not run code or synchronize to hosted ChatGPT Canvas.
@@ -157,6 +174,12 @@ When a command, network access, change, permission or browser action needs your 
 
 ## Attachments
 
+Type `@` followed by part of a filename to search the current project. Choose with ↑ or ↓ and Tab or Enter, or click a result. The composer inserts an editable path. An unchanged selection in the same project sends a structured file reference. To include the file contents, use an attachment instead.
+
+Type `$` or use `/skills` to see enabled skills from the Codex server. Selecting a skill adds a removable chip. The server loads its instructions when you send, steer or run the queued message. Project-specific skills require a chat folder.
+
+![Skill suggestions above a draft with a file mention](screenshots/skills.png)
+
 Drop local files onto the composer, use the picker or paste. Click a chip to remove it. Attachments are sent with your message. You can select up to 16 files with 40 MiB of inline data in total.
 
 | Chip | What Codex receives |
@@ -164,6 +187,7 @@ Drop local files onto the composer, use the picker or paste. Click a chip to rem
 | IMG | An image input for PNG, JPEG, GIF, WebP or a pasted picture, up to 20 MiB each |
 | TEXT | UTF-8 data up to 64 KiB, included in the message |
 | PATH | The local path of another file. Reading it depends on backend permissions |
+| SKILL | The selected skill name and path for Codex to load |
 
 Sending a local file reference to Codex is separate from uploading its contents to a website.
 
@@ -193,7 +217,7 @@ The screenshots use synthetic conversations and local sample files on an offscre
 
 The client prefers the installed desktop backend at `/usr/lib/chatgpt/resources/codex`, then `codex` on PATH. Set `CODEX_NATIVE_BIN` to an absolute executable path to override it. The desktop reference was package 26.1218.51550 with Codex 0.180.0-alpha.5.1. The native client identifies itself as `codex_native`. It uses the [Codex app server](https://developers.openai.com/codex/app-server/) via standard input and output, including thread listing, loading, resuming, streaming, steering and interruption. The server loads normal project instructions and configuration. The client supplies no replacement base or developer prompt.
 
-A regular launch requests thread metadata from your Codex profile. Live messages can consume usage, change conversation history and invoke your configured tools. Concurrent Codex tasks share your account allowance and can edit the same files if you give them overlapping projects. Use separate folders for independent edits. Avoid editing the same thread from multiple clients simultaneously. Wait for a ChatGPT browser send to finish before switching conversations. Desktop-specific injected instructions, hosted integrations, third-party MCP elicitation forms, terminals and voice are outside this build.
+A regular launch requests thread metadata from your Codex profile. Live messages can consume usage, change conversation history and invoke your configured tools. Concurrent Codex tasks share your account allowance and can edit the same files if you give them overlapping projects. Use separate folders for independent edits. Avoid editing the same thread from multiple clients simultaneously. Wait for a ChatGPT browser send to finish before switching conversations. Desktop-specific injected instructions, hosted integrations, terminals and voice are outside this build.
 
 The executable needs GTK 4.12 or later and compatible Linux system libraries. Archivo Black and IBM Plex Mono provide the intended typography. Phone QR rendering uses `/usr/bin/qrencode`. The optional browser uses Node, the installed ChatGPT package's Playwright Core at `/usr/lib/chatgpt/resources/cua_node/lib/node_modules/playwright-core`, and an installed Playwright Chromium or Firefox, or a supported system Chromium. The helper scripts are embedded in the binary.
 
@@ -212,6 +236,6 @@ cargo clippy --locked --all-targets -- -D warnings
 
 The screenshots were captured from GTK on private offscreen Xvfb displays with synthetic chats, example documents and sample usage data. Tests cover the Dither Press masks, message parsing, attachments, chat budgets, automatic update validation and other client behavior. The GUI checks include a right-edge drag, all three stop modes, choice submission, text entry and file previews. The bundled Codex app server was also exercised with a temporary profile and a local model fixture for Plan and Default questions, token updates, attachments, project instructions, browser calls and delayed approvals.
 
-The [keyboard-driven integration test](tests/README.md) runs against an isolated GTK window and a synthetic backend. It checks concurrent tasks, background budget stops, queue handling, question routing, draft restoration, status and branching. Separate checks used the installed Codex app server and a local model for concurrent turns, branching, plan handoff, command execution and two-file edits. The progress checklist was exercised with synthetic events. A private notification service exercised filtered history, late clicks and unread receipts.
+The [keyboard-driven integration test](tests/README.md) runs against an isolated GTK window and a synthetic backend. It checks concurrent tasks, background budget stops, queue handling, question routing, draft restoration, status, branching, file mentions and skills. Separate checks used the installed Codex app server and a local model for concurrent turns, branching, plan handoff, command execution, two-file edits, message search, skill loading and MCP form responses. The progress checklist was exercised with synthetic events. A private notification service exercised filtered history, late clicks and unread receipts.
 
 Testing did not involve a personal ChatGPT session, phone pairing, a real purchase or a performance benchmark. This is an independent project. OpenAI does not publish or support this client.

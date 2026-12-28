@@ -24,7 +24,7 @@ pub struct Tasks {
     pages: BTreeMap<u64, Hidden>,
     next: u64,
     pub navigation: u64,
-    reveal_pending: Option<(bool, String)>,
+    reveal_pending: Option<(bool, String, Option<String>)>,
     pub badges: Vec<gtk::Label>,
 }
 
@@ -33,6 +33,7 @@ impl Request {
         matches!(
             self,
             Self::Image(..)
+                | Self::Suggest(..)
                 | Self::Attach
                 | Self::PreparePlan(_)
                 | Self::Turn
@@ -154,6 +155,7 @@ impl Client {
         self.retire_requests(page);
     }
     pub fn change_account(&mut self) {
+        self.ui.history_search.reset();
         self.tasks.reveal_pending = None;
         self.tasks.navigation += 1;
         self.index_serial += 1;
@@ -304,9 +306,9 @@ impl Client {
         }
         if update {
             if self.can_navigate()
-                && let Some((web, id)) = self.tasks.reveal_pending.take()
+                && let Some((web, id, query)) = self.tasks.reveal_pending.take()
             {
-                self.reveal(web, &id);
+                self.reveal(web, &id, query);
             }
             self.refresh_badges();
         }
@@ -318,6 +320,8 @@ impl Client {
         !self.active.retain(&self.ui.page)
     }
     fn enter_page(&mut self, mut target: Hidden, keep_current: bool) {
+        self.ui.preview.leave_workspace();
+        self.ui.suggestions.reset();
         let key = self.active.tx.page;
         std::mem::swap(&mut self.active, &mut target.task);
         std::mem::swap(&mut self.ui.page, &mut target.page);
@@ -437,9 +441,25 @@ impl Client {
         };
         format!("{}-{}-{}", prefix, self.login, string(&row["id"]))
     }
-    pub fn reveal(&mut self, web: bool, id: &str) {
+    fn highlight(&mut self, id: &str, query: Option<&str>) {
+        if self.web.active || self.current_id() != Some(id) {
+            return;
+        }
+        if let Some(term) = query {
+            self.ui.find.seek(term);
+            if self.active.phase == Phase::Idle
+                && self
+                    .ui
+                    .find
+                    .load_next(!self.active.older.is_null(), &self.ui.follow)
+            {
+                self.history(true);
+            }
+        }
+    }
+    pub fn reveal(&mut self, web: bool, id: &str, query: Option<String>) {
         if !self.can_navigate() {
-            self.tasks.reveal_pending = Some((web, id.into()));
+            self.tasks.reveal_pending = Some((web, id.into(), query));
             return;
         }
         // Keep any unsaved Canvas edits. Hiding the pane makes the transcript
@@ -448,6 +468,7 @@ impl Client {
         if web == self.web.active && self.current_id() == Some(id) {
             self.ui.dismiss_drawer();
             self.ui.bottom();
+            self.highlight(id, query.as_deref());
             self.viewed();
             return;
         }
@@ -464,6 +485,7 @@ impl Client {
         });
         if let Some(row) = row {
             self.navigate(Some(row));
+            self.highlight(id, query.as_deref());
         } else if web {
             if let Some(row) = self.inbox.live.get(id).cloned() {
                 let mut row = row;
@@ -475,11 +497,11 @@ impl Client {
             }
         } else if self.ready && inbox::valid_id(id) {
             self.tasks.navigation += 1;
-            self.request(Request::Locate(self.login,id.into(),self.tasks.navigation),"thread/list",
+            self.request(Request::Locate(self.login,id.into(),self.tasks.navigation,query),"thread/list",
                 json!({"limit":1,"archived":false,"currentAccountOnly":true,"modelProviders":[],"includedThreadIds":[id]}));
         }
     }
-    pub fn located(&mut self, id: &str, epoch: u64, result: &Value) {
+    pub fn located(&mut self, id: &str, epoch: u64, result: &Value, query: Option<&str>) {
         if self.tasks.navigation != epoch {
             return;
         }
@@ -489,6 +511,7 @@ impl Client {
         {
             self.active.receipts.update(id, &result["readStates"][id]);
             self.navigate(Some(row.clone()));
+            self.highlight(id, query);
         } else {
             self.ui
                 .message("This chat is no longer available in Recent.", false);

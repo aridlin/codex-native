@@ -11,7 +11,9 @@ Set `XVFB` to an executable path if Xvfb is outside `PATH`. If the system tempor
 
 The test starts a private, authenticated X11 display with TCP disabled. It creates a temporary profile, disables update checks and substitutes a synthetic stdio backend. It needs no Codex account, real desktop session or network access. The temporary files and child processes are cleaned up on exit.
 
-The test opens `/status` with and without a token snapshot and checks the dialog fits 850 × 565. It tries `/fork` on a busy chat, retries when idle and verifies a read-only branch with no automatic turn. Only the child gets renamed. An explicit message then goes to the child.
+The test opens `/status` with and without a token snapshot and checks the dialog fits 850 × 565. It tries `/fork` on a busy chat, retries when idle and verifies a read-only branch with no automatic turn. Only the child gets renamed. In the new chat, it selects a file with `@` and a skill with `$`. It checks the search folder and verifies that the structured inputs accompany the first explicit send.
+
+The branch also receives twelve synthetic command results. The test opens Find three times and checks for the green highlight in the rendered transcript on the second page of results. This catches a GTK layout issue where the match counter updated while the line itself remained clipped.
 
 The concurrency exercise uses three conversations. One hits a background token limit. A second runs a queued follow-up, receives a question and keeps an unsent draft. The third is stopped and its queue stays paused until manually restarted. The test checks the outgoing thread IDs, turn IDs, answer and message text.
 

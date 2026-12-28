@@ -19,6 +19,7 @@ const START: &str = "\n\n<codex-file>\n";
 const END: &str = "\n</codex-file>";
 
 enum Payload {
+    Skill,
     Image,
     Paste(String),
     Text(String),
@@ -56,6 +57,14 @@ fn filename(path: &str) -> &str {
 impl File {
     fn load(path: PathBuf) -> Result<Self, String> {
         let path = fs::canonicalize(&path).map_err(|e| e.to_string())?;
+        if !path.is_file() {
+            return Err("Select a regular file".into());
+        }
+        let reader = fs::File::open(&path).map_err(|e| e.to_string())?;
+        Self::read(path, reader)
+    }
+
+    fn read(path: PathBuf, mut reader: fs::File) -> Result<Self, String> {
         let path = path
             .to_str()
             .filter(|s| !s.chars().any(char::is_control))
@@ -64,7 +73,6 @@ impl File {
         if !meta.is_file() {
             return Err("Select a regular file".into());
         }
-        let mut reader = fs::File::open(path).map_err(|e| e.to_string())?;
         let version = Version::from(&meta);
         if Version::from(&reader.metadata().map_err(|e| e.to_string())?) != version {
             return Err("File changed before opening it.".into());
@@ -136,7 +144,7 @@ impl File {
 
     fn current(&self) -> bool {
         let Some(expected) = &self.version else {
-            return self.path.is_empty();
+            return self.path.is_empty() || matches!(self.payload, Payload::Skill);
         };
         let path = Path::new(&self.path);
         path.canonicalize().is_ok_and(|p| p == path)
@@ -158,6 +166,7 @@ impl File {
             Payload::Image | Payload::Paste(_) => "IMG",
             Payload::Text(_) => "TEXT",
             Payload::Local => "PATH",
+            Payload::Skill => "SKILL",
         }
     }
     fn label(&self) -> String {
@@ -168,11 +177,13 @@ impl File {
             Payload::Image | Payload::Paste(_) => "Send this image",
             Payload::Text(_) => "Send UTF-8 text with this message",
             Payload::Local => "Share the local path only. Codex needs permission to read the file.",
+            Payload::Skill => "Use this installed skill for the message.",
         };
         format!("{note}\n{}", self.path).trim().to_owned()
     }
     fn add(&self, input: &mut Vec<Value>) {
         match &self.payload {
+            Payload::Skill => input.push(json!({"type":"skill","name":self.name,"path":self.path})),
             Payload::Image => input.push(json!({"type":"localImage","path":self.path})),
             Payload::Paste(url) => input.push(json!({"type":"image","url":url})),
             payload => {
@@ -232,6 +243,11 @@ pub fn history(content: &Value) -> (String, Vec<String>) {
                 filename(piece["path"].as_str().unwrap_or_default())
             )),
             "image" => files.push("IMG  Image".into()),
+            "skill" => files.push(format!(
+                "SKILL  {}",
+                piece["name"].as_str().unwrap_or_default()
+            )),
+            "mention" if crate::suggestions::inline(&parts, piece) => {}
             "audio" | "localAudio" => files.push("Audio".into()),
             _ => files.push(piece["name"].as_str().unwrap_or("Attachment").to_owned()),
         }
@@ -239,12 +255,14 @@ pub fn history(content: &Value) -> (String, Vec<String>) {
     (parts.join("\n"), files)
 }
 
+#[derive(Clone)]
 pub struct Attachments(Rc<Draft>);
 /// Own the loaded contents while a composer is parked. No widget, clipboard,
 /// file picker, permission, or pending operation is part of the snapshot.
 #[derive(Default)]
 pub struct Snapshot {
     files: Vec<File>,
+    references: Vec<crate::suggestions::Reference>,
     error: Option<String>,
 }
 impl Snapshot {
@@ -258,6 +276,7 @@ struct Draft {
     strip: gtk::ScrolledWindow,
     row: gtk::Box,
     files: RefCell<Vec<File>>,
+    references: RefCell<Vec<crate::suggestions::Reference>>,
     error: RefCell<Option<String>>,
     epoch: Cell<u64>,
     loading: Cell<bool>,
@@ -276,6 +295,7 @@ impl Drop for Draft {
 }
 
 enum Source {
+    Workspace(crate::explorer::Selection),
     Files(Vec<gio::File>),
     Image(gdk::Texture),
     Clipboard(gdk::Clipboard, bool),
@@ -346,6 +366,9 @@ async fn prepare(source: Source) -> Result<Batch, String> {
         src => src,
     };
     let job = match source {
+        Source::Workspace(file) => gio::spawn_blocking(move || {
+            vec![file.open().and_then(|(path, file)| File::read(path, file))]
+        }),
         Source::Files(files) => {
             if files.len() > MAX_FILES {
                 return Err("Select at most 16 files".into());
@@ -581,6 +604,7 @@ impl Attachments {
             strip,
             row,
             files: RefCell::default(),
+            references: RefCell::default(),
             error: RefCell::default(),
             epoch: Cell::new(0),
             loading: Cell::new(false),
@@ -724,6 +748,57 @@ impl Attachments {
         });
         Self(draft)
     }
+    pub fn workspace(&self, file: crate::explorer::Selection) {
+        self.0.load(Source::Workspace(file));
+    }
+    pub fn skill(&self, name: &str, path: &str) -> bool {
+        if !self.0.enabled.get() || self.pending() {
+            return false;
+        }
+        let mut files = self.0.files.borrow_mut();
+        if files
+            .iter()
+            .any(|f| matches!(f.payload, Payload::Skill) && f.path == path)
+        {
+            return true;
+        }
+        if files.len() >= MAX_FILES {
+            drop(files);
+            self.0
+                .error
+                .replace(Some("Maximum 16 files and skills per message".into()));
+            self.0.render();
+            return false;
+        }
+        files.push(File {
+            name: name.into(),
+            path: path.into(),
+            size: 0,
+            payload: Payload::Skill,
+            version: None,
+            stale: false,
+        });
+        drop(files);
+        self.0.render();
+        true
+    }
+    pub fn reference(&self, reference: crate::suggestions::Reference) {
+        let mut refs = self.0.references.borrow_mut();
+        refs.retain(|r| r != &reference);
+        if refs.len() >= 32 {
+            refs.remove(0);
+        }
+        refs.push(reference);
+    }
+    pub fn references(&self, root: &str) -> Vec<crate::suggestions::Reference> {
+        self.0
+            .references
+            .borrow()
+            .iter()
+            .filter(|r| r.root == root)
+            .cloned()
+            .collect()
+    }
     pub fn set_sensitive(&self, enabled: bool) {
         self.0.enabled.set(enabled);
         self.0
@@ -770,6 +845,7 @@ impl Attachments {
         self.0.pasting.set(false);
         let snapshot = Snapshot {
             files: self.0.files.take(),
+            references: self.0.references.take(),
             error: self.0.error.take(),
         };
         self.0.render();
@@ -780,6 +856,7 @@ impl Attachments {
         self.0.loading.set(false);
         self.0.pasting.set(false);
         self.0.files.replace(snapshot.files);
+        self.0.references.replace(snapshot.references);
         self.0.error.replace(snapshot.error);
         self.mark_changed();
         self.0.render();
@@ -803,7 +880,12 @@ impl Attachments {
             .files
             .borrow()
             .iter()
-            .filter(|f| Path::new(&f.path).is_absolute() && !f.stale && f.current())
+            .filter(|f| {
+                !matches!(f.payload, Payload::Skill)
+                    && Path::new(&f.path).is_absolute()
+                    && !f.stale
+                    && f.current()
+            })
             .map(|f| f.path.clone())
             .collect()
     }

@@ -43,6 +43,13 @@ def backend():
                 result = {"data": [], "nextCursor": None}
             elif method == "thread/list":
                 result = {"data": rows}
+            elif method == "fuzzyFileSearch":
+                result = {"files": [dict(root=os.getcwd(), path="src/print.rs",
+                                         file_name="print.rs", match_type="file", score=12)]}
+            elif method == "skills/list":
+                skill = dict(name="layout", description="Check the layout", enabled=True,
+                             path=os.path.join(os.getcwd(), "layout", "SKILL.md"), scope="repo")
+                result = {"data": [dict(cwd=os.getcwd(), skills=[skill], errors=[])]}
             elif method == "thread/read":
                 result = {"thread": dict(source, status={"type": next(checks)})}
             elif method == "thread/fork":
@@ -70,7 +77,13 @@ def backend():
             if method == "turn/interrupt":
                 complete(p["threadId"], p["turnId"], "interrupted")
             elif method == "turn/start":
-                if turn == "snapshot":
+                if turn.startswith("snapshot"):
+                    for n in range(12):
+                        output = "glacierlight\nAll checks passed." if n == 11 else "OK"
+                        item = dict(type="commandExecution", id=f"check-{n}", status="completed",
+                                    command=f"example check {n}", exitCode=0, aggregatedOutput=output)
+                        send(method="item/completed", params=dict(
+                            threadId="branch", turnId=turn, item=item))
                     usage = dict(totalTokens=16, inputTokens=12, outputTokens=4,
                                  cachedInputTokens=5, reasoningOutputTokens=1)
                     send(method="thread/tokenUsage/updated", params=dict(
@@ -165,7 +178,7 @@ def exercise(app, screen, home):
 
     def open_source():
         key("k", "Control_L")
-        for _ in range(4):  # history menu, archive, refresh, first history row
+        for _ in range(5):  # history menu, archive, refresh, search messages, first row
             key("Tab")
         key("Home")  # GTK can return focus to the previously opened branch
         key("Return")
@@ -206,11 +219,41 @@ def exercise(app, screen, home):
     assert expect("thread/turns/list", 2)["threadId"] == "branch"
     assert not seen("turn/start") and not seen("thread/resume")
     type_text("snapshot")
+    key("space")
+    key("2", "Shift_L")  # @
+    type_text("pri")
+    assert expect("fuzzyFileSearch", 1)["roots"] == [str(home)]
+    key("Tab")
+    key("4", "Shift_L")  # $
+    type_text("lay")
+    assert expect("skills/list", 1)["cwds"] == [str(home)]
+    key("Return")
+    assert not seen("turn/start")
     key("Return")
     turn = expect("turn/start", 1)
-    assert (turn["threadId"], turn["input"][0]["text"]) == ("branch", "snapshot")
+    assert (turn["threadId"], turn["input"][0]["text"]) == ("branch", "snapshot @src/print.rs ")
+    assert turn["input"][1:] == [
+        dict(type="skill", name="layout", path=str(home / "layout/SKILL.md")),
+        dict(type="mention", name="src/print.rs", path=str(home / "src/print.rs")),
+    ]
     assert dialog("status", "Codex status") > empty_height  # expanded token table
     assert len(seen("turn/start")) == 1
+
+    # A match count alone can pass while a newly expanded TextView clips
+    # its first lines. Check the actual highlight in the transcript, outside
+    # the search field, sidebar, usage track and composer (24-bit Xvfb).
+    def marked_pixels():
+        size = main.get_geometry()
+        frame = main.get_image(270, 130, size.width - 360, size.height - 220, X.ZPixmap, 0xffffffff)
+        return frame.data.count(bytes.fromhex("76 ee 86"))
+
+    for _ in range(3):
+        key("f", "Control_L")
+        wait(lambda: marked_pixels() < 400, "empty find field")
+        type_text("glacierlight")
+        time.sleep(0.35)
+        wait(lambda: marked_pixels() >= 400, "visible match in second page of command output")
+        key("Escape")
 
     start = len(requests())  # count only requests from the concurrency exercise
     open_source()
@@ -318,4 +361,4 @@ if __name__ == "__main__":
     else:
         with tempfile.TemporaryDirectory(prefix="native-gtk-") as tmp:
             run(Path(sys.argv[1]).resolve(strict=True), Path(tmp))
-        print("PASS fork, status, concurrent chats, background budget, queue, question, draft and Stop")
+        print("PASS fork, status, file references, skills, visible log match, concurrent chats, budget, queue, question, draft and Stop")

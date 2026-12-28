@@ -1,12 +1,16 @@
 mod alerts;
 mod app_icon;
 mod drafts;
+mod elicitation;
+mod explorer;
+mod history_search;
 mod palette;
 mod patch;
 mod pins;
 mod plans;
 mod receipts;
 mod status;
+mod suggestions;
 mod task_menu;
 mod tasks;
 mod tool_log;
@@ -81,6 +85,11 @@ enum Event {
     ShowPlan,
     RemovePlan,
     ChoosePreview,
+    Explore,
+    AttachWorkspace(explorer::Selection),
+    HistorySearch,
+    HistoryHit(String, String),
+    Suggest(u64),
     BlankCanvas,
     Canvas(String, String),
     ReadImage(String, String, u32, u64),
@@ -118,6 +127,8 @@ fn emit(tx: &Sender, e: Event) {
     let local = matches!(
         e,
         Event::Edit
+            | Event::Suggest(_)
+            | Event::AttachWorkspace(_)
             | Event::ShowPlan
             | Event::RemovePlan
             | Event::UsePlan(_)
@@ -147,7 +158,7 @@ fn emit(tx: &Sender, e: Event) {
 }
 enum Request {
     Pins(u64, u64),
-    Locate(u64, String, u64),
+    Locate(u64, String, u64, Option<String>),
     Read(u64, String, String),
     Manage(management::Request),
     Flow(u64),
@@ -160,6 +171,8 @@ enum Request {
     Models,
     List(u64, bool),
     History(bool),
+    HistorySearch(u64),
+    Suggest(u64),
     Attach,
     PreparePlan(String),
     Turn,
@@ -369,6 +382,10 @@ impl Client {
         let s = &self.settings;
         let b = &self.active.budget;
         u.usage.configure(s.display, b.reserve, enabled);
+        u.explore
+            .set_visible(enabled && !self.active.path.is_empty());
+        u.suggestions
+            .context(enabled && self.ready && (idle || busy), &self.active.path);
         u.picker
             .enable(enabled && available && !self.branching_current());
         u.workspaces.set_budget(
@@ -420,7 +437,16 @@ impl Client {
         self.flow_sync();
         self.management_sync();
     }
+    fn dismiss_questions(&mut self) {
+        for (id, result) in self.ui.questions.drain() {
+            self.server.send(json!({"id":id,"result":result}));
+        }
+    }
     fn reset(&mut self) {
+        if self.foreground {
+            self.ui.preview.leave_workspace();
+        }
+        self.ui.suggestions.reset();
         self.active.receipts.reset_view();
         self.web.clear();
         self.active.active_model.clear();
@@ -429,7 +455,7 @@ impl Client {
         self.active.compacting = false;
         self.ui.plan.set_active(false);
         self.ui.mode.set_selected(0);
-        self.ui.questions.drain();
+        self.dismiss_questions();
         self.active.budget = budget::Budget::draft();
         self.active.tokens = Value::Null;
         self.active.handoff = None;
@@ -485,6 +511,18 @@ impl Client {
             .effort
             .set_selected(self.prefs.effort_index(key, &self.active.efforts));
     }
+    fn explore(&self) {
+        if self.active.path.is_empty() {
+            self.ui.message(
+                "Choose a project or send your first message to create a folder.",
+                false,
+            );
+        } else {
+            self.ui
+                .preview
+                .explore(PathBuf::from(&self.active.path), &self.active.tx);
+        }
+    }
     fn command(&mut self, cmd: commands::Command) -> bool {
         use commands::Command;
         let plan = matches!(cmd, Command::Plan(_));
@@ -521,6 +559,14 @@ impl Client {
                     self.ui.prompt.buffer().set_text("");
                     emit(&self.active.tx, Event::New);
                 }
+            }
+            Command::Files => {
+                self.ui.prompt.buffer().set_text("");
+                self.explore();
+            }
+            Command::Skills => {
+                self.ui.prompt.grab_focus();
+                self.ui.prompt.buffer().set_text("$");
             }
             Command::Status => {
                 self.ui.prompt.buffer().set_text("");
@@ -704,6 +750,11 @@ impl Client {
                 return;
             }
             self.ui.attachments.append_to(&mut args);
+            suggestions::append(
+                &mut args["input"],
+                &self.active.staged,
+                &self.ui.attachments.references(&self.active.path),
+            );
         }
         self.request(Request::Turn, "turn/start", args);
     }
@@ -764,7 +815,7 @@ impl Client {
         self.active.log.finish_turn();
         self.active.flow.finish();
         self.active.compacting = false;
-        self.ui.questions.drain();
+        self.dismiss_questions();
         self.active.handoff = None;
         self.active.turn = None;
         self.active.incoming = false;
@@ -861,7 +912,7 @@ impl Client {
         self.retire_steers();
         self.active.reviews.clear();
         self.draw_reviews();
-        self.ui.questions.drain();
+        self.dismiss_questions();
         self.active.flow.pause();
         self.active.phase = Phase::Stopping;
         self.ui.message(
@@ -918,10 +969,7 @@ impl Client {
         };
         let params = server::steer(thread, turn, note);
         // Release outstanding approval waits before asking for the handoff.
-        for id in self.ui.questions.drain() {
-            self.server
-                .send(json!({"id":id,"result":questions::skip()}));
-        }
+        self.dismiss_questions();
         for mut r in self.active.reviews.take_pending() {
             self.answer(&mut r, false, false);
         }
@@ -941,6 +989,19 @@ impl Client {
             Event::Chat(input) => self.chat_input(input),
             Event::Web(serial, op, data) => self.web_reply(serial, op, data),
             Event::ChoosePreview => self.choose_file(false),
+            Event::HistorySearch => self.history_search(),
+            Event::HistoryHit(id, query) => self.reveal(false, &id, Some(query)),
+            Event::Suggest(n) if self.foreground && self.ready && !self.web.active => {
+                if let Some((method, params)) = self.ui.suggestions.query(n) {
+                    self.request(Request::Suggest(n), method, params);
+                }
+            }
+            Event::Explore if self.foreground && !self.web.active => self.explore(),
+            Event::AttachWorkspace(selection) if self.foreground && !self.web.active => {
+                if self.ui.preview.accepts(&selection) {
+                    self.ui.attachments.workspace(selection);
+                }
+            }
             Event::Preview(path) => self.ui.preview.open(path),
             Event::Diff(text) if self.foreground => self.ui.preview.diff(text),
             Event::UsePlan(text) if self.foreground => self.new_from_plan(text),
@@ -1083,6 +1144,7 @@ impl Client {
                 return;
             }
             Event::Offline => {
+                self.ui.history_search.reset();
                 self.active.browser.reset();
                 self.ui.remote.offline();
                 self.ready = false;
@@ -1095,7 +1157,7 @@ impl Client {
                     .message("Codex disconnected. Reopen this window to reconnect.", true);
             }
             Event::New => self.navigate(None),
-            Event::Reveal(web, id) => self.reveal(web, &id),
+            Event::Reveal(web, id) => self.reveal(web, &id, None),
             Event::Cycle(back) => self.cycle(back),
             Event::Send if self.active.phase == Phase::Running => {
                 self.flow_action(flow::Action::Steer)
@@ -1145,11 +1207,17 @@ impl Client {
                 self.preferences_changed();
             }
             Event::Automatic if self.active.phase == Phase::Idle && self.active.id.is_none() => {
+                if self.foreground {
+                    self.ui.preview.leave_workspace();
+                }
                 self.active.path.clear();
                 self.active.automatic = true;
                 self.ui.project("");
             }
             Event::Folder(p) if self.active.phase == Phase::Idle && self.active.id.is_none() => {
+                if self.foreground {
+                    self.ui.preview.leave_workspace();
+                }
                 self.active.automatic = false;
                 self.active.path = p.display().to_string();
                 self.ui.project(&self.active.path);
@@ -1206,9 +1274,19 @@ impl Client {
     }
     fn response(&mut self, req: Request, v: &Value) {
         match &req {
-            Request::Locate(login, id, epoch) => {
+            Request::Suggest(n) => {
+                if self.foreground {
+                    self.ui.suggestions.response(*n, v);
+                }
+                return;
+            }
+            Request::HistorySearch(n) => {
+                self.ui.history_search.response(*n, v);
+                return;
+            }
+            Request::Locate(login, id, epoch, query) => {
                 if *login == self.login {
-                    self.located(id, *epoch, &v["result"]);
+                    self.located(id, *epoch, &v["result"], query.as_deref());
                 }
                 return;
             }
@@ -1314,7 +1392,7 @@ impl Client {
                 Request::Stop(..) if self.active.turn.is_some() => {
                     self.active.phase = Phase::Running
                 }
-                Request::History(false) => {
+                Request::History(_) => {
                     self.active.receipts.reset_view();
                     self.finish();
                 }
@@ -1326,6 +1404,8 @@ impl Client {
         let r = &v["result"];
         match req {
             Request::Locate(..)
+            | Request::Suggest(..)
+            | Request::HistorySearch(..)
             | Request::Pins(..)
             | Request::Read(..)
             | Request::Manage(_)
@@ -1406,8 +1486,22 @@ impl Client {
                     }
                     self.ui.bottom();
                 }
-                self.active.older = r["nextCursor"].clone();
+                let cursor = &r["nextCursor"];
+                self.active.older = if cursor == &self.active.older {
+                    Value::Null
+                } else {
+                    cursor.clone()
+                };
                 self.finish();
+                if self.foreground
+                    && self
+                        .ui
+                        .find
+                        .load_next(!self.active.older.is_null(), &self.ui.follow)
+                {
+                    self.history(true);
+                    return;
+                }
                 self.viewed();
             }
             Request::Attach => {
@@ -1504,6 +1598,10 @@ impl Client {
         }
     }
     fn notify(&mut self, m: &str, p: &Value) {
+        if m == "skills/changed" {
+            self.ui.suggestions.reset();
+            return;
+        }
         if m == "account/rateLimits/updated" {
             let was_blocked = self.blocked();
             self.ui.usage.update(p);
@@ -1675,11 +1773,25 @@ impl Client {
     fn approval(&mut self, m: &str, id: &Value, p: &Value) {
         let active = self.active.id.is_some()
             && self.active.id.as_deref() == p["threadId"].as_str()
-            && self.active.turn.as_deref() == p["turnId"].as_str()
+            && (self.active.turn.as_deref() == p["turnId"].as_str()
+                || (m == "mcpServer/elicitation/request" && p["turnId"].is_null()))
             && self.active.turn.is_some();
         // The mobile client may own a different thread. Do not send a
         // competing decision on its behalf.
         if !active && self.ui.remote.connected() {
+            return;
+        }
+        if m == "mcpServer/elicitation/request" {
+            if !active
+                || self.active.phase != Phase::Running
+                || self.active.handoff.is_some()
+                || !self.ui.questions.elicit(id, p)
+            {
+                self.server
+                    .send(json!({"id":id,"result":elicitation::cancel()}));
+            } else {
+                Alert::Question.send(self);
+            }
             return;
         }
         if m == "item/tool/requestUserInput" {
