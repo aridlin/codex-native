@@ -360,8 +360,8 @@ fn check(manual: bool) -> Result<String> {
     // Prevent two application instances from racing to replace one another.
     let path = target();
     let lock = File::open(&path).map_err(|_| INSTALL)?;
-    lock.try_lock()
-        .map_err(|_| "Another update is in progress.")?;
+    let _lock =
+        crate::file_lock::FileLock::acquire(lock).map_err(|_| "Another update is in progress.")?;
     if !installed() {
         return Err("Restart to load the updated version.");
     }

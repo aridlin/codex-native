@@ -1,6 +1,7 @@
 //! Workspace browser. All traversal is relative to pinned directory
 //! descriptors. Only explicit Text searches read file contents.
 mod contents;
+mod picks;
 mod tree;
 use crate::{Event, Sender, emit, icons, ui};
 use gtk::{
@@ -23,6 +24,11 @@ use std::{
 const LIMIT: usize = 10_000;
 const INVALID: &str = "Choose a regular file inside this workspace.";
 const CHANGED: &str = "Workspace folder changed. Reopen Files to refresh.";
+
+pub struct Request {
+    pub files: Vec<Selection>,
+    pub reply: futures_channel::oneshot::Sender<Result<usize, String>>,
+}
 // Linux O_PATH and O_NOFOLLOW. The handle can be inspected before any read,
 // so a special file (including a FIFO) cannot block the worker.
 const PATH_ONLY: i32 = 0o10000000;
@@ -113,10 +119,15 @@ impl Selection {
         if !meta.is_file() {
             return Err(INVALID.into());
         }
-        if let Some((_, version)) = self.location
+        if let Some((line, version)) = self.location
             && contents::Version::from(&meta) != version
         {
-            return Err("File changed · refresh search".into());
+            return Err(if line == 0 {
+                "File changed · select again"
+            } else {
+                "File changed · refresh and reselect"
+            }
+            .into());
         }
         let input = File::open(fd(&leaf)).map_err(|e| e.to_string())?;
         Ok((self.path(), input))
@@ -238,6 +249,7 @@ pub struct Browser {
     base: PathBuf,
     dir: RefCell<PathBuf>,
     selected: RefCell<Option<Selection>>,
+    picks: picks::Picks,
     generation: Cell<u64>,
     suffix: RefCell<Option<String>>,
     tx: Sender,
@@ -317,7 +329,9 @@ impl Browser {
         let status = ui::short("");
         status.add_css_class("minor");
         folder.append(&status);
+        let picks = picks::Picks::new(&folder);
         let browser = Rc::new(Self {
+            picks,
             widget,
             folder,
             up,
@@ -438,7 +452,7 @@ impl Browser {
             if let Some(b) = weak.upgrade()
                 && let Some(s) = b.selection()
             {
-                emit(&b.tx, Event::AttachWorkspace(s));
+                b.submit_one(s);
             }
         });
         let weak = Rc::downgrade(&browser);
@@ -470,6 +484,7 @@ impl Browser {
                 }
             }
         });
+        browser.bind_picks();
         browser.scan(PathBuf::new(), false);
         browser
     }
@@ -499,8 +514,7 @@ impl Browser {
         } else {
             format!("{n} of {total} items")
         };
-        self.status.set_text(&format!("{text}{extra}"));
-        self.status.set_tooltip_text(Some(&self.status.text()));
+        self.feedback(&format!("{text}{extra}"), false);
     }
     fn refresh(self: &Rc<Self>) {
         let dir = self.dir.borrow().clone();
@@ -511,6 +525,7 @@ impl Browser {
         self.generation.set(ticket);
         self.suffix.take();
         self.store.remove_all();
+        self.status.remove_css_class("error");
         self.status.set_text(message);
         self.status.set_tooltip_text(None);
         ticket
@@ -665,7 +680,7 @@ impl Browser {
             location: entry.hit.as_ref().map(|h| (h.line, h.version)),
         })
     }
-    fn row(&self, entry: &Entry) -> gtk::Box {
+    fn row(self: &Rc<Self>, entry: &Entry) -> gtk::Box {
         let row = gtk::Box::new(H, 8);
         row.set_tooltip_text(Some(&entry.name));
         row.append(&icons::icon(entry.icon()));
@@ -692,15 +707,63 @@ impl Browser {
             row.add_css_class("folder-row");
             row.append(&icons::icon("go-next-symbolic"));
         } else if let Some(sel) = self.choice(entry) {
+            row.prepend(&self.checkbox(sel.clone()));
             let attach = icon(
                 "mail-attachment-symbolic",
                 "Attach the entire file to this chat",
             );
-            let tx = self.tx.clone();
-            attach.connect_clicked(move |_| emit(&tx, Event::AttachWorkspace(sel.clone())));
+            let weak = Rc::downgrade(self);
+            attach.connect_clicked(move |_| {
+                if let Some(b) = weak.upgrade() {
+                    b.submit_one(sel.clone());
+                }
+            });
             row.append(&attach);
         }
         row
+    }
+    fn submit_one(self: &Rc<Self>, mut file: Selection) {
+        let items = self.picks.items.borrow();
+        if let Some((_, checked)) = items.iter().find(|(_, s)| s.relative == file.relative) {
+            if checked.location.is_none() {
+                self.feedback("Checking file. Try again shortly.", false);
+                return;
+            }
+            file = checked.clone();
+        }
+        self.submit(vec![file]);
+    }
+
+    fn submit(self: &Rc<Self>, files: Vec<Selection>) {
+        if self.picks.busy.replace(true) {
+            return;
+        }
+        self.sync_picks();
+        self.feedback("Reading files…", false);
+        let paths: Vec<_> = files.iter().map(|s| s.relative.clone()).collect();
+        let (reply, result) = futures_channel::oneshot::channel();
+        emit(&self.tx, Event::AttachWorkspace(Request { files, reply }));
+        let weak = Rc::downgrade(self);
+        glib::MainContext::default().spawn_local(async move {
+            let out = result.await;
+            if let Some(b) = weak.upgrade() {
+                b.picks.busy.set(false);
+                let result = out.unwrap_or_else(|_| Err("Draft changed. Try again.".into()));
+                if result.is_ok() {
+                    b.picks
+                        .items
+                        .borrow_mut()
+                        .retain(|(_, s)| !paths.contains(&s.relative));
+                }
+                b.sync_picks();
+                match result {
+                    Ok(0) => b.feedback("Already in draft", false),
+                    Ok(1) => b.feedback("1 file added to draft", false),
+                    Ok(n) => b.feedback(&format!("{n} files added to draft"), false),
+                    Err(message) => b.feedback(&message, true),
+                }
+            }
+        });
     }
     fn activate(self: &Rc<Self>, i: u32) {
         let Some(value) = self.visible.item(i).and_downcast::<glib::BoxedAnyObject>() else {

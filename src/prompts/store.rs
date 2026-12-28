@@ -136,7 +136,8 @@ pub(super) fn save(path: &Path, before: &[Prompt], rows: &[Prompt]) -> Result<()
         return Err(PRIVATE);
     }
     let lock = File::open(dir).map_err(|_| PRIVATE)?;
-    lock.try_lock().map_err(|_| "Library busy. Try again.")?;
+    let _lock =
+        crate::file_lock::FileLock::acquire(lock).map_err(|_| "Library busy. Try again.")?;
     if load(path)? != before {
         return Err(STALE);
     }

@@ -13,7 +13,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-const MAX_FILES: usize = 16;
+pub(crate) const MAX_FILES: usize = 16;
 const MAX_TEXT: u64 = 64 * 1024;
 const MAX_IMAGE: u64 = 20 * 1024 * 1024;
 const MAX_TOTAL: u64 = 40 * 1024 * 1024;
@@ -26,7 +26,7 @@ enum Payload {
     Image,
     Paste(String),
     Text(String),
-    Extracted(String),
+    Extracted(String, document::Pages),
     Local,
 }
 #[derive(Clone, PartialEq)]
@@ -184,7 +184,7 @@ impl File {
         self.name.len()
             + self.path.len()
             + match &self.payload {
-                Payload::Text(s) | Payload::Extracted(s) | Payload::Paste(s) => s.len(),
+                Payload::Text(s) | Payload::Extracted(s, _) | Payload::Paste(s) => s.len(),
                 _ => 0,
             }
     }
@@ -192,20 +192,23 @@ impl File {
     fn kind(&self) -> &'static str {
         match self.payload {
             Payload::Image | Payload::Paste(_) => "IMG",
-            Payload::Text(_) | Payload::Extracted(_) => "TEXT",
+            Payload::Text(_) | Payload::Extracted(..) => "TEXT",
             Payload::Local => "PATH",
             Payload::Skill => "SKILL",
             Payload::App => "APP",
         }
     }
     fn label(&self) -> String {
+        if let Payload::Extracted(_, pages) = &self.payload {
+            return pages.label(&self.name);
+        }
         format!("{}  {}", self.kind(), self.name)
     }
     fn tooltip(&self) -> String {
         let note = match self.payload {
             Payload::Image | Payload::Paste(_) => "Send this image",
             Payload::Text(_) => "Send UTF-8 text with this message",
-            Payload::Extracted(_) => {
+            Payload::Extracted(..) => {
                 "Send reviewed document text. Click to inspect or switch to path only."
             }
             Payload::Local if document::supported(&self.path) => {
@@ -224,8 +227,14 @@ impl File {
             Payload::Image => input.push(json!({"type":"localImage","path":self.path})),
             Payload::Paste(url) => input.push(json!({"type":"image","url":url})),
             payload => {
-                let body = if let Payload::Text(text) | Payload::Extracted(text) = payload {
-                    json!({"name":self.name,"text":text})
+                let body = if let Payload::Text(text) | Payload::Extracted(text, _) = payload {
+                    let mut data = json!({"name":self.name,"text":text});
+                    if let Payload::Extracted(_, pages) = payload
+                        && let Some(s) = pages.selection()
+                    {
+                        data["pages"] = Value::String(s);
+                    }
+                    data
                 } else {
                     json!({"localPath":self.path})
                 };
@@ -264,7 +273,11 @@ pub fn history(content: &Value) -> (String, Vec<String>) {
                     } else if let Some(name) = doc["name"].as_str()
                         && doc["text"].is_string()
                     {
-                        labels.push(format!("TEXT  {name}"));
+                        let pages = doc["pages"]
+                            .as_str()
+                            .and_then(|s| document::Pages::parse(s).ok())
+                            .unwrap_or_default();
+                        labels.push(pages.label(name));
                     } else {
                         break;
                     }
@@ -343,7 +356,6 @@ impl Drop for Draft {
 }
 
 enum Source {
-    Workspace(crate::explorer::Selection),
     Files(Vec<gio::File>),
     Image(gdk::Texture),
     Clipboard(gdk::Clipboard, bool),
@@ -414,9 +426,6 @@ async fn prepare(source: Source) -> Result<Batch, String> {
         src => src,
     };
     let job = match source {
-        Source::Workspace(file) => gio::spawn_blocking(move || {
-            vec![file.open().and_then(|(path, file)| File::read(path, file))]
-        }),
         Source::Files(files) => {
             if files.len() > MAX_FILES {
                 return Err("Select at most 16 files".into());
@@ -437,6 +446,41 @@ async fn prepare(source: Source) -> Result<Batch, String> {
         Source::Clipboard(..) => unreachable!(),
     };
     job.await.map_err(|_| "Attachment could not be read".into())
+}
+
+fn read_workspace(files: Vec<crate::explorer::Selection>) -> Result<Vec<File>, String> {
+    if files.is_empty() || files.len() > MAX_FILES {
+        return Err("Select 1–16 files.".into());
+    }
+    files
+        .into_iter()
+        .map(|selection| {
+            let path = selection.path();
+            selection
+                .open()
+                .and_then(|(path, reader)| File::read(path, reader))
+                .map_err(|e| format!("{} · {e}", filename(&path.to_string_lossy())))
+        })
+        .collect()
+}
+
+// Keep the checked group intact, including when a draft already contains
+// an attachment or the remaining space changes while the worker is reading.
+fn append_workspace(draft: &mut Vec<File>, files: Vec<File>) -> Result<usize, String> {
+    let mut add = Vec::new();
+    for file in files {
+        if !draft.iter().chain(&add).any(|f| f.path == file.path) {
+            add.push(file);
+        }
+    }
+    if draft.len() + add.len() > MAX_FILES
+        || draft.iter().chain(&add).map(|f| f.size).sum::<u64>() > MAX_TOTAL
+    {
+        return Err("Maximum 16 files and 40 MiB per message".into());
+    }
+    let n = add.len();
+    draft.extend(add);
+    Ok(n)
 }
 
 impl Draft {
@@ -828,8 +872,32 @@ impl Attachments {
         });
         Self(draft)
     }
-    pub fn workspace(&self, file: crate::explorer::Selection) {
-        self.0.load(Source::Workspace(file));
+    pub fn workspace(&self, request: crate::explorer::Request) {
+        let draft = self.0.clone();
+        let crate::explorer::Request { files, reply } = request;
+        if !draft.enabled.get() || self.pending() {
+            let _ = reply.send(Err("Composer busy. Try again.".into()));
+            return;
+        }
+        let epoch = draft.epoch.get();
+        draft.loading.set(true);
+        draft.error.take();
+        draft.render();
+        glib::MainContext::default().spawn_local(async move {
+            let batch = gio::spawn_blocking(move || read_workspace(files)).await;
+            if draft.epoch.get() != epoch {
+                return;
+            }
+            draft.loading.set(false);
+            let result = batch
+                .unwrap_or_else(|_| Err("Could not read the selected files.".into()))
+                .and_then(|files| append_workspace(&mut draft.files.borrow_mut(), files));
+            if let Err(e) = &result {
+                draft.error.replace(Some(e.clone()));
+            }
+            draft.render();
+            let _ = reply.send(result);
+        });
     }
     pub fn skill(&self, name: &str, path: &str) -> bool {
         self.tag(name, path, Payload::Skill)
@@ -967,7 +1035,7 @@ impl Attachments {
                 .files
                 .borrow()
                 .iter()
-                .filter(|file| matches!(file.payload, Payload::Extracted(_)))
+                .filter(|file| matches!(file.payload, Payload::Extracted(..)))
                 .filter_map(|file| Some((file.path.clone(), file.version.clone()?)))
                 .collect(),
         )
@@ -981,7 +1049,7 @@ impl Attachments {
                 // Choosing text never grants the browser the original document.
                 !matches!(
                     f.payload,
-                    Payload::Skill | Payload::App | Payload::Extracted(_)
+                    Payload::Skill | Payload::App | Payload::Extracted(..)
                 ) && Path::new(&f.path).is_absolute()
                     && !f.stale
                     && f.current()
@@ -1001,6 +1069,34 @@ impl Attachments {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn workspace_batch_deduplicates_and_fits_as_a_whole() {
+        let file = |n: usize, size| File {
+            name: n.to_string(),
+            path: format!("/workspace/{n}"),
+            payload: Payload::Image,
+            size,
+            version: None,
+            stale: false,
+        };
+        let mut files = vec![file(0, MAX_TOTAL - 2)];
+        assert!(append_workspace(&mut files, vec![file(1, 1), file(2, 2)]).is_err());
+        assert_eq!(files.len(), 1);
+        assert_eq!(
+            append_workspace(
+                &mut files,
+                vec![file(2, 1), file(0, 1), file(2, 1), file(1, 1)]
+            ),
+            Ok(2)
+        );
+        assert_eq!(files[1].name, "2");
+        assert_eq!(files[2].name, "1");
+        let mut files = (0..MAX_FILES - 1).map(|i| file(i, 0)).collect();
+        assert!(append_workspace(&mut files, vec![file(91, 0), file(92, 0)]).is_err());
+        assert_eq!(files.len(), MAX_FILES - 1);
+        assert_eq!(append_workspace(&mut files, vec![file(92, 0)]), Ok(1));
+    }
+
     #[test]
     fn app_tags_are_structured_mentions_and_have_no_file_contents() {
         let tag = File {

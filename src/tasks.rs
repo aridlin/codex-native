@@ -779,6 +779,7 @@ impl Client {
             .switcher
             .sync(menu, running + usize::from(self.console.busy()), drafts);
         self.refresh_board();
+        self.refresh_activity();
         for (row, badge) in self.chats.iter().zip(&self.tasks.badges) {
             let web = inbox::web(row);
             let id = string(&row["id"]);

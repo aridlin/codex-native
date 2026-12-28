@@ -35,17 +35,9 @@ pub struct Recovery {
 }
 struct Store {
     path: PathBuf,
-    _lock: DraftLock,
+    _lock: crate::file_lock::FileLock,
     older: Vec<String>,
     last: Vec<u8>,
-}
-struct DraftLock(File);
-impl Drop for DraftLock {
-    fn drop(&mut self) {
-        // A child between fork and exec can briefly share this descriptor.
-        // Release the lock even if our close isn't the last one.
-        let _ = self.0.unlock();
-    }
 }
 #[derive(Clone, Copy)]
 pub enum Action {
@@ -134,8 +126,7 @@ impl Store {
             .mode(0o600)
             .open(lock_path)
             .map_err(|_| PRIVATE)?;
-        lock.try_lock().map_err(|_| BUSY)?;
-        let lock = DraftLock(lock);
+        let lock = crate::file_lock::FileLock::acquire(lock).map_err(|_| BUSY)?;
         let mut last = vec![];
         let older = if regular(path)? {
             if enable {
@@ -363,7 +354,7 @@ mod tests {
                 .is_none()
         );
         // Hold a duplicate just as a newly forked subprocess would.
-        let inherited = writer._lock.0.try_clone().unwrap();
+        let inherited = writer._lock.duplicate();
         drop(writer);
         assert!(matches!(Store::open(&path, true), Err(STALE)));
         let mut reader = Store::open(&path, false).unwrap().unwrap();

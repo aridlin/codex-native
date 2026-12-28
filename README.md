@@ -156,6 +156,10 @@ Open **Tasks** with **Ctrl Shift K**, `/tasks`, or **Recent → ••• → Ta
 
 ![Tasks with a waiting question, an active chat and an unread result](screenshots/task-overview.png)
 
+Choose **Message** next to a running local Codex turn. **Enter** steers it now, **Ctrl Enter** queues a follow-up and **Shift Enter** starts a new line. This text box leaves both chats’ drafts and attachments alone. If Codex needs a decision, you can queue a message or open the chat to answer. If the turn ends while you type, you can copy your text. It won’t go to the next turn.
+
+![Sending a correction to a running task without switching conversations](screenshots/task-message.png)
+
 To stop a background turn, choose **Stop** beside its title, then **Stop turn**. This pauses its queue and leaves your current chat in place. If that turn ends while you decide, the confirmation expires. A follow-up requires a fresh confirmation.
 
 **Ctrl Shift Q** or `/queue` opens the current chat’s message queue. Select a follow-up to edit, move, remove or send it. While the task runs, **Pause** holds the queue without interrupting the current turn. Adding another follow-up keeps the queue paused. **Resume** allows automatic delivery after the turn succeeds. When the chat is idle, **Start** sends the selected message.
@@ -205,11 +209,13 @@ To silence desktop banners from a single conversation, right-click its row or op
 
 With a verified account and workspace, the preference survives a restart. The client stores empty files with hashed names under `$XDG_STATE_HOME/codex-native/muted`. Otherwise the choice lasts for the session. Muting applies to this client and leaves the server’s read state alone.
 
-Press **Ctrl Shift X** or type `/activity` to see the last 100 alerts in this window. Filter by chat or event, or choose **Questions**, **Permissions** or **Results**. Select a row to open the chat. A question that still needs an answer gets focus. Opening an alert never submits an answer or approves a request.
+Press **Ctrl Shift X** or type `/activity` to see the last 100 alerts in this window. **By chat** shows the newest matching alert and count for each conversation. **Unread** follows the orange markers in Recent. **Issues** collects failures, denied requests, disconnects, blocked goals and usage limits. The **Questions** and **Permissions** filters still find earlier requests after the chat has a result.
+
+Use **Ctrl F** to search by service, title or event. Move with the arrow keys or **Page Up** and **Page Down**, then press **Enter** to open the chat. A question that still needs an answer gets focus. Opening an alert never submits an answer or approves a request.
 
 Activity works even with desktop banners turned off. It clears when you switch accounts or close the window. **Clear list** leaves orange unread markers and pending decisions in place.
 
-![Questions, permissions, a completed task and a failure in Activity](screenshots/alert-history.png)
+![Activity grouped by conversation with the selected chat highlighted](screenshots/grouped-alerts.png)
 
 ### Recover unsent text
 
@@ -528,7 +534,9 @@ The list is a snapshot. Reopen it after loading earlier messages or receiving an
 
 Open **Ctrl Shift E** or **/files** to browse the current folder without leaving the conversation. Filter the list, show hidden files, open a subfolder, preview a file, copy its path or attach it to the draft. The browser is read-only. It scans up to 10,000 entries per directory and skips symbolic links, special files and filenames it cannot safely display. Choose a project or send the first message in **No project** to give the chat a folder.
 
-![Workspace files and a draft with a selected skill](screenshots/files.png)
+Check several files across folders, **Tree** and **Text** searches. Click the selected count to review paths or remove individual files. **Clear** resets the selection. **Attach** adds the group to your draft in selection order. Multiple hits in one file count once. If a selected file changes or the group exceeds the draft limits, the draft stays intact. Refresh and reselect any changed files before retrying.
+
+![Reviewing files from several folders before attaching them](screenshots/pick-files.png)
 
 Choose **Tree** to search nested file names or relative paths under the current folder. Select a result to preview it or use its paperclip to attach it. **Refresh** picks up new files. The index lives in memory and stores names and paths only. Hidden entries are optional. The search skips symbolic links, version-control folders, `node_modules`, `target`, `.venv` and `__pycache__`. Browse into an excluded folder directly to search it.
 
@@ -657,9 +665,11 @@ Drop local files onto the composer, use the picker or paste. Click an attachment
 
 PDF, ODT and DOCX attachments start as **PATH**. Click the chip, choose **Extract text** and review the local result. **Use text** adds the filename and text to your draft. To reverse it, open the chip and select **Path only**. Reviewed text excludes page layout and images. Choosing text does not grant browser upload access to the original document.
 
-![Reviewing locally extracted document text before attaching it](screenshots/document-text.png)
+For a PDF, leave **Pages** blank to extract the whole document or type a selection like `2-4, 7`. Page numbers start at 1. Enter up to eight non-overlapping groups in ascending order. **Edit pages** lets you revise the selection before accepting it. Codex receives the filename, selected page numbers and reviewed text.
 
-Extraction uses `pdftotext` for PDF and `unzip` for Office documents. It accepts files up to 128 MiB, office XML up to 8 MiB and extracted UTF-8 text up to 64 KiB. Scans need a text layer. If the file changes, review the new version before sending.
+![Reviewing extracted PDF pages before choosing Use text](screenshots/pdf-pages.png)
+
+Extraction uses `pdftotext` for PDF, `pdfinfo` to validate selected pages and `unzip` for Office documents. It accepts files up to 128 MiB, office XML up to 8 MiB and extracted UTF-8 text up to 64 KiB. Scans need a text layer. If the file changes, review the new version before sending.
 
 | Chip | What Codex receives |
 | --- | --- |
@@ -724,6 +734,8 @@ cargo clippy --locked --all-targets -- -D warnings
 ```
 
 ### Verification
+
+An isolated Codex app-server with a local model tested steering a background turn, queuing a follow-up and handling unconfirmed delivery. Additional checks covered a turn ending mid-edit, selection during a burst of alerts, multi-file attachment order, changed files and page excerpts from a 55-page PDF. The attachment tests compared the submitted text to the local extraction.
 
 An isolated laptop session tested saved prompts from draft text, editing, search, a delete confirmation, repeated fields, undo, account isolation and a relaunch. The mock server checked the exact text sent after insertion. Image checks compared clipboard pixels and saved bytes for embedded and large local images. Canvas tests exercised Unicode navigation, indentation, commenting, undo and keyboard focus. Git tests used disposable repositories and verified the index and working files separately before and after each hunk selection.
 

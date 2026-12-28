@@ -16,11 +16,13 @@ fn replace(files: &mut [File], i: usize, next: File) -> Result<(), &'static str>
         && document::supported(&old.path)
         && matches!(
             (&old.payload, &next.payload),
-            (Payload::Local, Payload::Extracted(_)) | (Payload::Extracted(_), Payload::Local)
+            (Payload::Local, Payload::Extracted(..))
+                | (Payload::Extracted(..), Payload::Local)
+                | (Payload::Extracted(..), Payload::Extracted(..))
         );
     let valid = if old.stale {
         // A reload cannot opt in to sharing text from a different version.
-        !matches!(next.payload, Payload::Extracted(_))
+        !matches!(next.payload, Payload::Extracted(..))
     } else {
         delivery_change
     };
@@ -94,7 +96,7 @@ impl File {
         name.set_tooltip_text(Some(&self.name));
         let line = gtk::Box::new(H, 8);
         line.append(&name);
-        let extracted = matches!(self.payload, Payload::Extracted(_));
+        let extracted = matches!(self.payload, Payload::Extracted(..));
         if extracted {
             line.append(&ui::label(&format!("{} bytes of text", self.size), "minor"));
         } else if self.version.is_some() || self.size > 0 {
@@ -112,7 +114,7 @@ impl File {
             body.append(&path);
         }
         match &self.payload {
-            Payload::Text(text) | Payload::Extracted(text) if !text.is_empty() => {
+            Payload::Text(text) | Payload::Extracted(text, _) if !text.is_empty() => {
                 let view = gtk::TextView::builder()
                     .editable(false)
                     .wrap_mode(gtk::WrapMode::WordChar)
@@ -138,7 +140,10 @@ impl File {
     fn delivery(&self) -> &'static str {
         match self.payload {
             Payload::Text(_) => "Sends the filename and text with your message.",
-            Payload::Extracted(_) => {
+            Payload::Extracted(_, ref pages) if pages.selection().is_some() => {
+                "Sends this excerpt, page numbers and filename. Images and layout are omitted."
+            }
+            Payload::Extracted(..) => {
                 "Sends only this text and the filename. Images and layout are omitted."
             }
             Payload::Local if document::supported(&self.path) => {
@@ -189,18 +194,27 @@ impl Draft {
             glib::Propagation::Proceed
         });
         win.add_controller(keys);
-        self.sheet(&win, i, None);
+        self.sheet(&win, i, None, None);
         win.present();
     }
 
-    fn sheet(self: &Rc<Self>, win: &gtk::Window, i: usize, candidate: Option<File>) {
+    fn sheet(
+        self: &Rc<Self>,
+        win: &gtk::Window,
+        i: usize,
+        candidate: Option<File>,
+        edit_pages: Option<String>,
+    ) {
         let files = self.files.borrow();
         let Some(original) = files.get(i) else { return };
-        let file = candidate.as_ref().unwrap_or(original);
+        // Keep the approved selection in the draft during editing and review.
+        // Esc or closing this dialog discards only the proposed change.
+        let source = edit_pages.as_ref().map(|_| original.path_only());
+        let file = candidate.as_ref().or(source.as_ref()).unwrap_or(original);
         let body = gtk::Box::new(V, 9);
         body.add_css_class("file-inspect");
         let head = gtk::Box::new(H, 8);
-        let extracted = matches!(file.payload, Payload::Extracted(_));
+        let extracted = matches!(file.payload, Payload::Extracted(..));
         let title = if candidate.is_some() && extracted {
             "REVIEW DOCUMENT"
         } else if candidate.is_some() {
@@ -225,9 +239,70 @@ impl Draft {
         let details = file.details();
         details.add_css_class("file-details");
         body.append(&press::plate(&details, &details, Style::Panel));
+        let owner = self.epoch.get();
+        let mut pages = None;
+        if !file.stale && document::pdf(&file.path) {
+            let controls = gtk::Box::new(H, 10);
+            if let Payload::Extracted(_, selection) = &file.payload {
+                let selected = selection.selection().unwrap_or_default();
+                let description = if selected.is_empty() {
+                    "All pages".to_owned()
+                } else {
+                    format!("Pages  {selected}")
+                };
+                let summary = ui::short(&description);
+                summary.add_css_class("section");
+                summary.set_tooltip_text(Some(&description));
+                controls.append(&summary);
+                let edit = gtk::Button::with_label("Edit pages");
+                edit.add_css_class("page-edit");
+                let weak = Rc::downgrade(self);
+                let window = win.downgrade();
+                edit.connect_clicked(move |b| {
+                    if let Some(d) = weak
+                        .upgrade()
+                        .filter(|d| d.enabled.get() && d.epoch.get() == owner && b.is_mapped())
+                        && let Some(w) = window.upgrade()
+                    {
+                        d.sheet(&w, i, None, Some(selected.clone()));
+                    }
+                });
+                controls.append(&edit);
+                body.append(&controls);
+            } else if candidate.is_none() && matches!(file.payload, Payload::Local) {
+                let label = ui::label("_Pages", "section");
+                label.set_use_underline(true);
+                let entry = gtk::Entry::builder()
+                    .placeholder_text("All pages   ·   e.g. 2-4, 7")
+                    .text(edit_pages.as_deref().unwrap_or_default())
+                    .hexpand(true)
+                    .build();
+                label.set_mnemonic_widget(Some(&entry));
+                entry.set_tooltip_text(Some(
+                    "Leave blank for the whole PDF or enter up to eight ranges in page order.",
+                ));
+                entry.add_css_class("page-range");
+                controls.append(&label);
+                controls.append(&entry);
+                body.append(&controls);
+                pages = Some(entry);
+            }
+        }
         let row = gtk::Box::new(H, 10);
         let note = if file.stale {
             ui::label("File changed or missing. Sending is paused.", "error")
+        } else if edit_pages.is_some() && matches!(original.payload, Payload::Extracted(..)) {
+            ui::label(
+                "Your current text stays attached until you review and accept the new selection.",
+                "minor",
+            )
+        } else if candidate.is_some()
+            && matches!(&file.payload,Payload::Extracted(_,pages) if pages.selection().is_some())
+        {
+            ui::label(
+                "Adds this excerpt, filename and selected page numbers to your draft.",
+                "minor",
+            )
         } else if candidate.is_some() && extracted {
             ui::label(
                 "Adds this text and filename to the draft. Images and layout are omitted.",
@@ -241,7 +316,6 @@ impl Draft {
         note.set_wrap_mode(gtk::pango::WrapMode::WordChar);
         note.set_hexpand(true);
         row.append(&note);
-        let owner = self.epoch.get();
         let weak = Rc::downgrade(self);
         let revert = (!file.stale && extracted && candidate.is_none()).then(|| file.path_only());
         let label = if revert.is_some() {
@@ -251,6 +325,8 @@ impl Draft {
         } else {
             "Use update"
         };
+        let extractable =
+            matches!(file.payload, Payload::Local) && document::supported(&original.path);
         if let Some(next) = candidate.or(revert) {
             let apply = gtk::Button::new();
             let style = if matches!(next.payload, Payload::Local) && extracted {
@@ -278,9 +354,7 @@ impl Draft {
                 }
             });
             row.append(&apply);
-        } else if original.stale
-            || (matches!(original.payload, Payload::Local) && document::supported(&original.path))
-        {
+        } else if original.stale || extractable {
             let reload = gtk::Button::new();
             let version = if original.stale {
                 None
@@ -295,7 +369,34 @@ impl Draft {
             press::key(&reload, &ui::label(label, "action"), Style::Key);
             let path = PathBuf::from(&original.path);
             let window = win.downgrade();
+            if let Some(entry) = &pages {
+                let button = reload.downgrade();
+                entry.connect_activate(move |_| {
+                    if let Some(button) = button
+                        .upgrade()
+                        .filter(|b| b.is_sensitive() && b.is_mapped())
+                    {
+                        button.emit_clicked();
+                    }
+                });
+                reload
+                    .bind_property("sensitive", entry, "sensitive")
+                    .sync_create()
+                    .build();
+            }
             reload.connect_clicked(move |b| {
+                let pages = match pages
+                    .as_ref()
+                    .map(|e| document::Pages::parse(&e.text()))
+                    .transpose()
+                {
+                    Ok(selection) => selection.unwrap_or_default(),
+                    Err(error) => {
+                        note.add_css_class("error");
+                        note.set_text(error);
+                        return;
+                    }
+                };
                 b.set_sensitive(false);
                 let version = version.clone();
                 if version.is_some() {
@@ -311,7 +412,7 @@ impl Draft {
                 );
                 glib::MainContext::default().spawn_local(async move {
                     let result = gio::spawn_blocking(move || match version {
-                        Some(expected) => File::extract(&path, expected),
+                        Some(expected) => File::extract(&path, expected, pages),
                         None => File::reload(&path).map_err(|_| {
                             "Cannot reload this file. Remove it or choose it again.".to_string()
                         }),
@@ -328,7 +429,7 @@ impl Draft {
                     };
                     let Some(w) = window.upgrade() else { return };
                     match result.unwrap_or_else(|_| Err("Cannot read this file.".into())) {
-                        Ok(new) => d.sheet(&w, i, Some(new)),
+                        Ok(new) => d.sheet(&w, i, Some(new), None),
                         Err(error) => {
                             note.add_css_class("error");
                             note.set_text(&error);
@@ -341,6 +442,10 @@ impl Draft {
         }
         body.append(&row);
         win.set_child(Some(&press::plate(&body, &body, Style::Paper)));
+        // Shrink the tall review sheet back to the page picker on Edit.
+        if edit_pages.is_some() {
+            win.set_default_size(win.width().max(540), 1);
+        }
         close.grab_focus();
     }
 }
@@ -359,8 +464,42 @@ mod tests {
     fn extracted(from: &File, text: &str) -> File {
         let mut next = from.path_only();
         next.size = text.len() as u64;
-        next.payload = Payload::Extracted(text.to_owned());
+        next.payload = Payload::Extracted(text.to_owned(), document::Pages::default());
         next
+    }
+
+    #[test]
+    fn selected_pages_replace_the_previous_review_without_sending_the_path() {
+        let path = fixture().with_extension("pdf");
+        fs::write(&path, "%PDF-1.6").unwrap();
+        let mut files = vec![File::load(path.clone()).unwrap()];
+        let full = extracted(&files[0], "old excerpt");
+        replace(&mut files, 0, full).unwrap();
+        let mut selected = files[0].path_only();
+        let body = "Wrocław\n\nMonth 4";
+        selected.size = body.len() as u64;
+        selected.payload =
+            Payload::Extracted(body.into(), document::Pages::parse("2-3, 5").unwrap());
+        replace(&mut files, 0, selected).unwrap();
+        let mut input = vec![json!({"type":"text","text":"Read","text_elements":[]})];
+        files[0].add(&mut input);
+        let prompt = input[0]["text"].as_str().unwrap();
+        let raw = prompt
+            .strip_prefix("Read")
+            .unwrap()
+            .strip_prefix(START)
+            .unwrap()
+            .strip_suffix(END)
+            .unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(raw).unwrap(),
+            json!({"name":"sample.pdf","text":body,"pages":"2-3, 5"})
+        );
+        assert_eq!(
+            history(&Value::Array(input)),
+            ("Read".into(), vec!["TEXT  sample.pdf · pp. 2-3, 5".into()])
+        );
+        fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]

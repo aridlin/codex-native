@@ -11,3 +11,8 @@ button.attach-button:hover,button.attach-button:focus-visible {background:#86ee7
 .file-inspect .error {font-size:12px;}
 .file-details {margin:15px 20px 18px 14px;}
 .file-details .file-contents,.file-details .file-contents text {font-size:13px;color:#f4f1d9;background:#031c10;}
+.file-inspect entry.page-range {border:1px solid #489756; background:#031c10; padding:4px 8px; min-height:24px; color:#f4f1d9;}
+.file-inspect entry.page-range:focus-within {border-color:#86ee76;}
+.file-inspect entry.page-range placeholder {color:#abcbab; opacity:1;}
+.file-inspect .page-edit {color:#86ee76; border:1px solid #216c41; padding:4px 9px;}
+.file-inspect .page-edit:hover,.file-inspect .page-edit:focus-visible {color:#031c10; background:#86ee76;}

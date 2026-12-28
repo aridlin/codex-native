@@ -230,6 +230,10 @@ button.task-entry.task-waiting .section {color:#ffe5a0;}
 button.task-entry.unread-task {background:#382617; border-left-color:#ffa35d;}
 button.task-entry.unread-task:hover,button.task-entry.unread-task:focus-visible {background:#57371e;}
 button.task-interrupt {border:1px solid #754632; color:#ff9281;}
+button.task-contact {border:1px solid #489756; color:#86ee76; background:#092c1a;}
+button.task-contact:hover,button.task-contact:focus-visible {background:#155835;}
+button.task-contact:disabled,button.task-interrupt:disabled {opacity:0.55;}
+.task-recipient {padding:2px 6px; border-left:3px solid #86ee76; background:#103922;}
 button.task-interrupt:hover,button.task-interrupt:focus-visible {background:#57371e;}
 button.usage-tab {padding:4px 14px; border:1px solid #216c41;}
 button.usage-tab.current {background:#86ee76; color:#031c10; font-weight:700;}

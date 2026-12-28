@@ -192,6 +192,22 @@ struct Draft {
     references: Vec<crate::suggestions::Reference>,
 }
 impl Draft {
+    // A task message has its own editor. Never capture the chat's current
+    // prompt, mentions, attachments or upload permissions for this action.
+    fn plain(id: u64, text: String, browser: bool) -> Self {
+        Self {
+            id,
+            text,
+            browser,
+            labels: Vec::new(),
+            paths: Vec::new(),
+            versions: Vec::new(),
+            sources: Default::default(),
+            files: server::steer("", "", "")["input"].take(),
+            references: Vec::new(),
+        }
+    }
+
     fn capture(c: &Client, id: u64) -> Result<Self, &'static str> {
         let a = &c.ui.attachments;
         let paths = a.paths();
@@ -342,6 +358,10 @@ pub struct State {
     editing: Option<u64>,
 }
 impl State {
+    pub fn sending(&self) -> bool {
+        self.pending.is_some() || self.queued_steer.is_some()
+    }
+
     pub fn count(&self, thread: &str) -> usize {
         self.queue(thread).map_or(0, |q| q.jobs.len())
     }
@@ -534,8 +554,7 @@ impl Client {
     fn flow_ready(&self) -> bool {
         self.flow_busy()
             && !self.blocked()
-            && self.active.flow.pending.is_none()
-            && self.active.flow.queued_steer.is_none()
+            && !self.active.flow.sending()
             && self.ui.attachments.ready()
             && (!self.ui.attachments.is_empty() || !content(&self.ui.prompt).trim().is_empty())
     }
@@ -701,19 +720,61 @@ impl Client {
         }
     }
     fn can_steer_queued(&self) -> bool {
-        self.foreground
-            && self.flow_busy()
+        self.foreground && self.can_message_turn()
+    }
+    fn can_message_turn(&self) -> bool {
+        self.flow_busy()
             && self.active.code_review.is_none()
             && !self.blocked()
-            && self.active.flow.pending.is_none()
-            && self.active.flow.queued_steer.is_none()
+            && !self.active.flow.sending()
             && self.active.flow.editing.is_none()
             && self.active.flow.launch.is_none()
     }
+
+    // Called after the Tasks panel checks page, thread and turn. The total
+    // must be measured before with_hidden swaps out the foreground page.
+    pub(crate) fn task_message(
+        &mut self,
+        text: String,
+        queue: bool,
+        window_bytes: usize,
+    ) -> Result<crate::board::Delivery, &'static str> {
+        use crate::board::Delivery;
+        if !self.can_message_turn() || !self.server.connected() {
+            return Err("Turn unavailable. Check this chat before sending.");
+        }
+        if !queue && (self.ui.questions.count() > 0 || self.active.reviews.counts().0 > 0) {
+            return Err("A decision is waiting. Open the chat or queue a follow-up.");
+        }
+        if text.trim().is_empty() || commands::parse(&text).is_some() {
+            return Err("Enter a message. Use slash commands in the chat.");
+        }
+        let (Some(thread), Some(turn)) = (self.active.id.clone(), self.active.turn.clone()) else {
+            return Err("This turn has ended.");
+        };
+        if window_bytes.saturating_add(text.len()) > 128 * 1024 * 1024 {
+            return Err(FULL);
+        }
+        self.serial += 1;
+        let job = self.serial;
+        let draft = Draft::plain(job, text, self.ui.browser.is_active());
+        self.active.flow.enqueue(thread.clone(), draft);
+        if queue {
+            return Ok(Delivery::Queued(self.active.flow.armed(&thread)));
+        }
+        // Keep a copy in the queue until an exact echo or response confirms
+        // the steer. Uncertain delivery pauses the queue for manual review.
+        self.deliver_job(thread, turn, job);
+        Ok(Delivery::Sending(self.serial))
+    }
+
     fn steer_queued(&mut self, thread: String, turn: String, job: u64) {
         if !self.can_steer_queued() || self.active.turn.as_ref() != Some(&turn) {
             return;
         }
+        self.deliver_job(thread, turn, job);
+    }
+    fn deliver_job(&mut self, thread: String, turn: String, job: u64) {
         let Some(draft) = self
             .active
             .flow
@@ -813,6 +874,7 @@ impl Client {
     }
     fn settle_queued_steer(&mut self, token: u64, delivered_to: Option<&str>) -> bool {
         if let Some(result) = self.active.flow.settle(token, delivered_to) {
+            self.board.delivered(token, result.is_ok());
             if matches!(self.pending.get(&token), Some(Request::Flow(n)) if *n == token) {
                 self.pending.remove(&token);
                 self.tasks.requests.remove(&token);
@@ -1020,6 +1082,15 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tasks_message_is_only_the_typed_text() {
+        let text = "Select the sample\nŁódź";
+        let draft = Draft::plain(42, text.into(), true);
+        assert_eq!(draft.input(), server::steer("other", "turn", text)["input"]);
+        assert_eq!(draft.size(), text.len());
+        assert!(draft.paths.is_empty() && draft.labels.is_empty() && draft.valid());
+    }
+
     fn draft(id: u64) -> Draft {
         Draft {
             id,

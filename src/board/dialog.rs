@@ -1,4 +1,5 @@
-use super::{Action, Row, Target};
+mod message;
+use super::{Action, Delivery, Row, Target};
 use crate::{
     Client, Event, Sender, emit, icons,
     press::{self, Style},
@@ -29,6 +30,7 @@ struct Inner {
     confirm: gtk::Box,
     caption: gtk::Label,
     pending: RefCell<Option<Target>>,
+    message: message::Editor,
     note: gtk::Label,
 }
 impl Drop for Panel {
@@ -92,7 +94,7 @@ impl Panel {
         rows.set_margin_end(7);
         let scroll = gtk::ScrolledWindow::builder()
             .vexpand(true)
-            .min_content_height(120)
+            .min_content_height(176)
             .hscrollbar_policy(gtk::PolicyType::Never)
             .child(&rows)
             .build();
@@ -108,6 +110,8 @@ impl Panel {
         confirm.append(&stop);
         confirm.set_visible(false);
         body.append(&confirm);
+        let message = message::Editor::new();
+        body.append(&message.root);
         let note = ui::short(NOTE);
         note.add_css_class("minor");
         note.add_css_class("task-footnote");
@@ -130,8 +134,10 @@ impl Panel {
             confirm,
             caption,
             pending: RefCell::default(),
+            message,
             note,
         });
+        message::connect(&p);
         let weak = Rc::downgrade(&p);
         cancel.connect_clicked(move |_| {
             if let Some(p) = weak.upgrade() {
@@ -183,7 +189,9 @@ impl Panel {
             if k == gdk::Key::Escape
                 && let Some(p) = weak.upgrade()
             {
-                if p.confirm.is_visible() {
+                if p.message.active() {
+                    p.cancel_message();
+                } else if p.confirm.is_visible() {
                     p.reset();
                     p.search.grab_focus();
                 } else {
@@ -223,6 +231,7 @@ impl Panel {
         }
         p.items.replace(Some(rows));
         p.render();
+        p.update_message();
     }
 }
 impl Inner {
@@ -308,6 +317,26 @@ impl Inner {
         });
         line.append(&open);
         if let Some(target) = row.target.clone() {
+            if row.message {
+                let button = gtk::Button::with_label(if row.activity.sending {
+                    "Sending"
+                } else {
+                    "Message"
+                });
+                button.set_sensitive(!row.activity.sending);
+                button.add_css_class("task-contact");
+                button.set_valign(gtk::Align::Center);
+                button.set_tooltip_text(Some("Steer this turn or queue a follow-up"));
+                let weak = Rc::downgrade(self);
+                let contact = target.clone();
+                let title = row.name.clone();
+                button.connect_clicked(move |_| {
+                    if let Some(p) = weak.upgrade() {
+                        p.begin_message(contact.clone(), &title);
+                    }
+                });
+                line.append(&button);
+            }
             let stop = gtk::Button::with_label("Stop");
             stop.add_css_class("task-interrupt");
             stop.set_valign(gtk::Align::Center);

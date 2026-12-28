@@ -17,6 +17,16 @@ impl State {
     pub fn close(&mut self) {
         self.panel.take();
     }
+    pub fn delivered(&self, token: u64, ok: bool) {
+        if let Some(p) = &self.panel {
+            p.delivered(token, ok);
+        }
+    }
+}
+
+pub(crate) enum Delivery {
+    Queued(bool),
+    Sending(u64),
 }
 
 pub enum Action {
@@ -24,6 +34,7 @@ pub enum Action {
     Close(u64),
     Visit(u64, bool, String),
     Interrupt(u64, Target),
+    Message(u64, Target, String, bool),
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -42,6 +53,7 @@ struct Activity {
     paused: bool,
     interrupted: bool,
     busy: bool,
+    sending: bool,
 }
 
 impl Activity {
@@ -90,6 +102,9 @@ impl Activity {
         if self.deferred > 0 {
             info.push(format!("{} deferred", self.deferred));
         }
+        if self.sending {
+            info.push("Sending…".into());
+        }
         if self.queued > 0 {
             info.push(format!(
                 "{} queued{}",
@@ -111,6 +126,7 @@ struct Row {
     activity: Activity,
     unread: bool,
     target: Option<Target>,
+    message: bool,
 }
 impl Row {
     fn rank(&self) -> u8 {
@@ -174,6 +190,7 @@ impl Client {
                 paused: queued > 0 && !task.flow.armed(id),
                 interrupted: task.interrupted,
                 busy: task.phase != Phase::Idle || task.goal.running(),
+                sending: task.flow.sending(),
             };
             let unread = self.active.receipts.unread(false, id);
             let mut details = activity.details();
@@ -209,6 +226,11 @@ impl Client {
                 activity,
                 unread,
                 target: target(task),
+                message: !task.incoming
+                    && !task.compacting
+                    && task.code_review.is_none()
+                    && task.handoff.is_none()
+                    && task.turn.is_some(),
             });
         }
         // Only include history already loaded by this account. Never scan
@@ -227,6 +249,7 @@ impl Client {
                         activity: Activity::default(),
                         unread: true,
                         target: None,
+                        message: false,
                     });
                 }
             }
@@ -267,6 +290,35 @@ impl Client {
                     self.ui.questions.focus();
                 }
             }
+            Action::Message(g, requested, text, queue) if current(g) => {
+                if !self
+                    .board
+                    .panel
+                    .as_ref()
+                    .is_some_and(|p| p.submitting(&requested))
+                {
+                    return;
+                }
+                let total = self
+                    .active
+                    .flow
+                    .bytes(None)
+                    .saturating_add(self.other_queue_bytes());
+                let mut result = Err("That turn ended or changed. Nothing was sent.");
+                let submit = |c: &mut Client| {
+                    if target(&c.active).as_ref() == Some(&requested) {
+                        result = c.task_message(text, queue, total);
+                    }
+                };
+                if self.active.tx.page == requested.page {
+                    submit(self);
+                } else {
+                    self.with_hidden(requested.page, submit);
+                }
+                if let Some(panel) = &self.board.panel {
+                    panel.submitted(result);
+                }
+            }
             Action::Interrupt(g, requested) if current(g) && self.ready => {
                 // A confirmation can outlive a turn or even its entire page.
                 // Never reinterpret it as permission to stop the next turn.
@@ -300,6 +352,7 @@ mod tests {
             activity,
             unread,
             target: None,
+            message: false,
         }
     }
 

@@ -111,7 +111,7 @@ fn update(path: &Path, change: Change<'_>) -> Result<(), ()> {
     if lock.metadata().map_err(|_| ())?.mode() & 0o077 != 0 {
         return Err(());
     }
-    lock.try_lock().map_err(|_| ())?;
+    let _lock = crate::file_lock::FileLock::acquire(lock).map_err(|_| ())?;
     let old = read(path)?;
     let next = match change {
         Change::Enable if old.is_none() => Value::Null,
@@ -276,7 +276,14 @@ mod tests {
         assert_eq!(read(&path).unwrap().unwrap()["last"], v.encode().unwrap());
         update(&path, Change::Archived("demo_thread-1")).unwrap();
         assert!(read(&path).unwrap().unwrap()["last"].is_null());
+        // Simulate a helper inheriting the directory while another window
+        // has it locked. The helper must never extend the critical section.
+        let held = crate::file_lock::FileLock::acquire(File::open(&dir).unwrap()).unwrap();
+        let inherited = held.duplicate();
+        assert!(update(&path, Change::Disable).is_err());
+        drop(held);
         update(&path, Change::Disable).unwrap();
+        drop(inherited);
         update(&path, Change::Remember(&v)).unwrap();
         assert!(!path.exists());
         fs::remove_dir(dir).unwrap();

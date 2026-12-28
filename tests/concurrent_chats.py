@@ -507,6 +507,31 @@ def exercise(app, screen, home):
 
     key("Right", "Alt_L")
     type_text("paused")
+    # Beta is current. Steer Alpha's running follow-up from the second
+    # row without using either chat's unsent draft as the message.
+    key("k", ("Control_L", "Shift_L"))
+    tasks = wait(lambda: window("Tasks"), "task overview")
+    tasks.set_input_focus(X.RevertToParent, X.CurrentTime)
+    screen.sync()
+    time.sleep(0.35)
+    point = screen.screen().root.translate_coords(tasks, 540, 190)
+    xtest.fake_input(screen, X.MotionNotify, x=point.x, y=point.y)
+    for event in (X.ButtonPress, X.ButtonRelease):
+        xtest.fake_input(screen, event, 1)
+    screen.sync()
+    time.sleep(0.35)
+    assert tasks.get_geometry().height <= 565
+    type_text("check")
+    key("Return", "Shift_L")
+    type_text("this")
+    key("Return")
+    background = expect("turn/steer", 1)
+    assert background["threadId"] == "alpha" and background["expectedTurnId"] == "follow"
+    assert background["input"] == [dict(type="text", text="check\nthis", text_elements=[])]
+    key("Escape")
+    wait(lambda: not window("Tasks"), "task overview close")
+    main.set_input_focus(X.RevertToParent, X.CurrentTime)
+    screen.sync()
     key("Return", "Control_L")
     key("Tab")  # Attach
     key("Tab")  # Model is available during regular local turns
@@ -515,12 +540,12 @@ def exercise(app, screen, home):
     assert expect("turn/interrupt", 2) == {"threadId": "beta", "turnId": "second"}
     key("Tab", "Control_L")
     key("Return")  # Alpha's private draft must still be there
-    steer = expect("turn/steer", 1)
+    steer = expect("turn/steer", 2)
     assert (steer["threadId"], steer["expectedTurnId"], steer["input"][0]["text"]) == (
         "alpha", "follow", "private")
     assert [(p["threadId"], p["input"][0]["text"]) for p in seen("turn/start")] == [
         ("limited", "metered"), ("alpha", "first"), ("beta", "second"), ("alpha", "follow")]
-    assert len(seen("turn/interrupt")) == 2 and len(seen("turn/steer")) == 1
+    assert len(seen("turn/interrupt")) == 2 and len(seen("turn/steer")) == 2
     key("Tab", "Control_L")
     key("Tab", "Shift_L")  # Start in Beta's paused queue
     key("space")

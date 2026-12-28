@@ -41,6 +41,7 @@ mod chat;
 mod chat_export;
 mod commands;
 mod connection;
+mod file_lock;
 mod find;
 mod flow;
 mod icons;
@@ -130,7 +131,7 @@ enum Event {
     ChatFiles,
     Sections(sections::Action),
     Export(export::Action),
-    AttachWorkspace(explorer::Selection),
+    AttachWorkspace(explorer::Request),
     HistorySearch,
     HistoryHit(String, String),
     Suggest(u64),
@@ -1388,7 +1389,7 @@ impl Client {
             }
             Event::Explore if self.foreground && !self.web.active => self.explore(),
             Event::AttachWorkspace(selection) if self.foreground && !self.web.active => {
-                if self.ui.preview.accepts(&selection) {
+                if selection.files.iter().all(|s| self.ui.preview.accepts(s)) {
                     self.ui.attachments.workspace(selection);
                 }
             }
