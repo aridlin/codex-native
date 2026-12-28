@@ -28,6 +28,7 @@ mod catalog;
 mod chat;
 mod chat_export;
 mod commands;
+mod connection;
 mod find;
 mod flow;
 mod icons;
@@ -107,7 +108,14 @@ enum Event {
     Manage(management::Action),
     Flow(flow::Action),
     Preferences,
-    RemoteConflict,
+    RemoteConflict(u64),
+    Reconnect,
+    ConnectTimeout(u64),
+    Reload,
+    Acknowledge,
+    FocusAnswer,
+    Drafts,
+    RestoreDraft(drafts::Target),
     Answer(Value, Value),
     Reserve(Option<usage::Reserve>),
     BudgetSettings(u64, u32, Option<usage::Reserve>, Option<u64>, u32),
@@ -117,8 +125,8 @@ enum Event {
     BrowserToggle,
     BrowserDone(browser::Call, Value),
     Remote(remote::Action),
-    Rpc(Value),
-    Offline,
+    Rpc(u64, Value),
+    Offline(u64),
     New,
     Send,
     RunCommand(&'static str),
@@ -190,6 +198,7 @@ enum Request {
     Models,
     List(u64, bool),
     History(bool),
+    Reload,
     HistorySearch(u64),
     Suggest(u64),
     Attach,
@@ -212,6 +221,7 @@ enum Phase {
     Stopping,
 }
 struct Conversation {
+    interrupted: bool,
     goal: goal::State,
     terminals: terminals::State,
     tools: tools::State,
@@ -250,6 +260,7 @@ impl Conversation {
         log.context(None, &tx);
         let path = String::new();
         Self {
+            interrupted: false,
             goal: goal::State::default(),
             terminals: Default::default(),
             tools: Default::default(),
@@ -309,7 +320,7 @@ struct Client {
     settings: budget::Settings,
 }
 impl Client {
-    fn new(ui: Ui, tx: Sender, server: Server) -> Self {
+    fn new(ui: Ui, tx: Sender) -> Self {
         let timer = tx.clone();
         let mut ticks = 0;
         glib::timeout_add_seconds_local(15, move || {
@@ -331,7 +342,7 @@ impl Client {
             tasks: Default::default(),
             ui,
             prefs,
-            server,
+            server: Server::default(),
             serial: 0,
             pending: HashMap::new(),
             latest: 0,
@@ -351,11 +362,16 @@ impl Client {
             browser_threads: HashSet::new(),
             settings: budget::Settings::load(),
         };
-        c.request(Request::Init, "initialize", server::hello());
+        c.connect(true);
         c.sync();
         c
     }
     fn request(&mut self, req: Request, method: &str, params: Value) {
+        if !self.server.connected()
+            || (!self.ready && !matches!(req, Request::Init | Request::Account(_)))
+        {
+            return;
+        }
         self.serial += 1;
         if req.local() {
             self.tasks.requests.insert(self.serial, self.active.tx.page);
@@ -409,6 +425,13 @@ impl Client {
         let available = self.ready && idle;
         let u = &self.ui;
         let enabled = !self.web.active;
+        if self.ready {
+            u.connection.status(
+                enabled && self.active.interrupted,
+                self.active.id.is_some(),
+                idle,
+            );
+        }
         self.goal_sync();
         let s = &self.settings;
         let b = &self.active.budget;
@@ -482,6 +505,7 @@ impl Client {
         }
     }
     fn reset(&mut self) {
+        self.active.interrupted = false;
         self.active.review_roots.clear();
         self.active.code_review = None;
         self.active.goal.reset();
@@ -604,6 +628,10 @@ impl Client {
                     self.ui.prompt.buffer().set_text("");
                     emit(&self.active.tx, Event::New);
                 }
+            }
+            Command::Drafts => {
+                self.ui.prompt.buffer().set_text("");
+                self.show_drafts();
             }
             Command::Files => {
                 self.ui.prompt.buffer().set_text("");
@@ -862,6 +890,7 @@ impl Client {
         if self.active.phase != Phase::Starting || id.is_empty() {
             return;
         }
+        self.active.interrupted = false;
         self.active.turn = Some(id.into());
         self.active.phase = Phase::Running;
         self.ui.show_chat(true);
@@ -1147,9 +1176,16 @@ impl Client {
             Event::BlankCanvas => self.ui.preview.reopen(),
             Event::UsageTick(full) if full || self.uses_reserve() => self.usage_read(),
             Event::Manage(a) => self.manage(a),
+            Event::Drafts => self.show_drafts(),
+            Event::RestoreDraft(target) => self.open_draft(target),
             Event::Flow(a) => self.flow_action(a),
             Event::Preferences => self.preferences_changed(),
-            Event::RemoteConflict => self.ui.remote.conflict(),
+            Event::RemoteConflict(_) => self.ui.remote.conflict(),
+            Event::FocusAnswer => {
+                if self.foreground && self.ui.questions.focus() {
+                    self.ui.dismiss_drawer();
+                }
+            }
             Event::Answer(id, result)
                 if self.active.phase == Phase::Running && self.ui.questions.resolve(&id) =>
             {
@@ -1271,22 +1307,15 @@ impl Client {
                 }
                 return;
             }
-            Event::Offline => {
-                self.active.goal.reset();
-                self.active.terminals.reset();
-                self.active.tools.reset();
-                self.ui.history_search.reset();
-                self.active.browser.reset();
-                self.ui.remote.offline();
-                self.ready = false;
-                self.ui.usage.unavailable();
-                self.ui.account.set_tooltip_text(None);
-                self.index_serial += 1;
-                self.finish();
-                self.ui.account.set_text("Offline");
-                self.ui
-                    .message("Codex disconnected. Reopen this window to reconnect.", true);
+            Event::Offline(_) => {
+                self.disconnected("Codex disconnected. Unsent drafts are still here.")
             }
+            Event::Reconnect => self.connect(false),
+            Event::ConnectTimeout(_) if !self.ready => {
+                self.disconnected("Codex did not respond. Check the backend and retry.")
+            }
+            Event::Reload => self.reload_interrupted(),
+            Event::Acknowledge => self.active.interrupted = false,
             Event::New => self.navigate(None),
             Event::Reveal(web, id) => self.reveal(web, &id, None),
             Event::Cycle(back) => self.cycle(back),
@@ -1333,6 +1362,7 @@ impl Client {
             }
             Event::Action => self.send(),
             Event::Search => self.list(false),
+            Event::Refresh if !self.ready => self.connect(false),
             Event::Refresh => {
                 self.list(false);
                 self.usage_read();
@@ -1406,7 +1436,7 @@ impl Client {
                 }
                 self.draw_reviews();
             }
-            Event::Rpc(mut v) => {
+            Event::Rpc(_, mut v) => {
                 if let Some(method) = v["method"].as_str() {
                     if !v["id"].is_null() {
                         self.approval(method, &v["id"], &v["params"]);
@@ -1420,13 +1450,14 @@ impl Client {
                 } else if let Some(id) = v["id"].as_u64()
                     && let Some(req) = self.pending.remove(&id)
                 {
-                    if let Request::History(more) = req
+                    if matches!(req, Request::History(_) | Request::Reload)
                         && let Some(data) = v
                             .get_mut("result")
                             .and_then(|r| r.get_mut("data"))
                             .and_then(Value::as_array_mut)
+                        && (!matches!(req, Request::Reload) || connection::saved_turns(data))
                     {
-                        if !more {
+                        if !matches!(req, Request::History(true)) {
                             self.active.review_roots.clear();
                         }
                         code_review::restore(&mut self.active.review_roots, data);
@@ -1439,6 +1470,16 @@ impl Client {
         self.sync();
     }
     fn response(&mut self, req: Request, v: &Value) {
+        if matches!(req, Request::Init | Request::Account(_))
+            && !self.ready
+            && (!v["error"].is_null()
+                || !v["result"].is_object()
+                || (matches!(req, Request::Account(_))
+                    && !connection::verified(&self.identity, &v["result"])))
+        {
+            self.disconnected("Could not verify this Codex session. Check your sign-in and retry.");
+            return;
+        }
         if let Request::Terminals(op) = req {
             return self.terminals_reply(op, v);
         }
@@ -1567,7 +1608,7 @@ impl Client {
                 Request::Stop(..) if self.active.turn.is_some() => {
                     self.active.phase = Phase::Running
                 }
-                Request::History(_) => {
+                Request::History(_) | Request::Reload => {
                     self.active.receipts.reset_view();
                     self.finish();
                 }
@@ -1595,17 +1636,19 @@ impl Client {
                 unreachable!()
             }
             Request::Init => {
-                self.ready = true;
                 self.server
                     .send(json!({"method":"initialized","params":{}}));
                 self.account_read();
-                self.list(false);
-                self.request(Request::Models, "model/list", json!({}));
             }
             Request::Account(_) => {
-                if tasks::different_account(&self.identity, r) {
+                let connecting = !self.ready;
+                let changed = tasks::different_account(&self.identity, r);
+                if changed {
                     self.change_account();
-                    self.list(false);
+                }
+                if connecting {
+                    self.ready = true;
+                    self.ui.remote.online();
                 }
                 self.ui.remote.account(r);
                 self.ui.usage.plan(string(&r["account"]["planType"]));
@@ -1620,6 +1663,13 @@ impl Client {
                     _ => "Local Codex",
                 };
                 self.ui.account.set_text(name);
+                if connecting || changed {
+                    self.list(false);
+                    self.request(Request::Models, "model/list", json!({}));
+                }
+                if connecting {
+                    self.connected(changed);
+                }
             }
             Request::Models => {
                 self.models = items(&r["data"])
@@ -1642,7 +1692,24 @@ impl Client {
                 self.render_list();
                 self.viewed();
             }
-            Request::History(more) => {
+            Request::History(_) | Request::Reload => {
+                let more = matches!(req, Request::History(true));
+                if matches!(req, Request::Reload) {
+                    if !connection::saved_turns(items(&r["data"])) {
+                        self.active.receipts.reset_view();
+                        self.finish();
+                        self.ui
+                            .message("No saved turns available. Kept the current messages.", true);
+                        return;
+                    }
+                    self.active.interrupted = false;
+                    self.active.log.reset();
+                    self.active.log.bind_thread(&self.active.id);
+                    self.active
+                        .log
+                        .context(Some(&self.active.path), &self.active.tx);
+                    self.active.older = Value::Null;
+                }
                 self.ui.recall.history(items(&r["data"]), more);
                 if items(&r["data"])
                     .iter()
@@ -1945,6 +2012,7 @@ impl Client {
                 }
             }
             "item/completed" => {
+                self.flow_delivery(i);
                 if self
                     .active
                     .code_review
@@ -2256,28 +2324,20 @@ fn main() -> glib::ExitCode {
         ui.window.connect_destroy(move |_| {
             emit(&close, Event::Close);
         });
-        match Server::spawn(tx.channel.clone()) {
-            Ok(server) => {
-                let mut c = Client::new(ui, tx, server);
-                glib::MainContext::default().spawn_local(async move {
-                    let mut last_frame = std::time::Instant::now();
-                    while let Some(e) = rx.next().await {
-                        if matches!(e, Event::Close) {
-                            break;
-                        }
-                        c.dispatch(e);
-                        if last_frame.elapsed() >= std::time::Duration::from_millis(6) {
-                            glib::timeout_future(std::time::Duration::from_millis(1)).await;
-                            last_frame = std::time::Instant::now();
-                        }
-                    }
-                });
+        let mut c = Client::new(ui, tx);
+        glib::MainContext::default().spawn_local(async move {
+            let mut last_frame = std::time::Instant::now();
+            while let Some(e) = rx.next().await {
+                if matches!(e, Event::Close) {
+                    break;
+                }
+                c.dispatch(e);
+                if last_frame.elapsed() >= std::time::Duration::from_millis(6) {
+                    glib::timeout_future(std::time::Duration::from_millis(1)).await;
+                    last_frame = std::time::Instant::now();
+                }
             }
-            Err(e) => {
-                ui.message(&format!("Could not start Codex. {e}"), true);
-                ui.account.set_text("Offline");
-            }
-        }
+        });
     });
     app.run()
 }

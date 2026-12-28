@@ -219,7 +219,8 @@ impl Client {
     }
     pub fn viewed(&mut self) {
         let web = self.web.active;
-        if !self.ui.window.is_active()
+        if (!web && !self.ready)
+            || !self.ui.window.is_active()
             || !self.ui.panel.is_mapped()
             || !self.ui.follow.following()
             || self.active.phase == crate::Phase::Loading

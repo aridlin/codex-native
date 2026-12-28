@@ -1,7 +1,9 @@
 //! Session-only drafts shared by the composer pages. A parked message has
 //! one owner. Restoring moves it into the live editor and consumes its slot.
+mod list;
 use crate::{Client, Phase, attachments, budget, chat, ui, usage};
 use gtk::prelude::*;
+pub use list::Target;
 use serde_json::{Value, json};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
@@ -10,7 +12,7 @@ const MAX_HELD: usize = 128 * 1024 * 1024;
 #[derive(Clone, Default)]
 pub struct Drafts(Rc<RefCell<HashMap<Key, Saved>>>);
 
-#[derive(Hash, PartialEq, Eq)]
+#[derive(Clone, Hash, PartialEq, Eq)]
 struct Key(bool, Option<String>);
 impl Key {
     fn current(c: &Client) -> Self {
@@ -41,7 +43,9 @@ struct Saved {
     setup: Option<NewChat>,
     // The server omits a fork before its first turn from thread/list until
     // the first send. Keep its display name and folder with the unsent draft.
-    empty_thread: Option<(String, String)>,
+    empty_thread: bool,
+    name: String,
+    cwd: String,
 }
 impl Saved {
     fn content(&self) -> bool {
@@ -86,6 +90,9 @@ impl Drafts {
             .get(&Key(web, id.map(str::to_owned)))
             .is_some_and(Saved::content)
     }
+    pub fn count(&self) -> usize {
+        self.0.borrow().values().filter(|s| s.content()).count()
+    }
     pub fn live(c: &Client) -> bool {
         c.ui.prompt.buffer().char_count() != 0
             || !c.ui.attachments.is_empty()
@@ -103,10 +110,8 @@ impl Drafts {
                 let Key(false, Some(id)) = key else {
                     return None;
                 };
-                let (name, cwd) = saved.empty_thread.as_ref()?;
-                saved
-                    .content()
-                    .then(|| json!({"id":id, "name":name, "cwd":cwd}))
+                (saved.empty_thread && saved.content())
+                    .then(|| json!({"id":id, "name":saved.name, "cwd":saved.cwd}))
             })
             .collect()
     }
@@ -167,8 +172,9 @@ impl Drafts {
             plan: !key.0 && c.ui.plan.is_active(),
             proposal: c.active.proposal.clone(),
             setup,
-            empty_thread: Self::empty_thread(c)
-                .then(|| (c.ui.title.text().into(), c.active.path.clone())),
+            empty_thread: Self::empty_thread(c),
+            name: c.ui.title.text().into(),
+            cwd: c.active.path.clone(),
         };
         replace_editor(&c.ui.prompt, "", 0, 0);
         if saved.content() || saved.plan || saved.setup.is_some() {
@@ -264,7 +270,9 @@ mod tests {
                 key,
                 Saved {
                     text: "private".into(),
-                    empty_thread: Some(("Alternate".into(), "/project".into())),
+                    empty_thread: true,
+                    name: "Alternate".into(),
+                    cwd: "/project".into(),
                     ..Saved::default()
                 },
             );

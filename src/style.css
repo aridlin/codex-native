@@ -180,3 +180,8 @@ button.goal-switch:hover,button.goal-switch:focus-visible {background:#155835;co
 button.goal-card {background:#0b3522; border-left:3px solid #86ee76; margin:9px 22px 10px 8px; padding:9px 12px;}
 button.goal-card .press-icon {color:#86ee76;}
 button.goal-card:hover,button.goal-card:focus-visible {background:#12432a; color:#f4f1d9;}
+.connection {background:#382617; margin:0 20px 6px; border-left:3px solid #ffa35d; padding:3px 8px;}
+.connection .title {color:#ffb36b;font-size:13px;}
+.connection button {min-height:20px; padding:3px 8px; border:1px solid #a3693c;}
+.connection button:hover,.connection button:focus-visible {background:#ffa35d;color:#031c10;}
+.connection button label {font-size:13px;font-weight:700;}

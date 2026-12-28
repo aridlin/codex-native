@@ -18,6 +18,7 @@ pub enum Alert {
     GoalLimit,
     Question,
     Approval,
+    Disconnected,
     Done,
     Failed,
     Limit,
@@ -51,6 +52,11 @@ impl Alert {
                 "Review the request in Codex Native.",
             ),
             Self::Done => ("results", "Task completed", "Your reply is ready."),
+            Self::Disconnected => (
+                "results",
+                "Codex disconnected",
+                "Open the interrupted chat to reconnect and check its saved messages.",
+            ),
             Self::Failed => (
                 "results",
                 "Task failed",

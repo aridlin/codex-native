@@ -509,7 +509,19 @@ impl Remote {
         self.name.set_text("");
         self.clear_pair();
         self.render();
-        self.message("Restart the client to reconnect to Codex.", true);
+        self.message(
+            "Close this panel and reconnect to Codex with Ctrl+Shift+L.",
+            true,
+        );
+    }
+    pub fn online(&mut self) {
+        if self.host == Host::Offline {
+            // The new process has no ephemeral host. Reload preferences for
+            // its verified owner before asking it to enable phone access.
+            self.signed = false;
+            self.host = Host::Unknown;
+            self.message("", false);
+        }
     }
 
     pub fn status(&mut self, params: &Value) {

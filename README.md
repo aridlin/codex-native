@@ -35,6 +35,9 @@ Click the green project strip before sending to work in a particular folder. Use
 | --- | --- |
 | New chat | Ctrl N |
 | Cycle through open Codex tasks | Ctrl Tab or Ctrl Shift Tab |
+| Find an unsent draft | Ctrl Shift D or `/drafts` |
+| Focus a question | Ctrl Shift A |
+| Reconnect when offline | Ctrl Shift L |
 | Filter Codex and ChatGPT titles | Ctrl K |
 | Search Codex messages across chats | Ctrl Shift F |
 | Find in this chat | Ctrl F, Enter or F3 for next, Shift Enter or Shift F3 for previous, Esc to close |
@@ -67,14 +70,20 @@ Start a task, press **Ctrl N**, and send another request while the first one run
 ![Two running tasks with a third completed chat marked orange](screenshots/tasks.png)
 
 - [**Other chats**](screenshots/switcher.png) in the title bar lists background tasks. The count button works with the sidebar folded away. Select a task or use **Ctrl Tab**. **Answer** means a question is waiting. **Review** means a decision is available.
-- **Drafts** stay in memory while this window is open. Switch conversations or change products in New chat to put aside the text, selection, attachments and Plan choice. Return to restore them. The client checks local attachments for changes before sending. Parked drafts share a 128 MiB limit. Switching accounts or quitting discards them.
+- [**Unsent drafts**](screenshots/drafts.png) lists the Codex and ChatGPT drafts in this window. Press **Ctrl Shift D** or use the menu beside Recent. Select a row to restore the text, selection, attachments and Plan choice without sending anything. The client checks local attachments for changes before sending. Parked drafts share a 128 MiB limit in memory. The window warns before you quit with unsent work. Switching accounts or quitting discards drafts.
 - **Prompt history** lets you reuse your text from this chat. Press ↑ in an empty composer or Alt ↑ with a draft. Browse with Alt ↑ and Alt ↓. Esc restores the draft and its selection until you edit the recalled text. Recall uses up to 100 loaded prompts per chat within 1 MiB. It neither resends a message nor reattaches old files.
 - **Pin** a Codex or ChatGPT conversation from its ⋮ menu or by right-clicking. Pinned conversations appear above Recent and still follow search. With a known ChatGPT user and workspace, the client stores Codex IDs and hashed ChatGPT IDs under `$XDG_STATE_HOME/codex-native/pins`. Otherwise pins last for this session. A pinned ChatGPT conversation needs a matching title source.
-- **Steer** sends a change of direction to the running Codex turn. **Queue** saves a separate follow-up until that turn succeeds. Select the queued text to edit it, use the arrows to reorder it, or remove it. Stop, a failure, or either usage limit pauses automatic sending. Use **Start** to resume. Queued work belongs to this window and disappears when you close it.
+- **Steer** sends a change of direction to the running Codex turn. **Queue** saves a separate follow-up until that turn succeeds. Select the queued text to edit it, use the arrows to reorder it, or remove it. [**Steer now**](screenshots/steer.png) sends just the selected follow-up to the current turn and leaves your composer draft alone. If delivery is uncertain, check the chat before retrying. Stop, an unconfirmed steer, a failure or either usage limit pauses automatic sending. Use **Start** to resume. Queued work belongs to this window and disappears when you close it.
 - **Right-click** a Codex row or open its ⋮ menu to rename it, archive it, or copy its ID and available paths. Use the archive icon beside Recent to find and restore archived conversations. Finish active work and send or clear any draft before archiving.
 - **Branch into new chat** copies an idle Codex conversation through the server. Give the branch a name, then continue from its saved history. It opens read-only with Browser off. Branching sends no prompt and leaves drafts in the original chat. Both chats share the same folder and files.
 - **Orange rows** flag unread results. Bring the conversation into view and return to the latest message to clear the marker. When available, Codex supplies revisioned read state. A local marker for other completions contains no message text.
-- **Settings → App** controls notifications for questions, manual approvals, completed tasks, failures and limits. Background-only mode still alerts you about other chats while this window has focus. Notifications omit prompts, commands and filenames. Click an alert to open its conversation, even if a search hides the row. This requires an open client and a Linux notification service that supports actions. Window focus also depends on the compositor.
+- **Settings → App** controls notifications for questions, manual approvals, completed tasks, failures, disconnects during work and limits. Background-only mode still alerts you about other chats while this window has focus. Notifications omit prompts, commands and filenames. Click an alert to open its conversation, even if a search hides the row. This requires an open client and a Linux notification service that supports actions. Window focus also depends on the compositor.
+
+### Recover from a disconnect
+
+If the local Codex process exits, use **Reconnect** or **Ctrl Shift L**. The client starts a fresh process and checks the account before fetching history. It keeps drafts for the same account, drops stale approval requests and pauses the queue. It never automatically repeats an interrupted request.
+
+In an [interrupted chat](screenshots/reconnect.png), choose **Reload messages** to replace the transcript with saved turns. An empty or failed reload keeps the current messages. The × keeps the current view. Check what finished before sending a new message or restarting a queue. If the task had no saved ID, check Recent first.
 
 ### Edit or branch from a message
 
@@ -119,6 +128,7 @@ Type `/` at the start of an idle Codex message. Filter by typing more letters. C
 | `/status` | Inspect the folder, model, reasoning, permissions, token counts, account allowance and chat limits |
 | `/diff` | Open the most recent available patch in the loaded conversation |
 | `/files` | Browse the current chat folder |
+| `/drafts` | Open the list of unsent drafts |
 | `/skills` | Choose an enabled Codex skill for this message |
 | `/mcp` | Search MCP servers and their tools |
 | `/apps` | Browse installed apps and mention one in a draft |
@@ -132,9 +142,13 @@ Type `/` at the start of an idle Codex message. Filter by typing more letters. C
 
 The status dialog separates total chat tokens from the last model call. It shows live readings from this page when supplied by the server. A reopened chat may have no reading until its next turn.
 
-Codex questions appear above the composer. Select a suggestion or type your own answer for each question. **Answer** submits the choices together. **Skip** returns no answers. Required questions wait for a decision. Untouched optional questions time out after 30 seconds. Interacting with an answer cancels that timer. The question form leaves the composer draft alone. Use the official sign-in screen for credentials.
+Codex questions appear above the composer. Press **Ctrl Shift A** to focus the answer field. Click a suggestion, use **Alt 1–9** or type your own response. For grouped questions, use the arrows or **Alt ← / →** to review earlier answers. Enter in the field advances and submits on the last page when every answer is ready. **Send all** submits the group together. **Skip all** returns no answers.
+
+Required questions wait for a decision. Untouched optional questions time out after 30 seconds. Interacting with an answer cancels that timer. The question form leaves the composer draft alone. Use the official sign-in screen for credentials.
 
 ![Plan mode with a selected answer](screenshots/questions.png)
+
+![Reviewing three answers in a compact Plan chat](screenshots/grouped-questions.png)
 
 Connected MCP tools can ask for text, numbers, yes or no, or one or more choices. Check the server name and the filled fields before choosing **Accept**. Only **Accept** sends the values. **Decline** and **Cancel** return a decision without answers. An untouched form cancels after 30 seconds. Once you edit it, the timer allows five minutes of inactivity. Unsupported forms, URL requests and detected credential requests are canceled. Never enter secrets into a tool form.
 
@@ -310,7 +324,7 @@ cargo clippy --locked --all-targets -- -D warnings
 
 The screenshots were captured from GTK on private offscreen Xvfb displays with synthetic chats, example documents and sample usage data. Tests cover the Dither Press masks, message parsing, attachments, chat budgets, automatic update validation and other client behavior. The GUI checks include a right-edge drag, all three stop modes, choice submission, text entry and file previews. The bundled Codex app server was also exercised with a temporary profile and a local model fixture for Plan and Default questions, token updates, attachments, project instructions, browser calls and delayed approvals.
 
-The [keyboard-driven integration test](tests/README.md) runs against an isolated GTK window and a synthetic backend. It checks concurrent tasks, background budget stops, queue handling, question routing, draft restoration, status, branching, file mentions and skills. Separate checks used the installed Codex app server and a local model for concurrent turns, branching, plan handoff, command execution, two-file edits, message search, skill loading and MCP form responses. The progress checklist was exercised with synthetic events. A private notification service exercised filtered history, late clicks and unread receipts.
+The [integration tests](tests/README.md) run against isolated GTK windows and synthetic backends. They check concurrent tasks, background budget stops, queue handling, question routing, draft restoration, status, branching, file mentions, skills, disconnects, unread revisions and account changes. Separate checks used the installed Codex app server and a local model for interrupted sessions, grouped questions, steering queued messages and attachments, concurrent turns, branching, plan handoff, command execution, two-file edits, message search, skill loading and MCP form responses. The progress checklist was exercised with synthetic events. A private notification service exercised filtered history, late clicks, approval requests, disconnects and unread receipts.
 
 Goal checks with the installed backend and a local model covered automatic turns, reopening without starting work, pausing, resuming, clearing and both goal and local chat limits. The keyboard test also simulates a second automatic turn starting while the client requests a pause. Separate offscreen checks covered prompt recall across chats, table search and file previews.
 

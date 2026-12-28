@@ -12,6 +12,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("/review", "Ask Codex for a code review"),
     ("/diff", "Inspect the last patch"),
     ("/files", "Browse the chat folder"),
+    ("/drafts", "Return to an unsent message"),
     ("/skills", "Choose an installed skill"),
     ("/mcp", "Browse servers and tools"),
     ("/apps", "Mention a connected app"),
@@ -271,7 +272,7 @@ mod tests {
     #[test]
     fn only_a_command_prefix_shows_suggestions() {
         assert_eq!(choices("/").len(), COMMANDS.len());
-        assert_eq!(choices("/d").len(), 2);
+        assert_eq!(choices("/d").len(), 3);
         for (idx, (name, _)) in COMMANDS.iter().enumerate() {
             assert_eq!(choices(name), vec![idx]);
             assert!(crate::commands::parse(name).is_some());

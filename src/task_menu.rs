@@ -19,7 +19,7 @@ pub struct Switcher {
     rows: gtk::Box,
     items: RefCell<Vec<Item>>,
     tx: Sender,
-    running: Rc<Cell<usize>>,
+    protected: Rc<Cell<(usize, usize)>>,
 }
 impl Switcher {
     pub fn new(window: &gtk::ApplicationWindow, tx: &Sender) -> Self {
@@ -44,20 +44,21 @@ impl Switcher {
         button.set_popover(Some(&pop));
         // Closing the window also closes the only server transport. Protect
         // unseen work, including any queued follow-ups, from accidental exit.
-        let running = Rc::new(Cell::new(0));
-        let active = running.clone();
+        let protected = Rc::new(Cell::new((0usize, 0usize)));
+        let active = protected.clone();
         let pending = Rc::new(Cell::new(false));
         let approved = Rc::new(Cell::new(false));
         window.connect_close_request(move |win| {
-            if active.get() == 0 || approved.replace(false) {
+            let (work,drafts)=active.get();
+            if approved.replace(false) || (work==0 && drafts==0) {
                 return glib::Propagation::Proceed;
             }
             if pending.replace(true) {
                 return glib::Propagation::Stop;
             }
             let query = gtk::AlertDialog::builder()
-                .message("Quit with unfinished work?")
-                .detail("Quitting ends local tasks and discards drafts and queued messages in all chats.")
+                .message(if work>0 {"Quit with unfinished work?"}else{"Discard unsent drafts?"})
+                .detail(if work>0 {"Quitting ends local tasks and discards drafts and queued messages in all chats."}else{"Drafts last only for this window. Choose Keep working and press Ctrl+Shift+D to see them."})
                 .buttons(["Keep working", "Quit"])
                 .cancel_button(0)
                 .default_button(0)
@@ -79,11 +80,11 @@ impl Switcher {
             rows,
             items: RefCell::default(),
             tx: tx.clone(),
-            running,
+            protected,
         }
     }
-    pub fn sync(&self, items: Vec<Item>, running: usize) {
-        self.running.set(running);
+    pub fn sync(&self, items: Vec<Item>, running: usize, drafts: usize) {
+        self.protected.set((running, drafts));
         if *self.items.borrow() == items {
             return;
         }

@@ -200,7 +200,7 @@ impl Client {
         }
         if !self.ready {
             self.ui
-                .message("Codex is offline. Reopen this window to reconnect.", true);
+                .message("Codex is offline. Reconnect with Ctrl+Shift+L.", true);
             return;
         }
         let Some(thread) = self.active.id.clone() else {

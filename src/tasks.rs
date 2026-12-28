@@ -47,6 +47,7 @@ impl Request {
                 | Self::StartReview
                 | Self::Compact
                 | Self::History(_)
+                | Self::Reload
                 | Self::Flow(_)
                 | Self::Stop(..)
                 | Self::Steer { .. }
@@ -58,6 +59,7 @@ impl Conversation {
     fn retain(&self, page: &ui::Page) -> bool {
         self.id.is_some()
             && (self.phase != Phase::Idle
+                || self.interrupted
                 || self.goal.retain()
                 || self.id.as_ref().is_some_and(|id| self.flow.queued(id))
                 || page.approvals.property::<bool>("visible")
@@ -74,6 +76,8 @@ impl Conversation {
             "GOAL"
         } else if matches!(self.phase, Phase::Running | Phase::Starting) {
             "RUNNING"
+        } else if self.interrupted {
+            "CHECK"
         } else if self.id.as_ref().is_some_and(|s| self.flow.queued(s)) {
             "QUEUED"
         } else if page.prompt.buffer().char_count() != 0 || !page.attachments.is_empty() {
@@ -91,6 +95,9 @@ impl Hidden {
 impl Client {
     pub fn has_background_task(&self, id: &str) -> bool {
         self.tasks.by_thread(id).is_some()
+    }
+    pub fn other_pages(&self) -> impl Iterator<Item = (&Conversation, &ui::Page)> {
+        self.tasks.pages.values().map(|h| (&h.task, &h.page))
     }
     pub fn has_other_work(&self, id: &str) -> bool {
         self.tasks.by_thread(id).is_some() || self.drafts.has(false, Some(id))
@@ -282,7 +289,19 @@ impl Client {
         owner
     }
     pub fn dispatch(&mut self, e: Event) {
-        if let Event::Rpc(v) = &e
+        match &e {
+            Event::Rpc(epoch, _)
+            | Event::RemoteConflict(epoch)
+            | Event::Offline(epoch)
+            | Event::ConnectTimeout(epoch)
+                if !self.server.current(*epoch) =>
+            {
+                return;
+            }
+            Event::Rpc(_, v) if !self.ready && !v["method"].is_null() => return,
+            _ => {}
+        }
+        if let Event::Rpc(_, v) = &e
             && matches!(string(&v["method"]), "turn/started" | "turn/completed")
             && !self.tasks.retired_reviews.is_empty()
         {
@@ -306,7 +325,7 @@ impl Client {
                 return;
             }
         }
-        if let Event::Rpc(v) = &e
+        if let Event::Rpc(_, v) = &e
             && v["method"].is_null()
             && let Some(rpc) = v["id"].as_u64()
             && let Some(thread) = self.tasks.retired_turns.remove(&rpc)
@@ -327,24 +346,11 @@ impl Client {
         }
         let (page, e) = match e {
             Event::From(key, e) => (Some(key), *e),
-            Event::Rpc(ref v) => (self.request_owner(v), e),
-            Event::Offline => {
-                for key in self.tasks.pages.keys().copied().collect::<Vec<_>>() {
-                    self.with_hidden(key, |c| {
-                        c.active.goal.reset();
-                        c.active.terminals.reset();
-                        c.active.tools.reset();
-                        c.active.browser.reset();
-                        c.finish();
-                        c.ui.message("Codex disconnected.", true);
-                    });
-                }
-                (None, e)
-            }
+            Event::Rpc(_, ref v) => (self.request_owner(v), e),
             _ => (None, e),
         };
         let update = match &e {
-            Event::Rpc(v) => {
+            Event::Rpc(_, v) => {
                 !v["id"].is_null()
                     || matches!(
                         string(&v["method"]),
@@ -376,6 +382,21 @@ impl Client {
         }
     }
 
+    pub fn discard_transport_requests(&mut self) {
+        self.tasks.navigation += 1;
+        self.tasks.requests.clear();
+        self.tasks.server_requests.clear();
+        self.tasks.retired_turns.clear();
+        self.tasks.retired_reviews.clear();
+        self.tasks.reveal_pending = None;
+        self.pending.clear();
+    }
+    pub fn each_page(&mut self, f: fn(&mut Self)) {
+        for key in self.tasks.pages.keys().copied().collect::<Vec<_>>() {
+            self.with_hidden(key, f);
+        }
+        f(self);
+    }
     // Idle chats use lightweight snapshots. Retain the entire page only when
     // work can still arrive or an interactive request needs the user's input.
     fn parkable(&self) -> bool {
@@ -426,9 +447,14 @@ impl Client {
         self.tasks.navigation += 1;
         let web = row.as_ref().is_some_and(inbox::web);
         let id = row.as_ref().and_then(|r| r["id"].as_str());
-        if !web && id.is_some() && !self.ready {
+        if !web
+            && !self.ready
+            && id.is_some_and(|id| {
+                self.tasks.by_thread(id).is_none() && self.active.id.as_deref() != Some(id)
+            })
+        {
             self.ui
-                .message("Codex is offline. Reopen this window to reconnect.", true);
+                .message("Reconnect to load saved messages  ·  Ctrl+Shift+L", true);
             self.reselect();
             return;
         }
@@ -654,7 +680,17 @@ impl Client {
                 })
             })
             .collect();
-        self.ui.switcher.sync(menu, running);
+        let drafts = self.drafts.count()
+            + usize::from(crate::drafts::Drafts::live(self))
+            + self
+                .other_pages()
+                .filter(|(task, page)| {
+                    !page.attachments.is_empty()
+                        || page.prompt.buffer().char_count() > 0
+                        || task.proposal.is_some()
+                })
+                .count();
+        self.ui.switcher.sync(menu, running, drafts);
         for (row, badge) in self.chats.iter().zip(&self.tasks.badges) {
             let web = inbox::web(row);
             let id = string(&row["id"]);
@@ -671,7 +707,7 @@ impl Client {
             };
             if badge.text().as_str() != state {
                 badge.set_text(state);
-                if matches!(state, "ANSWER" | "REVIEW") {
+                if matches!(state, "ANSWER" | "REVIEW" | "CHECK") {
                     badge.add_css_class("waiting");
                 } else {
                     badge.remove_css_class("waiting");

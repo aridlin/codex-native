@@ -9,13 +9,32 @@ use std::thread;
 
 const DESKTOP: &str = "/usr/lib/chatgpt/resources/codex";
 
-pub struct Server {
+struct Transport {
     child: Child,
     out: mpsc::Sender<Value>,
 }
 
+// Reader and writer threads can outlive a closed connection. Each event
+// carries the generation of its own child process, including EOF and stderr.
+#[derive(Default)]
+pub struct Server {
+    transport: Option<Transport>,
+    generation: u64,
+}
+
 impl Server {
-    pub fn spawn(events: UnboundedSender<Event>) -> std::io::Result<Self> {
+    pub fn connected(&self) -> bool {
+        self.transport.is_some()
+    }
+    pub fn current(&self, generation: u64) -> bool {
+        self.connected() && generation == self.generation
+    }
+    pub fn disconnect(&mut self) {
+        self.transport = None;
+    }
+    pub fn connect(&mut self, events: UnboundedSender<Event>) -> std::io::Result<u64> {
+        self.generation += 1;
+        let generation = self.generation;
         let bin = std::env::var_os("CODEX_NATIVE_BIN").unwrap_or_else(|| {
             if Path::new(DESKTOP).is_file() {
                 DESKTOP.into()
@@ -39,7 +58,9 @@ impl Server {
             for line in BufReader::new(stderr).lines().map_while(Result::ok) {
                 if line.contains("Remote app server already online")
                     && line.contains("409")
-                    && notices.unbounded_send(Event::RemoteConflict).is_err()
+                    && notices
+                        .unbounded_send(Event::RemoteConflict(generation))
+                        .is_err()
                 {
                     break;
                 }
@@ -48,12 +69,14 @@ impl Server {
         let mut stdin = child.stdin.take().unwrap();
         let stdout = child.stdout.take().unwrap();
         let (out, rx) = mpsc::channel::<Value>();
+        let write_errors = events.clone();
         thread::spawn(move || {
             for msg in rx {
                 if writeln!(stdin, "{msg}")
                     .and_then(|_| stdin.flush())
                     .is_err()
                 {
+                    let _ = write_errors.unbounded_send(Event::Offline(generation));
                     break;
                 }
             }
@@ -61,21 +84,24 @@ impl Server {
         thread::spawn(move || {
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
                 if let Ok(msg) = serde_json::from_str::<Value>(&line)
-                    && events.unbounded_send(Event::Rpc(msg)).is_err()
+                    && events.unbounded_send(Event::Rpc(generation, msg)).is_err()
                 {
                     return;
                 }
             }
-            let _ = events.unbounded_send(Event::Offline);
+            let _ = events.unbounded_send(Event::Offline(generation));
         });
-        Ok(Self { child, out })
+        self.transport = Some(Transport { child, out });
+        Ok(generation)
     }
     pub fn send(&self, msg: Value) {
-        let _ = self.out.send(msg);
+        if let Some(t) = &self.transport {
+            let _ = t.out.send(msg);
+        }
     }
 }
 
-impl Drop for Server {
+impl Drop for Transport {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();

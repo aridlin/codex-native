@@ -512,7 +512,7 @@ impl Client {
             return;
         }
         if !self.ready {
-            state.sync("Codex is offline. Reopen this window to reconnect.");
+            state.sync("Codex is offline. Reconnect with Ctrl+Shift+L.");
             return;
         }
         let n = self.serial + 1;

@@ -10,6 +10,7 @@ use std::{cell::Cell, path::PathBuf, rc::Rc};
 type Layout = Rc<dyn Fn(i32, i32)>;
 
 pub struct Ui {
+    pub connection: crate::connection::Banner,
     pub window: gtk::ApplicationWindow,
     pub switcher: crate::task_menu::Switcher,
     pub list: gtk::ListBox,
@@ -279,6 +280,8 @@ impl Ui {
         handle.set_child(Some(&plate(&header, &header, Style::Header)));
         window.set_titlebar(Some(&handle));
         let body = gtk::Box::new(V, 0);
+        let connection = crate::connection::Banner::new(tx);
+        body.append(&connection.row);
         let root = gtk::Overlay::new();
         root.set_vexpand(true);
         root.add_css_class("workspace");
@@ -325,7 +328,7 @@ impl Ui {
         let dots = gtk::MenuButton::new();
         dots.set_label("•••");
         dots.add_css_class("dots");
-        dots.set_tooltip_text(Some("ChatGPT history and import"));
+        dots.set_tooltip_text(Some("Drafts and ChatGPT history"));
         let menu = gtk::Popover::new();
         let options = gtk::Box::new(V, 4);
         options.add_css_class("sources");
@@ -339,6 +342,16 @@ impl Ui {
         forget.set_visible(false);
         options.append(&import);
         options.append(&forget);
+        let drafts = gtk::Button::with_label("Drafts  ·  Ctrl Shift D");
+        let pop = menu.downgrade();
+        let t = tx.clone();
+        drafts.connect_clicked(move |_| {
+            if let Some(pop) = pop.upgrade() {
+                pop.popdown()
+            }
+            emit(&t, Event::Drafts);
+        });
+        options.append(&drafts);
         menu.set_child(Some(&options));
         dots.set_popover(Some(&menu));
         recent.append(&dots);
@@ -486,6 +499,9 @@ impl Ui {
             if mods.contains(gdk::ModifierType::CONTROL_MASK) {
                 match k {
                     gdk::Key::n => emit(&keys, Event::New),
+                    gdk::Key::D if mods.contains(gdk::ModifierType::SHIFT_MASK) => {
+                        emit(&keys, Event::Drafts)
+                    }
                     gdk::Key::Tab | gdk::Key::ISO_Left_Tab => emit(
                         &keys,
                         Event::Cycle(mods.contains(gdk::ModifierType::SHIFT_MASK)),
@@ -499,6 +515,12 @@ impl Ui {
                     }
                     gdk::Key::T if mods.contains(gdk::ModifierType::SHIFT_MASK) => {
                         emit(&keys, Event::Terminals(crate::terminals::Action::Open))
+                    }
+                    gdk::Key::L if mods.contains(gdk::ModifierType::SHIFT_MASK) => {
+                        emit(&keys, Event::Reconnect)
+                    }
+                    gdk::Key::A if mods.contains(gdk::ModifierType::SHIFT_MASK) => {
+                        emit(&keys, Event::FocusAnswer)
                     }
                     gdk::Key::M if mods.contains(gdk::ModifierType::SHIFT_MASK) => emit(
                         &keys,
@@ -535,6 +557,7 @@ impl Ui {
             }
         });
         let ui = Self {
+            connection,
             window,
             switcher,
             list,

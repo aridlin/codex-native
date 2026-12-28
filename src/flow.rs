@@ -1,6 +1,7 @@
 //! Follow-ups belong to their original thread. The server immediately drains its
 //! own queue even after failures, before the client can apply usage limits.
-//! Keep these jobs in this window and use the normal checked turn/start path.
+//! Keep these jobs in this window. Start via the normal checked turn/start
+//! path or explicitly steer one job into the current local turn.
 use crate::{
     Client, Event, Phase, Request, Sender, commands, emit,
     press::{self, Style},
@@ -9,7 +10,7 @@ use crate::{
 };
 use gtk::{Orientation::Horizontal, glib, prelude::*};
 use serde_json::{Value, json};
-use std::{collections::HashMap, os::unix::fs::MetadataExt, path::Path};
+use std::{cell::RefCell, collections::HashMap, os::unix::fs::MetadataExt, path::Path, rc::Rc};
 
 pub enum Action {
     Steer,
@@ -22,6 +23,8 @@ pub enum Action {
     Edited(u64, Option<String>),
     Remove,
     Start,
+    SteerQueued(u64, String),
+    SteeringExpired(u64),
 }
 
 pub struct Controls {
@@ -37,6 +40,8 @@ pub struct Controls {
     preview: gtk::Button,
     summary: gtk::Label,
     start: gtk::Button,
+    now: gtk::Button,
+    target: Rc<RefCell<Option<(u64, String)>>>,
 }
 fn button(tx: &Sender, b: gtk::Button, tip: &str, action: fn() -> Action) -> gtk::Button {
     b.set_tooltip_text(Some(tip));
@@ -101,8 +106,24 @@ impl Controls {
             || Action::Start,
         );
         start.add_css_class("section");
+        // A click can be delivered after a turn finishes or a different
+        // queued message becomes selected. Bind both identities at click.
+        let target = Rc::new(RefCell::new(None));
+        let current = target.clone();
+        let sender = tx.clone();
+        let now = gtk::Button::with_label("STEER NOW");
+        now.add_css_class("section");
+        now.set_tooltip_text(Some(
+            "Send only this queued message into the current turn. Keep the composer draft.",
+        ));
+        now.set_focus_on_click(false);
+        now.connect_clicked(move |_| {
+            if let Some((id, turn)) = current.take() {
+                emit(&sender, Event::Flow(Action::SteerQueued(id, turn)));
+            }
+        });
         for b in [
-            &previous, &next, &preview, &earlier, &later, &remove, &start,
+            &previous, &next, &preview, &earlier, &later, &remove, &start, &now,
         ] {
             strip.append(b);
         }
@@ -121,6 +142,8 @@ impl Controls {
             preview,
             summary,
             start,
+            now,
+            target,
         }
     }
 }
@@ -183,10 +206,12 @@ impl Draft {
         })
     }
     fn valid(&self) -> bool {
-        self.paths
-            .iter()
-            .zip(&self.versions)
-            .all(|(p, v)| version(p).as_ref() == Some(v))
+        self.paths.len() == self.versions.len()
+            && self
+                .paths
+                .iter()
+                .zip(&self.versions)
+                .all(|(p, v)| version(p).as_ref() == Some(v))
     }
     fn input(&self) -> Value {
         let mut input = self.files.clone();
@@ -251,6 +276,28 @@ struct Pending {
     turn: String,
     draft: Draft,
 }
+struct QueuedSteer {
+    thread: String,
+    turn: String,
+    job: u64,
+    token: u64,
+}
+impl QueuedSteer {
+    fn client_id(&self) -> String {
+        // A retry can use the same job in the same turn. Correlate each
+        // attempt independently so a late echo cannot confirm a new request.
+        format!("native-{}-{}", self.turn, self.token)
+    }
+    fn confirms(&self, thread: Option<&str>, turn: Option<&str>, item: &Value) -> bool {
+        thread == Some(self.thread.as_str())
+            && turn == Some(self.turn.as_str())
+            && matches!(
+                item["type"].as_str(),
+                Some("userMessage" | "steeringUserMessage")
+            )
+            && item["clientId"] == self.client_id()
+    }
+}
 #[derive(Default)]
 struct Queue {
     jobs: Vec<Draft>,
@@ -280,6 +327,7 @@ pub struct State {
     armed: Option<String>,
     pub launch: Option<u64>,
     pending: Option<Pending>,
+    queued_steer: Option<QueuedSteer>,
     editing: Option<u64>,
 }
 impl State {
@@ -293,6 +341,31 @@ impl State {
         self.pause();
         self.launch = None;
         self.pending = None;
+        self.queued_steer = None;
+    }
+    fn dequeue(&mut self, thread: &str, job: u64) -> Option<Draft> {
+        let q = self.queues.get_mut(thread)?;
+        let i = q.jobs.iter().position(|d| d.id == job)?;
+        let draft = q.remove(i);
+        if q.jobs.is_empty() {
+            self.queues.remove(thread);
+            if self.armed.as_deref() == Some(thread) {
+                self.pause();
+            }
+        }
+        Some(draft)
+    }
+    // Keep ownership in the queue until the matching request succeeds. A
+    // rejected or missing acknowledgement must never auto-send a second copy.
+    fn settle(&mut self, token: u64, delivered_to: Option<&str>) -> Option<Result<Draft, ()>> {
+        let attempt = self.queued_steer.take_if(|s| s.token == token)?;
+        if delivered_to == Some(attempt.turn.as_str())
+            && let Some(draft) = self.dequeue(&attempt.thread, attempt.job)
+        {
+            return Some(Ok(draft));
+        }
+        self.pause();
+        Some(Err(()))
     }
     fn queue(&self, thread: &str) -> Option<&Queue> {
         self.queues.get(thread).filter(|q| !q.jobs.is_empty())
@@ -431,12 +504,14 @@ impl Client {
         self.flow_busy()
             && !self.blocked()
             && self.active.flow.pending.is_none()
+            && self.active.flow.queued_steer.is_none()
             && self.ui.attachments.ready()
             && (!self.ui.attachments.is_empty() || !content(&self.ui.prompt).trim().is_empty())
     }
     pub fn flow_sync(&self) {
         let u = &self.ui;
         let bar = &u.flow;
+        bar.target.take();
         let visible = self.flow_busy();
         bar.buttons.set_visible(visible);
         bar.steer.set_visible(self.active.code_review.is_none());
@@ -457,7 +532,14 @@ impl Client {
         let i = q.index;
         let count = q.jobs.len();
         let running = self.active.flow.armed.as_deref() == Some(id) && !self.blocked();
-        let state = if running { "QUEUE" } else { "PAUSED" };
+        let steering = self.active.flow.queued_steer.is_some();
+        let state = if steering {
+            "SENDING"
+        } else if running {
+            "QUEUE"
+        } else {
+            "PAUSED"
+        };
         bar.counter
             .set_text(&format!("{state}  {}/{}", i + 1, count));
         let summary = q.jobs[i].summary();
@@ -473,14 +555,27 @@ impl Client {
         bar.earlier.set_sensitive(i > 0);
         bar.later.set_sensitive(i + 1 < count);
         bar.start.set_visible(self.active.phase == Phase::Idle);
+        bar.now
+            .set_visible(visible && self.active.code_review.is_none());
+        let can_steer = self.can_steer_queued();
+        bar.now.set_sensitive(can_steer);
+        bar.now.set_opacity(if can_steer { 1.0 } else { 0.45 });
+        if can_steer && let Some(turn) = self.active.turn.as_ref() {
+            bar.target.replace(Some((q.jobs[i].id, turn.clone())));
+        }
         let can_start = self.ready && !self.blocked();
         bar.start.set_sensitive(can_start);
         bar.start.set_opacity(if can_start { 1.0 } else { 0.45 });
-        bar.strip
-            .set_sensitive(self.active.flow.launch.is_none() && self.active.flow.editing.is_none());
+        bar.strip.set_sensitive(
+            !steering && self.active.flow.launch.is_none() && self.active.flow.editing.is_none(),
+        );
         bar.strip.set_visible(true);
     }
     pub fn flow_action(&mut self, action: Action) {
+        if let Action::SteeringExpired(token) = action {
+            self.settle_queued_steer(token, None);
+            return;
+        }
         if matches!(action, Action::Queue) && self.active.phase == Phase::Idle {
             self.send();
             return;
@@ -495,7 +590,7 @@ impl Client {
         let Some(id) = self.active.id.clone() else {
             return;
         };
-        if self.active.flow.launch.is_some() {
+        if self.active.flow.launch.is_some() || self.active.flow.queued_steer.is_some() {
             return;
         }
         if let Action::Edited(key, text) = action {
@@ -556,8 +651,59 @@ impl Client {
                 let key = q.jobs[q.index].id;
                 self.flow_start(key);
             }
+            Action::SteerQueued(job, turn) if q.jobs[q.index].id == job => {
+                self.steer_queued(id, turn, job);
+            }
             _ => {}
         }
+    }
+    fn can_steer_queued(&self) -> bool {
+        self.foreground
+            && self.flow_busy()
+            && self.active.code_review.is_none()
+            && !self.blocked()
+            && self.active.flow.pending.is_none()
+            && self.active.flow.queued_steer.is_none()
+            && self.active.flow.editing.is_none()
+            && self.active.flow.launch.is_none()
+    }
+    fn steer_queued(&mut self, thread: String, turn: String, job: u64) {
+        if !self.can_steer_queued() || self.active.turn.as_ref() != Some(&turn) {
+            return;
+        }
+        let Some(draft) = self
+            .active
+            .flow
+            .queue(&thread)
+            .and_then(|q| q.jobs.get(q.index))
+            .filter(|d| d.id == job)
+        else {
+            return;
+        };
+        if !draft.valid() {
+            self.active.flow.pause();
+            self.ui.message(CHANGED, true);
+            return;
+        }
+        // Use the queued snapshot exclusively. A draft can have identical
+        // text or files and must remain independent even on success.
+        let mut args = server::steer(&thread, &turn, "");
+        args["input"] = draft.input();
+        let token = self.serial + 1;
+        let attempt = QueuedSteer {
+            thread,
+            turn,
+            job,
+            token,
+        };
+        args["clientUserMessageId"] = json!(attempt.client_id());
+        self.active.flow.queued_steer = Some(attempt);
+        self.request(Request::Flow(token), "turn/steer", args);
+        self.ui.message("Sending queued message…", false);
+        let tx = self.active.tx.clone();
+        glib::timeout_add_seconds_local_once(30, move || {
+            emit(&tx, Event::Flow(Action::SteeringExpired(token)));
+        });
     }
     fn flow_submit(&mut self, queued: bool) {
         if !queued && self.active.code_review.is_some() {
@@ -619,7 +765,54 @@ impl Client {
             self.ui.message("Steering…", false);
         }
     }
+    fn settle_queued_steer(&mut self, token: u64, delivered_to: Option<&str>) -> bool {
+        if let Some(result) = self.active.flow.settle(token, delivered_to) {
+            if matches!(self.pending.get(&token), Some(Request::Flow(n)) if *n == token) {
+                self.pending.remove(&token);
+                self.tasks.requests.remove(&token);
+            }
+            match result {
+                Ok(draft) => {
+                    draft.log(self);
+                    self.ui.bottom();
+                    let message = if draft.browser && !draft.paths.is_empty() {
+                        "Steered · no new browser upload permissions"
+                    } else {
+                        "Queued message delivered"
+                    };
+                    self.ui.message(message, false);
+                }
+                Err(()) => self.ui.message(
+                    "Queue paused · delivery unconfirmed. Check the chat before retrying.",
+                    true,
+                ),
+            }
+            return true;
+        }
+        false
+    }
+    // The committed user item may precede the RPC reply. Consume the same
+    // attempt once so the steer stays above the resulting assistant message.
+    pub fn flow_delivery(&mut self, item: &Value) {
+        if let Some(attempt) = self.active.flow.queued_steer.as_ref()
+            && attempt.confirms(self.active.id.as_deref(), self.active.turn.as_deref(), item)
+        {
+            let token = attempt.token;
+            let turn = attempt.turn.clone();
+            if self.settle_queued_steer(token, Some(&turn)) {
+                self.sync();
+            }
+        }
+    }
     pub fn flow_reply(&mut self, id: u64, v: &Value) {
+        let delivered_to = if v["error"].is_null() {
+            v["result"]["turnId"].as_str()
+        } else {
+            None
+        };
+        if self.settle_queued_steer(id, delivered_to) {
+            return;
+        }
         if self.active.flow.pending.as_ref().map(|p| p.draft.id) != Some(id) {
             return;
         }
@@ -670,6 +863,7 @@ impl Client {
             || self.blocked()
             || self.active.flow.editing.is_some()
             || self.active.flow.launch.is_some()
+            || self.active.flow.queued_steer.is_some()
             || self.active.retrying.is_some()
         {
             return;
@@ -731,17 +925,9 @@ impl Client {
         let Some(id) = self.active.id.as_deref() else {
             return true;
         };
-        let Some(q) = self.active.flow.queues.get_mut(id) else {
+        let Some(draft) = self.active.flow.dequeue(id, key) else {
             return true;
         };
-        let Some(index) = q.jobs.iter().position(|j| j.id == key) else {
-            return true;
-        };
-        let draft = q.remove(index);
-        if q.jobs.is_empty() {
-            self.active.flow.queues.remove(id);
-            self.active.flow.pause();
-        }
         if draft.browser && self.ui.browser.is_active() && draft.valid() {
             self.active.browser.begin(&draft.text, draft.paths.clone());
         }
@@ -757,6 +943,7 @@ impl Client {
             && !self.blocked()
             && self.active.flow.editing.is_none()
             && self.active.flow.pending.is_none()
+            && self.active.flow.queued_steer.is_none()
             && p["turn"]["status"] == "completed"
             && p["turn"]["error"].is_null()
             && self.active.flow.armed == self.active.id;
@@ -768,7 +955,12 @@ impl Client {
             .and_then(|q| q.jobs.first())
             .map(|d| d.id);
         let continuing_goal = self.goal_intermediate(p);
+        // A terminal status can arrive just ahead of a successful steering
+        // response. Keep its identity until acknowledged, leaving later jobs
+        // paused. Ordinary finish() on disconnect retires the attempt.
+        let pending = self.active.flow.queued_steer.take();
         self.finish();
+        self.active.flow.queued_steer = pending;
         if may_continue && continuing_goal {
             self.active.flow.armed = self.active.id.clone();
         } else if may_continue && let Some(key) = next {
@@ -839,5 +1031,94 @@ mod tests {
         s.finish();
         assert!(s.launch.is_none() && s.armed.is_none());
         assert_eq!(s.queue("a").unwrap().jobs[0].id, 7);
+    }
+
+    fn steering() -> State {
+        let mut s = State::default();
+        s.queues.insert(
+            "a".into(),
+            Queue {
+                jobs: vec![draft(1), draft(2), draft(3)],
+                index: 1,
+            },
+        );
+        s.queues.entry("b".into()).or_default().jobs.push(draft(7));
+        s.armed = Some("a".into());
+        s.queued_steer = Some(QueuedSteer {
+            token: 42,
+            thread: "a".into(),
+            turn: "t".into(),
+            job: 2,
+        });
+        s
+    }
+
+    #[test]
+    fn only_a_matching_server_echo_can_confirm_queued_delivery() {
+        let s = steering();
+        let attempt = s.queued_steer.unwrap();
+        let echo = json!({"type":"userMessage","clientId":attempt.client_id()});
+        assert!(attempt.confirms(Some("a"), Some("t"), &echo));
+        assert!(!attempt.confirms(Some("b"), Some("t"), &echo));
+        assert!(!attempt.confirms(Some("a"), Some("other"), &echo));
+        assert!(!attempt.confirms(
+            Some("a"),
+            Some("t"),
+            &json!({"type":"userMessage","clientId":"native-t-41"})
+        ));
+        assert!(!attempt.confirms(
+            Some("a"),
+            Some("t"),
+            &json!({"type":"agentMessage","clientId":attempt.client_id()})
+        ));
+    }
+    #[test]
+    fn queued_steer_removes_only_the_acknowledged_job() {
+        let mut s = steering();
+        assert!(s.settle(41, Some("t")).is_none());
+        assert_eq!(s.queue("a").unwrap().jobs.len(), 3);
+        assert_eq!(s.settle(42, Some("t")).unwrap().unwrap().id, 2);
+        assert!(s.settle(42, Some("t")).is_none());
+        let q = s.queue("a").unwrap();
+        assert_eq!(q.jobs.iter().map(|j| j.id).collect::<Vec<_>>(), [1, 3]);
+        assert_eq!(q.jobs[q.index].id, 3);
+        assert_eq!(s.armed.as_deref(), Some("a"));
+        assert_eq!(s.queue("b").unwrap().jobs[0].id, 7);
+    }
+    #[test]
+    fn failed_or_expired_steer_preserves_jobs_and_pauses_dispatch() {
+        for reply in [None, Some("different")] {
+            let mut s = steering();
+            assert!(s.settle(42, reply).unwrap().is_err());
+            assert!(s.armed.is_none());
+            assert!(s.queued_steer.is_none());
+            assert!(s.settle(42, Some("t")).is_none());
+            let q = s.queue("a").unwrap();
+            assert_eq!(q.jobs.len(), 3);
+            assert_eq!(q.jobs[q.index].id, 2);
+        }
+    }
+    #[test]
+    fn disconnect_retires_an_attempt_without_replaying() {
+        let mut s = steering();
+        s.finish();
+        assert!(s.settle(42, Some("t")).is_none());
+        assert!(s.armed.is_none());
+        assert_eq!(s.queue("a").unwrap().jobs[1].id, 2);
+    }
+    #[test]
+    fn changed_or_missing_attachments_are_unusable() {
+        let mut d = draft(4);
+        let file = std::env::temp_dir().join(glib::uuid_string_random().as_str());
+        std::fs::write(&file, b"sample").unwrap();
+        let path = file.canonicalize().unwrap().to_string_lossy().to_string();
+        d.paths.push(path.clone());
+        assert!(!d.valid());
+        d.versions.push(version(&path).unwrap());
+        assert!(d.valid());
+        std::fs::write(&file, b"replacement").unwrap();
+        assert!(!d.valid());
+        std::fs::remove_file(file).unwrap();
+        assert!(!d.valid());
     }
 }
