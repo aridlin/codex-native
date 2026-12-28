@@ -168,6 +168,7 @@ impl Client {
     }
     pub fn set_product(&mut self, web: bool) {
         if self.foreground && self.web.active != web {
+            self.ui.recall.reset();
             self.ui.preview.leave_workspace();
             self.ui.suggestions.reset();
         }
@@ -368,6 +369,9 @@ impl Client {
                 hint.set_margin_top(12);
                 self.ui.transcript.append(&hint);
             }
+            self.ui
+                .recall
+                .web(&list[list.len().saturating_sub(self.web.window)..]);
             for m in &list[list.len().saturating_sub(self.web.window)..] {
                 let text = string(&m["text"]);
                 if m["role"] == "user" {

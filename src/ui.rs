@@ -18,6 +18,8 @@ pub struct Ui {
     pub usage: crate::usage::Usage,
     pub preview: crate::preview::Preview,
     pub explore: gtk::Button,
+    pub goal: gtk::Button,
+    pub goal_label: gtk::Label,
     pub history_search: crate::history_search::Search,
     pub forget: gtk::Button,
     pub import: gtk::Button,
@@ -45,6 +47,7 @@ pub struct Page {
     pub col: gtk::Box,
     pub action: gtk::Label,
     pub title: gtk::Label,
+    pub goal_summary: crate::goal::Summary,
     pub transcript: gtk::Box,
     pub review: gtk::DropDown,
     pub switch: gtk::ToggleButton,
@@ -71,6 +74,7 @@ pub struct Page {
     pub history: gtk::ScrolledWindow,
     pub older: gtk::Button,
     pub prompt: gtk::TextView,
+    pub recall: crate::recall::Recall,
     pub picker: crate::palette::Picker,
     pub suggestions: crate::suggestions::Suggestions,
     pub send: gtk::Button,
@@ -209,6 +213,16 @@ impl Ui {
         let head = gtk::Box::new(H, 0);
         head.set_hexpand(true);
         header.append(&head);
+        let goal = gtk::Button::new();
+        goal.add_css_class("goal-switch");
+        let flag = gtk::Box::new(H, 5);
+        flag.append(&crate::icons::icon("goal"));
+        let goal_label = label("", "goal-status");
+        goal_label.set_visible(false);
+        flag.append(&goal_label);
+        goal.set_child(Some(&flag));
+        on(&goal, tx, || Event::Goal(crate::goal::Action::Open));
+        header.append(&goal);
         let remote = crate::remote::Remote::new(&window, tx);
         let workspaces = crate::workspaces::Workspaces::new(&window, tx);
         let preview = crate::preview::Preview::new(&window);
@@ -407,11 +421,21 @@ impl Ui {
         let layout = Rc::new(std::cell::RefCell::new(page.layout.clone()));
         let current = layout.clone();
         let top = header.downgrade();
+        let wordmark = brand.downgrade();
+        let goal_caption = goal_label.downgrade();
         window.connect_realize(move |w| {
             let current = current.clone();
             let top = top.clone();
+            let wordmark = wordmark.clone();
+            let goal_caption = goal_caption.clone();
             if let Some(surface) = w.surface() {
                 surface.connect_layout(move |_, width, height| {
+                    if let Some(wordmark) = wordmark.upgrade() {
+                        wordmark.set_visible(width >= 950);
+                    }
+                    if let Some(label) = goal_caption.upgrade() {
+                        label.set_visible(width >= 950 && !label.text().is_empty());
+                    }
                     if let Some(top) = top.upgrade() {
                         top.set_spacing(if width < 980 { 4 } else { 10 });
                     }
@@ -433,6 +457,9 @@ impl Ui {
                         Event::Cycle(mods.contains(gdk::ModifierType::SHIFT_MASK)),
                     ),
                     gdk::Key::p => emit(&keys, Event::ChoosePreview),
+                    gdk::Key::G if mods.contains(gdk::ModifierType::SHIFT_MASK) => {
+                        emit(&keys, Event::Goal(crate::goal::Action::Open))
+                    }
                     gdk::Key::E if mods.contains(gdk::ModifierType::SHIFT_MASK) => {
                         emit(&keys, Event::Explore)
                     }
@@ -472,6 +499,8 @@ impl Ui {
             usage,
             preview,
             explore,
+            goal,
+            goal_label,
             history_search,
             forget,
             import,
@@ -699,6 +728,8 @@ impl Page {
         older.add_css_class("minor");
         older.set_visible(false);
         let stream = gtk::Box::new(V, 0);
+        let goal_summary = crate::goal::Summary::new(tx);
+        stream.append(&goal_summary.button);
         stream.append(&older);
         let transcript = gtk::Box::new(V, 0);
         transcript.add_css_class("transcript");
@@ -1031,8 +1062,10 @@ impl Page {
         let suggestions =
             crate::suggestions::Suggestions::new(&prompt, &composer, &attachments, tx);
         let completions = suggestions.clone();
+        let recall = crate::recall::Recall::new(&prompt);
+        let past = recall.clone();
         key.connect_key_pressed(move |_, k, _, mods| {
-            if menu.handle(k, mods) || completions.handle(k, mods) {
+            if menu.handle(k, mods) || completions.handle(k, mods) || past.handle(k, mods) {
                 return glib::Propagation::Stop;
             }
             if k == gdk::Key::BackSpace && buffer.char_count() == 0 {
@@ -1095,6 +1128,7 @@ impl Page {
             col,
             action,
             title,
+            goal_summary,
             transcript,
             review,
             switch,
@@ -1121,6 +1155,7 @@ impl Page {
             history,
             older,
             prompt,
+            recall,
             picker,
             suggestions,
             send,

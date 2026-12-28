@@ -154,3 +154,23 @@ button.unread-task label {color:#ffb36b; font-weight:700;}
 .questions checkbutton:checked radio,.questions checkbutton:checked check {background:#86ee76;border-color:#86ee76;}
 .suggestions > button {padding:3px 9px;}
 .suggestions > button .section {font-size:13px;}
+
+button.goal-switch {padding: 3px 6px;}
+button.goal-switch .goal-status {font-size:12px; font-weight:700;}
+button.goal-live {background:#86ee76; color:#031c10;}
+button.goal-held {background:#382617; color:#ffb36b; border-left:2px solid #ffa35d;}
+button.goal-done {color:#86ee76; border-bottom:2px solid #489756;}
+button.goal-switch:hover,button.goal-switch:focus-visible {background:#155835;color:#86ee76;}
+.goal-editor .goal-text, .goal-editor entry {border:1px solid #267443; padding:4px;}
+.goal-editor .goal-text:focus-within, .goal-editor entry:focus-within {border-color:#86ee76;}
+.goal-editor .goal-text, .goal-editor textview, .goal-editor textview text, .goal-editor entry {background:#031c10; color:#f4f1d9; caret-color:#86ee76;}
+.goal-editor progressbar trough {background:#031c10; min-height:7px; border-radius:0;}
+.goal-editor progressbar progress {background:#86ee76; min-height:7px; border-radius:0;}
+.goal-editor .error {color:#ffa35d;}
+
+
+.goal-editor .goal-note {background:#031c10; font-size:12px; color:#d5eacd; padding:3px 4px;}
+.goal-editor .goal-note.error {color:#ffa35d;}
+button.goal-card {background:#0b3522; border-left:3px solid #86ee76; margin:9px 22px 10px 8px; padding:9px 12px;}
+button.goal-card .press-icon {color:#86ee76;}
+button.goal-card:hover,button.goal-card:focus-visible {background:#12432a; color:#f4f1d9;}

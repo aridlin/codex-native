@@ -229,6 +229,7 @@ impl Draft {
             .collect()
     }
     fn log(&self, c: &mut Client) {
+        c.ui.recall.submitted(&self.text);
         c.active.log.user_with_files(&self.text, &self.labels);
         c.active.log.attached(self.paths.clone(), self.pasted());
     }
@@ -739,6 +740,10 @@ impl Client {
     }
     pub fn flow_complete(&mut self, p: &Value) {
         let may_continue = self.flow_busy()
+            && !matches!(
+                self.active.goal.outcome,
+                Some(crate::Alert::GoalBlocked | crate::Alert::GoalLimit)
+            )
             && !self.blocked()
             && self.active.flow.editing.is_none()
             && self.active.flow.pending.is_none()
@@ -752,8 +757,11 @@ impl Client {
             .and_then(|id| self.active.flow.queue(id))
             .and_then(|q| q.jobs.first())
             .map(|d| d.id);
+        let continuing_goal = self.goal_intermediate(p);
         self.finish();
-        if may_continue && let Some(key) = next {
+        if may_continue && continuing_goal {
+            self.active.flow.armed = self.active.id.clone();
+        } else if may_continue && let Some(key) = next {
             self.flow_start(key);
         }
     }

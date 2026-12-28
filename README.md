@@ -25,7 +25,7 @@ Open **Codex Native** from your application launcher or run `~/.local/bin/codex-
 
 The app uses your installed Codex backend, sign-in and model access. If the footer says **Run codex login**, sign in with the installed client.
 
-You can start typing immediately. **No project** creates a private dated folder only on first send. The default is `~/Documents/Codex/YYYY-MM-DD/chat-…`. Open the tools icon beside **Remote** to choose a mounted drive or browse for a folder and save it. A selected drive gets a `Codex` directory. A specific folder is used directly. The preference is saved in `$XDG_CONFIG_HOME/codex-native/workspaces.json`, normally under `~/.config`. If a selected drive disappears, the client retains the draft and reports the problem. Changing this setting leaves earlier chats and projects in place.
+You can start typing immediately. **No project** creates a private dated folder when you first send a message or save or start a goal. The default is `~/Documents/Codex/YYYY-MM-DD/chat-…`. Open the tools icon beside **Remote** to choose a mounted drive or browse for a folder and save it. A selected drive gets a `Codex` directory. A specific folder is used directly. The preference is saved in `$XDG_CONFIG_HOME/codex-native/workspaces.json`, normally under `~/.config`. If a selected drive disappears, the client retains the draft and reports the problem. Changing this setting leaves earlier chats and projects in place.
 
 Click the green project strip before sending to work in a particular folder. Use the small × to return to automatic storage. New chats start without a project. Hover over the strip to see the path.
 
@@ -43,6 +43,8 @@ Click the green project strip before sending to work in a particular folder. Use
 | Paste files, a screenshot or text | Ctrl V |
 | Send or steer the current task | Enter |
 | Queue a follow-up during a task | Ctrl Enter |
+| Manage a persistent Codex goal | Ctrl Shift G or the flag |
+| Recall an earlier prompt or return to the draft | Alt ↑ and Alt ↓, Esc to restore the draft |
 | Add a line | Shift Enter |
 | Preview a local file | Ctrl P |
 | Open Canvas | Ctrl Shift C |
@@ -61,6 +63,7 @@ Start a task, press **Ctrl N**, and send another request while the first one run
 
 - [**Other chats**](screenshots/switcher.png) in the title bar lists background tasks. The count button works with the sidebar folded away. Select a task or use **Ctrl Tab**. **Answer** means a question is waiting. **Review** means a decision is available.
 - **Drafts** stay in memory while this window is open. Switch conversations or change products in New chat to put aside the text, selection, attachments and Plan choice. Return to restore them. The client checks local attachments for changes before sending. Parked drafts share a 128 MiB limit. Switching accounts or quitting discards them.
+- **Prompt history** lets you reuse your text from this chat. Press ↑ in an empty composer or Alt ↑ with a draft. Browse with Alt ↑ and Alt ↓. Esc restores the draft and its selection until you edit the recalled text. Recall uses up to 100 loaded prompts per chat within 1 MiB. It neither resends a message nor reattaches old files.
 - **Pin** a Codex or ChatGPT conversation from its ⋮ menu or by right-clicking. Pinned conversations appear above Recent and still follow search. With a known ChatGPT user and workspace, the client stores Codex IDs and hashed ChatGPT IDs under `$XDG_STATE_HOME/codex-native/pins`. Otherwise pins last for this session. A pinned ChatGPT conversation needs a matching title source.
 - **Steer** sends a change of direction to the running Codex turn. **Queue** saves a separate follow-up until that turn succeeds. Select the queued text to edit it, use the arrows to reorder it, or remove it. Stop, a failure, or either usage limit pauses automatic sending. Use **Start** to resume. Queued work belongs to this window and disappears when you close it.
 - **Right-click** a Codex row or open its ⋮ menu to rename it, archive it, or copy its ID and available paths. Use the archive icon beside Recent to find and restore archived conversations. Finish active work and send or clear any draft before archiving.
@@ -76,6 +79,16 @@ Use **Ctrl Shift F** or the magnifying glass in the sidebar to search message te
 
 The chat opens with **Find** set to your phrase. It looks for a literal match in the rendered chat and automatically checks up to two more pages of older turns. Select **Earlier** to look further back. The server identifies a conversation, so the first visible match can differ from the snippet, especially in formatted text.
 
+## Persistent goals
+
+Open the flag in the title bar or type `/goal check the tests and fix any failures`. Review the objective, access and optional token budget. Choose **Save paused** to keep it for later or **Start goal** to let Codex work across turns in Default mode. Unsent text and attachments stay in the composer. Goals require a Codex server with thread goal support.
+
+![Goal editor with the objective and token budget](screenshots/goals.png)
+
+The flag and the goal summary show the current state. Open the editor to see elapsed time and tokens used. **Pause** or **Stop** interrupts local work and keeps the objective. While paused you can revise it, change the budget or clear the goal with a second click. Clearing removes the objective and its counters while keeping the files and conversation. Resuming keeps the current token count. After reopening a saved active goal, choose **Resume here** to continue with the current chat settings.
+
+Keep the client open. The server tracks goal tokens separately from [chat budgets](#usage-and-chat-budgets). Leave the goal budget blank to remove it. A local chat limit pauses the goal and applies your selected stop behavior. In-flight calls can take usage past a threshold. With alerts enabled, the client reports completion, blocks and limits without notifying you after every intermediate turn.
+
 ## Commands and questions
 
 Type `/` at the start of an idle Codex message. Filter by typing more letters. Choose with ↑ or ↓ and Enter, or click a command. Tab completes the name so you can keep typing. Esc hides the menu.
@@ -86,6 +99,7 @@ Type `/` at the start of an idle Codex message. Filter by typing more letters. C
 | --- | --- |
 | `/plan` or `/plan design the migration` | Select the Codex Plan preset, optionally sending the task in the same step |
 | `/default` or `/default start the migration` | Switch back to Default |
+| `/goal` or `/goal prepare the release` | Open the goal editor and review the objective before starting |
 | `/status` | Inspect the folder, model, reasoning, permissions, token counts, account allowance and chat limits |
 | `/diff` | Open the most recent available patch in the loaded conversation |
 | `/files` | Browse the current chat folder |
@@ -154,6 +168,10 @@ Open **Ctrl Shift E** or **/files** to browse the current folder without leaving
 Codex can display generated images, local image links, audio and video in the conversation. Play media with the inline controls. Remote media links do not trigger background downloads. A file link or **Ctrl P** opens a side preview. PDFs support page navigation. ODT, DOCX and supported office documents show extracted text, so layout can differ. The preview can take the full width on small screens.
 
 Fenced code blocks offer copy and **Canvas** actions. Open a code block or start an empty local Canvas with **Ctrl Shift C**. Edit text with syntax highlighting, undo, redo and Save As. This editor does not run code or synchronize to hosted ChatGPT Canvas.
+
+Markdown tables have selectable text, column alignment and local file links that open in Preview. Wide tables scroll sideways inside the reply. **Ctrl F** brings a matching cell into view. Tables over 24 columns or 640 cells fall back to text.
+
+![A native Markdown table with aligned columns and an orange unread chat in the sidebar](screenshots/tables.png)
 
 | PDF preview | Editable Canvas |
 | --- | --- |
@@ -237,5 +255,7 @@ cargo clippy --locked --all-targets -- -D warnings
 The screenshots were captured from GTK on private offscreen Xvfb displays with synthetic chats, example documents and sample usage data. Tests cover the Dither Press masks, message parsing, attachments, chat budgets, automatic update validation and other client behavior. The GUI checks include a right-edge drag, all three stop modes, choice submission, text entry and file previews. The bundled Codex app server was also exercised with a temporary profile and a local model fixture for Plan and Default questions, token updates, attachments, project instructions, browser calls and delayed approvals.
 
 The [keyboard-driven integration test](tests/README.md) runs against an isolated GTK window and a synthetic backend. It checks concurrent tasks, background budget stops, queue handling, question routing, draft restoration, status, branching, file mentions and skills. Separate checks used the installed Codex app server and a local model for concurrent turns, branching, plan handoff, command execution, two-file edits, message search, skill loading and MCP form responses. The progress checklist was exercised with synthetic events. A private notification service exercised filtered history, late clicks and unread receipts.
+
+Goal checks with the installed backend and a local model covered automatic turns, reopening without starting work, pausing, resuming, clearing and both goal and local chat limits. The keyboard test also simulates a second automatic turn starting while the client requests a pause. Separate offscreen checks covered prompt recall across chats, table search and file previews.
 
 Testing did not involve a personal ChatGPT session, phone pairing, a real purchase or a performance benchmark. This is an independent project. OpenAI does not publish or support this client.

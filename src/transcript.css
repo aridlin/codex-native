@@ -87,3 +87,37 @@
 .transcript .reply-actions button.code-action {padding:1px 5px;min-height:18px;color:#abcbab;}
 .transcript .reply-actions button.code-action label {font-size:12px;}
 .transcript .reply-actions button.code-action:hover {color:#86ee76;}
+
+/* Table rules show through the one-pixel gutters of the native grid. */
+.transcript .table-window {
+    margin: 3px 1px;
+    background: #041d12;
+    border: 1px solid #296849;
+    border-left: 3px solid #50b967;
+}
+.transcript .md-table {background: #205338;}
+.transcript label.table-cell {
+    background: #082718;
+    color: #f4f1d9;
+    font-size: 14px;
+    padding: 7px 11px;
+}
+.transcript label.table-cell.table-stripe {background: #0a301e;}
+.transcript label.table-cell.table-heading {
+    background: #103c25;
+    color: #b7fda2;
+    font-weight: 700;
+    border-bottom: 1px solid #50b967;
+}
+.transcript label.table-cell link {color: #86ee76;}
+.transcript label.table-cell link:hover {color: #f4f1d9;}
+.transcript .table-window scrollbar.horizontal {
+    min-height: 9px;
+    background: #041d12;
+}
+.transcript .table-window scrollbar.horizontal slider {
+    min-height: 5px;
+    margin: 2px 1px;
+    background: #50b967;
+}
+.transcript .table-window scrollbar.horizontal slider:hover {background: #86ee76;}

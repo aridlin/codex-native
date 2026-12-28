@@ -8,6 +8,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("/plan", "Explore a task before implementing it"),
     ("/default", "Return to the normal workflow"),
     ("/status", "See the model, folder and usage"),
+    ("/goal", "Set or manage a persistent goal"),
     ("/diff", "Review the last changes"),
     ("/files", "Browse the chat folder"),
     ("/skills", "Choose an installed skill"),
@@ -216,7 +217,7 @@ impl Inner {
         }
         let name = COMMANDS[index].0;
         self.close();
-        if !execute && matches!(name, "/plan" | "/default") {
+        if !execute && matches!(name, "/plan" | "/default" | "/goal") {
             q.buffer().set_text(&format!("{name} "));
         } else {
             q.buffer().set_text(name);

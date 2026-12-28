@@ -3,11 +3,13 @@ mod app_icon;
 mod drafts;
 mod elicitation;
 mod explorer;
+mod goal;
 mod history_search;
 mod palette;
 mod patch;
 mod pins;
 mod plans;
+mod recall;
 mod receipts;
 mod status;
 mod suggestions;
@@ -86,6 +88,7 @@ enum Event {
     RemovePlan,
     ChoosePreview,
     Explore,
+    Goal(goal::Action),
     AttachWorkspace(explorer::Selection),
     HistorySearch,
     HistoryHit(String, String),
@@ -128,6 +131,7 @@ fn emit(tx: &Sender, e: Event) {
         e,
         Event::Edit
             | Event::Suggest(_)
+            | Event::Goal(_)
             | Event::AttachWorkspace(_)
             | Event::ShowPlan
             | Event::RemovePlan
@@ -157,6 +161,7 @@ fn emit(tx: &Sender, e: Event) {
     });
 }
 enum Request {
+    Goal(goal::Op),
     Pins(u64, u64),
     Locate(u64, String, u64, Option<String>),
     Read(u64, String, String),
@@ -193,6 +198,7 @@ enum Phase {
     Stopping,
 }
 struct Conversation {
+    goal: goal::State,
     tx: Sender,
     log: Transcript,
     receipts: receipts::Receipts,
@@ -226,6 +232,7 @@ impl Conversation {
         log.context(None, &tx);
         let path = String::new();
         Self {
+            goal: goal::State::default(),
             receipts,
             flow: flow::State::default(),
             tx,
@@ -376,9 +383,11 @@ impl Client {
         }
         let idle = self.active.phase == Phase::Idle;
         let busy = self.active.phase == Phase::Running;
+        let stopping_available = busy || (idle && self.active.goal.running());
         let available = self.ready && idle;
         let u = &self.ui;
         let enabled = !self.web.active;
+        self.goal_sync();
         let s = &self.settings;
         let b = &self.active.budget;
         u.usage.configure(s.display, b.reserve, enabled);
@@ -404,7 +413,8 @@ impl Client {
         u.unpin.set_sensitive(idle);
         u.browser
             .set_sensitive(idle && (self.active.id.is_none() || self.active.browser_registered));
-        u.older.set_sensitive(available);
+        u.older
+            .set_sensitive(available && !self.active.goal.running());
         u.older.set_visible(!self.active.older.is_null());
         u.mode.set_sensitive(idle && !self.active.attached);
         u.review.set_sensitive(idle);
@@ -420,15 +430,22 @@ impl Client {
         u.spinner.set_visible(!idle);
 
         u.send.set_sensitive(
-            busy || (available
-                && !self.blocked()
-                && u.attachments.ready()
-                && (!content(&u.prompt).trim().is_empty()
-                    || !u.attachments.is_empty()
-                    || self.active.proposal.is_some())),
+            stopping_available
+                || (available
+                    && !self.blocked()
+                    && u.attachments.ready()
+                    && (!content(&u.prompt).trim().is_empty()
+                        || !u.attachments.is_empty()
+                        || self.active.proposal.is_some())),
         );
-        u.action.set_text(if busy { "■  STOP" } else { "▷  SEND" });
-        u.send.set_tooltip_text(Some(if busy {
+        u.action.set_text(if stopping_available {
+            "■  STOP"
+        } else {
+            "▷  SEND"
+        });
+        u.send.set_tooltip_text(Some(if self.active.goal.running() {
+            "Pause goal and stop the current turn"
+        } else if busy {
             "Stop turn"
         } else {
             "Send  ·  Enter     New line  ·  Shift+Enter"
@@ -443,6 +460,8 @@ impl Client {
         }
     }
     fn reset(&mut self) {
+        self.active.goal.reset();
+        self.ui.recall.reset();
         if self.foreground {
             self.ui.preview.leave_workspace();
         }
@@ -572,6 +591,12 @@ impl Client {
                 self.ui.prompt.buffer().set_text("");
                 self.status();
             }
+            Command::Goal(seed) => {
+                if seed.is_empty() {
+                    self.ui.prompt.buffer().set_text("");
+                }
+                self.goal_open(seed);
+            }
             Command::Fork => {
                 self.ui.prompt.buffer().set_text("");
                 self.branch_open_chat();
@@ -633,6 +658,11 @@ impl Client {
         if !self.ui.attachments.validate() {
             return;
         }
+        if self.ensure_project() {
+            self.begin_turn();
+        }
+    }
+    fn ensure_project(&mut self) -> bool {
         if self.active.path.is_empty() && self.active.id.is_none() && self.active.automatic {
             match self.ui.workspaces.allocate() {
                 Ok(path) => {
@@ -641,17 +671,36 @@ impl Client {
                 }
                 Err(e) => {
                     self.ui.message(&e, true);
-                    return;
+                    return false;
                 }
             }
         }
         if !std::path::Path::new(&self.active.path).is_dir() {
             self.ui.message("Project folder is unavailable.", true);
-            return;
+            return false;
         }
-        self.begin_turn();
+        true
     }
     fn begin_turn(&mut self) {
+        if self.active.goal.preparing.is_none()
+            && !self.active.attached
+            && self.active.goal.checking()
+        {
+            self.finish();
+            self.ui.message(
+                "Checking the saved goal. Please send again in a moment.",
+                false,
+            );
+            return;
+        }
+        if self.active.goal.preparing.is_none()
+            && (self.active.goal.active() || self.active.goal.busy())
+        {
+            self.finish();
+            self.ui
+                .message("Pause or resume the goal first  ·  Ctrl+Shift+G", true);
+            return;
+        }
         self.active.phase = Phase::Starting;
         self.ui.message("Starting…", false);
         if !self.active.attached {
@@ -691,6 +740,10 @@ impl Client {
         self.start_turn();
     }
     fn start_turn(&mut self) {
+        if self.active.goal.preparing.is_some() {
+            self.goal_prepare();
+            return;
+        }
         if self.blocked() {
             self.finish();
             return;
@@ -797,6 +850,7 @@ impl Client {
                     .browser
                     .begin(&self.active.staged, self.ui.attachments.paths());
             }
+            self.ui.recall.submitted(&self.active.staged);
             self.active
                 .log
                 .user_with_files(&self.active.staged, &self.ui.attachments.labels());
@@ -812,6 +866,8 @@ impl Client {
         self.enforce();
     }
     fn finish(&mut self) {
+        self.active.goal.outcome = None;
+        self.active.goal.preparing = None;
         self.active.log.finish_turn();
         self.active.flow.finish();
         self.active.compacting = false;
@@ -901,6 +957,9 @@ impl Client {
         self.enforce();
     }
     fn interrupt(&mut self) {
+        if !self.active.incoming {
+            self.pause_goal(self.blocked());
+        }
         if self.active.phase != Phase::Running {
             return;
         }
@@ -954,6 +1013,7 @@ impl Client {
         if !self.blocked() || self.active.handoff.is_some() || self.active.incoming {
             return;
         }
+        self.pause_goal(true);
         if self.active.phase != Phase::Running {
             if self.active.phase == Phase::Idle {
                 self.ui.message(self.budget_notice(), false);
@@ -985,6 +1045,7 @@ impl Client {
     }
     fn event(&mut self, e: Event) {
         match e {
+            Event::Goal(action) => self.goal_action(action),
             Event::Viewed => self.viewed(),
             Event::Chat(input) => self.chat_input(input),
             Event::Web(serial, op, data) => self.web_reply(serial, op, data),
@@ -1144,6 +1205,7 @@ impl Client {
                 return;
             }
             Event::Offline => {
+                self.active.goal.reset();
                 self.ui.history_search.reset();
                 self.active.browser.reset();
                 self.ui.remote.offline();
@@ -1159,6 +1221,16 @@ impl Client {
             Event::New => self.navigate(None),
             Event::Reveal(web, id) => self.reveal(web, &id, None),
             Event::Cycle(back) => self.cycle(back),
+            Event::Send
+                if self.active.phase == Phase::Running
+                    && !self.web.active
+                    && matches!(
+                        commands::parse(&content(&self.ui.prompt)),
+                        Some(commands::Command::Goal(_))
+                    ) =>
+            {
+                self.goal_open(String::new());
+            }
             Event::Send if self.active.phase == Phase::Running => {
                 self.flow_action(flow::Action::Steer)
             }
@@ -1177,7 +1249,9 @@ impl Client {
                     self.command(cmd);
                 }
             }
-            Event::Action if self.active.phase == Phase::Running => self.interrupt(),
+            Event::Action if self.active.phase == Phase::Running || self.active.goal.running() => {
+                self.interrupt()
+            }
             Event::Action => self.send(),
             Event::Search => self.list(false),
             Event::Refresh => {
@@ -1201,7 +1275,9 @@ impl Client {
                 self.web.window += 32;
                 self.web_render(true);
             }
-            Event::Older if self.active.phase == Phase::Idle => self.history(true),
+            Event::Older if self.active.phase == Phase::Idle && !self.active.goal.running() => {
+                self.history(true)
+            }
             Event::Model => {
                 self.efforts();
                 self.preferences_changed();
@@ -1273,6 +1349,9 @@ impl Client {
         self.sync();
     }
     fn response(&mut self, req: Request, v: &Value) {
+        if let Request::Goal(op) = req {
+            return self.goal_reply(op, v);
+        }
         match &req {
             Request::Suggest(n) => {
                 if self.foreground {
@@ -1403,7 +1482,8 @@ impl Client {
         }
         let r = &v["result"];
         match req {
-            Request::Locate(..)
+            Request::Goal(_)
+            | Request::Locate(..)
             | Request::Suggest(..)
             | Request::HistorySearch(..)
             | Request::Pins(..)
@@ -1465,6 +1545,7 @@ impl Client {
                 self.viewed();
             }
             Request::History(more) => {
+                self.ui.recall.history(items(&r["data"]), more);
                 if items(&r["data"])
                     .iter()
                     .flat_map(|t| items(&t["items"]))
@@ -1519,7 +1600,14 @@ impl Client {
                 };
                 if self.active.id.is_none() {
                     self.active.browser_registered = self.ui.browser.is_active();
-                    let title = if let Some(plan) = &self.active.proposal {
+                    let title = if let Some(goal) = self.active.goal.title() {
+                        goal.lines()
+                            .next()
+                            .unwrap_or("Goal")
+                            .chars()
+                            .take(80)
+                            .collect()
+                    } else if let Some(plan) = &self.active.proposal {
                         plan.trim_start()
                             .trim_start_matches('#')
                             .trim_start()
@@ -1586,6 +1674,7 @@ impl Client {
                     );
                     return;
                 };
+                self.ui.recall.prepared(&text, &self.active.staged);
                 self.active.staged = text;
                 self.ui.prompt.buffer().set_text(&self.active.staged);
                 self.proposal(None);
@@ -1652,8 +1741,16 @@ impl Client {
         if self.active.id.is_none() || self.active.id.as_deref() != p["threadId"].as_str() {
             return;
         }
+        if matches!(m, "thread/goal/updated" | "thread/goal/cleared") {
+            self.goal_changed(p, m == "thread/goal/cleared");
+            return;
+        }
         if m == "turn/started" {
             let id = string(&p["turn"]["id"]);
+            if self.active.phase == Phase::Idle && self.active.goal.running() && !id.is_empty() {
+                self.goal_turn(id);
+                return;
+            }
             // Phone-originated turns must not consume the local draft.
             if self.active.phase == Phase::Idle && self.ui.remote.connected() && !id.is_empty() {
                 self.active.log.turn(id);
@@ -1738,6 +1835,9 @@ impl Client {
                 }
             }
             "item/completed" => {
+                if self.active.incoming {
+                    self.ui.recall.item(i);
+                }
                 if !matches!(string(&i["type"]), "userMessage" | "steeringUserMessage")
                     || self.active.incoming
                 {
@@ -1754,7 +1854,9 @@ impl Client {
                     .message(&format!("Auto review · {status}"), status != "approved");
             }
             "turn/completed" => {
-                self.completed(p, true);
+                if !self.goal_intermediate(p) {
+                    self.completed(p, true);
+                }
                 self.flow_complete(p);
                 if let Some(err) = p["turn"]["error"]["message"].as_str() {
                     self.ui.message(err, true);

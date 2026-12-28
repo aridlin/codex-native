@@ -37,7 +37,7 @@ fn kind(path: &Path) -> Kind {
     }
 }
 
-fn local(cwd: &Path, raw: &str) -> Option<PathBuf> {
+pub(super) fn local(cwd: &Path, raw: &str) -> Option<PathBuf> {
     if raw.len() > 4096 || raw.chars().any(char::is_control) {
         return None;
     }

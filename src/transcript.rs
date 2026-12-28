@@ -1,5 +1,6 @@
 #[path = "media.rs"]
 mod media;
+mod table;
 use crate::{Event, Sender, emit};
 use gtk::{glib, prelude::*};
 use serde_json::Value;
@@ -155,8 +156,8 @@ use crate::{
 fn escaped(s: &str) -> glib::GString {
     glib::markup_escape_text(&s.replace('\0', "�"))
 }
+const CODE: &str = "<span foreground=\"#b7fda2\" background=\"#103c25\">";
 fn formatted(text: &str) -> String {
-    const CODE: &str = "<span foreground=\"#b7fda2\" background=\"#103c25\">";
     let mut output = String::new();
     let mut fence = false;
     for line in text.split_inclusive('\n') {
@@ -214,6 +215,7 @@ fn formatted(text: &str) -> String {
 #[derive(Debug, PartialEq)]
 enum Block<'a> {
     Text(&'a str),
+    Table(table::Table<'a>),
     Code(&'a str, &'a str),
 }
 fn blocks(text: &str) -> Vec<Block<'_>> {
@@ -234,7 +236,7 @@ fn blocks(text: &str) -> Vec<Block<'_>> {
             let width = trimmed.bytes().take_while(|b| *b == c).count();
             if width >= 3 {
                 if offset > start {
-                    result.push(Block::Text(&text[start..offset]));
+                    table::split(&text[start..offset], &mut result);
                 }
                 let info = trimmed[width..].split_whitespace().next().unwrap_or("");
                 opened = Some((&trimmed[..width], info));
@@ -246,7 +248,7 @@ fn blocks(text: &str) -> Vec<Block<'_>> {
     if let Some((_, language)) = opened {
         result.push(Block::Code(language, &text[start..]));
     } else if start < text.len() {
-        result.push(Block::Text(&text[start..]));
+        table::split(&text[start..], &mut result);
     }
     result
 }
@@ -367,6 +369,7 @@ impl Reply {
         for block in blocks(&safe) {
             match block {
                 Block::Text(body) => media.prose(&self.body, body),
+                Block::Table(table) => table.append(&self.body, media),
                 Block::Code(language, source) => {
                     has_code = true;
                     code(&self.body, language, source, media.tx.as_ref());

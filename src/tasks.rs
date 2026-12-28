@@ -33,6 +33,7 @@ impl Request {
         matches!(
             self,
             Self::Image(..)
+                | Self::Goal(_)
                 | Self::Suggest(..)
                 | Self::Attach
                 | Self::PreparePlan(_)
@@ -50,6 +51,7 @@ impl Conversation {
     fn retain(&self, page: &ui::Page) -> bool {
         self.id.is_some()
             && (self.phase != Phase::Idle
+                || self.goal.retain()
                 || self.id.as_ref().is_some_and(|id| self.flow.queued(id))
                 || page.approvals.property::<bool>("visible")
                 || page.questions.widget().property::<bool>("visible"))
@@ -61,6 +63,8 @@ impl Conversation {
             "REVIEW"
         } else if self.phase == Phase::Stopping {
             "STOPPING"
+        } else if self.goal.running() {
+            "GOAL"
         } else if matches!(self.phase, Phase::Running | Phase::Starting) {
             "RUNNING"
         } else if self.id.as_ref().is_some_and(|s| self.flow.queued(s)) {
@@ -138,6 +142,7 @@ impl Client {
     fn end_local_session(&mut self) {
         let page = self.active.tx.page;
         if !self.active.incoming {
+            self.pause_goal(true);
             if self.active.phase == Phase::Starting
                 && let Some(id) = &self.active.id
             {
@@ -152,6 +157,7 @@ impl Client {
             }
         }
         self.active.browser.reset();
+        self.active.goal.reset();
         self.retire_requests(page);
     }
     pub fn change_account(&mut self) {
@@ -274,6 +280,7 @@ impl Client {
             Event::Offline => {
                 for key in self.tasks.pages.keys().copied().collect::<Vec<_>>() {
                     self.with_hidden(key, |c| {
+                        c.active.goal.reset();
                         c.active.browser.reset();
                         c.finish();
                         c.ui.message("Codex disconnected.", true);
@@ -292,6 +299,8 @@ impl Client {
                             | "turn/started"
                             | "turn/completed"
                             | "thread/started"
+                            | "thread/goal/updated"
+                            | "thread/goal/cleared"
                             | "thread/readState/changed"
                             | "thread/name/updated"
                             | "account/updated"
@@ -448,6 +457,7 @@ impl Client {
         if let Some(term) = query {
             self.ui.find.seek(term);
             if self.active.phase == Phase::Idle
+                && !self.active.goal.running()
                 && self
                     .ui
                     .find
@@ -654,6 +664,7 @@ impl Client {
             .context(Some(&self.active.path), &self.active.tx);
 
         self.drafts.clone().restore(self);
+        self.goal_read();
         self.history(false);
     }
 }

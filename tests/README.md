@@ -17,4 +17,6 @@ The branch also receives twelve synthetic command results. The test opens Find t
 
 The concurrency exercise uses three conversations. One hits a background token limit. A second runs a queued follow-up, receives a question and keeps an unsent draft. The third is stopped and its queue stays paused until manually restarted. The test checks the outgoing thread IDs, turn IDs, answer and message text.
 
+Finally the test starts a goal with `/goal` in a saved chat with a separate token limit. The backend crosses that limit and starts a second automatic turn before it processes the pause. The client must pause the goal, interrupt both turns by ID and avoid sending the objective as a duplicate message.
+
 A successful run ends with `PASS`. If a keyboard navigation test times out after a UI change, check the tab order around the history list, question, composer and queue controls.

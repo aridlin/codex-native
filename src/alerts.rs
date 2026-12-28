@@ -13,6 +13,9 @@ const ICON: &str = "io.github.aridlin.CodexNative";
 
 #[derive(Clone, Copy)]
 pub enum Alert {
+    GoalBlocked,
+    GoalDone,
+    GoalLimit,
     Question,
     Approval,
     Done,
@@ -22,6 +25,21 @@ pub enum Alert {
 impl Alert {
     fn message(self) -> (&'static str, &'static str, &'static str) {
         match self {
+            Self::GoalBlocked => (
+                "results",
+                "Goal blocked",
+                "Open the conversation to review the next step.",
+            ),
+            Self::GoalDone => (
+                "results",
+                "Goal completed",
+                "Open the conversation to see the result.",
+            ),
+            Self::GoalLimit => (
+                "results",
+                "Goal limit reached",
+                "Check the goal budget or account allowance.",
+            ),
             Self::Question => (
                 "questions",
                 "Codex has a question",

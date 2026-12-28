@@ -26,8 +26,9 @@ def backend():
             threadId=thread, turn=dict(id=turn, status=status)))
 
     new_ids = iter(("alpha", "beta"))
-    source = dict(id="limited", name="Budget fixture", cwd=os.getcwd(), updatedAt=2)
-    rows = [source]
+    goal = None
+    source = dict(id="limited", name="Budget fixture", cwd=os.getcwd(), updatedAt=3)
+    rows = [source, dict(id="gamma", name="Goal fixture", cwd=os.getcwd(), updatedAt=2)]
     checks = iter(("active", "idle"))
     with open("requests.jsonl", "a", buffering=1) as log:
         for line in sys.stdin:
@@ -70,11 +71,32 @@ def backend():
                 result = {"turn": {"id": turn}}
             elif method == "turn/steer":
                 result = {"turnId": p["expectedTurnId"]}
+            elif method == "thread/goal/set":
+                assert p["threadId"] == "gamma"
+                if goal is None:
+                    goal = dict(threadId="gamma", objective=p["objective"], createdAt=1,
+                                tokenBudget=p["tokenBudget"], tokensUsed=0, timeUsedSeconds=0)
+                goal.update(status=p["status"], updatedAt=2)
+                result = {"goal": goal}
             elif method == "remoteControl/status/read":
                 result = {"status": "disabled"}
             send(id=req["id"], result=result)
 
-            if method == "turn/interrupt":
+            if method == "thread/goal/set":
+                send(method="thread/goal/updated", params=dict(threadId="gamma", goal=goal))
+                if goal["status"] == "active":
+                    # The backend starts turns on its own. Simulate a limit
+                    # crossing just as an automatic follow-up begins.
+                    def started(t):
+                        send(method="turn/started", params=dict(
+                            threadId="gamma", turn=dict(id=t, status="inProgress")))
+                    started("g1")
+                    send(method="thread/tokenUsage/updated", params=dict(
+                        threadId="gamma", turnId="g1",
+                        tokenUsage={"total": {"totalTokens": 51}}))
+                    complete("gamma", "g1", "completed")
+                    started("g2")
+            elif method == "turn/interrupt":
                 complete(p["threadId"], p["turnId"], "interrupted")
             elif method == "turn/start":
                 if turn.startswith("snapshot"):
@@ -176,13 +198,16 @@ def exercise(app, screen, home):
                 # The menu or dialog closed between QueryTree and the lookup.
                 continue
 
-    def open_source():
+    def open_source(thread="limited", count=1, search=""):
         key("k", "Control_L")
+        if search:
+            type_text(search)
+            time.sleep(0.35)
         for _ in range(5):  # history menu, archive, refresh, search messages, first row
             key("Tab")
         key("Home")  # GTK can return focus to the previously opened branch
         key("Return")
-        assert expect("thread/turns/list", 1)["threadId"] == "limited"
+        assert expect("thread/turns/list", count)["threadId"] == thread
 
     def dialog(command, title):
         key("slash")
@@ -307,6 +332,32 @@ def exercise(app, screen, home):
     resumed = expect("turn/start", 5)
     assert (resumed["threadId"], resumed["input"][0]["text"]) == ("beta", "paused")
 
+    # Create a goal with /goal and a separate local chat limit. Only g2 is
+    # still running when the backend responds to the pause and interrupts.
+    key("n", "Control_L")
+    open_source("gamma", 2, "goal")
+    key("slash")
+    type_text("goal")
+    key("space")
+    type_text("verify")
+    key("Return")
+    panel = wait(lambda: window("Codex goal"), "goal editor")
+    panel.set_input_focus(X.RevertToParent, X.CurrentTime)
+    key("Tab")
+    type_text("200")
+    key("Tab")
+    key("Tab")
+    key("Return")
+    wait(lambda: not window("Codex goal"), "goal editor close")
+    main.set_input_focus(X.RevertToParent, X.CurrentTime)
+    assert expect("thread/goal/set", 1) == dict(
+        origin="user", threadId="gamma", objective="verify", status="active", tokenBudget=200)
+    assert expect("thread/goal/set", 2) == dict(
+        origin="automatic", threadId="gamma", status="paused")
+    assert expect("turn/interrupt", 3) == dict(threadId="gamma", turnId="g1")
+    assert expect("turn/interrupt", 4) == dict(threadId="gamma", turnId="g2")
+    assert len(seen("turn/start")) == 5  # the client never resends the objective
+
 
 def run(binary, home):
     from Xlib import display
@@ -330,6 +381,7 @@ def run(binary, home):
     budgets = home / "STATE_HOME/codex-native/budgets"
     budgets.mkdir(parents=True)
     (budgets / "limited.json").write_text('{"limit":50,"total":0}')
+    (budgets / "gamma.json").write_text('{"limit":50,"total":0}')
     config = home / "CONFIG_HOME/codex-native"
     config.mkdir()
     (config / "updates.json").write_text('{"automatic":false}')
@@ -361,4 +413,4 @@ if __name__ == "__main__":
     else:
         with tempfile.TemporaryDirectory(prefix="native-gtk-") as tmp:
             run(Path(sys.argv[1]).resolve(strict=True), Path(tmp))
-        print("PASS fork, status, file references, skills, visible log match, concurrent chats, budget, queue, question, draft and Stop")
+        print("PASS fork, status, mentions, skills, log search, concurrent chats, queue, questions, drafts, Stop and goal limits")

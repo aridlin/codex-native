@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 #[derive(Debug, PartialEq, Eq)]
 pub enum Command {
     Plan(String),
+    Goal(String),
     Default(String),
     New,
     Help,
@@ -35,6 +36,7 @@ pub fn parse(prompt: &str) -> Option<Command> {
     };
     match word {
         "plan" => Some(Command::Plan(task())),
+        "goal" => Some(Command::Goal(task())),
         "default" => Some(Command::Default(task())),
         "diff" if bare => Some(Command::Diff),
         "status" if bare => Some(Command::Status),
@@ -102,7 +104,13 @@ pub fn help(parent: &gtk::ApplicationWindow) {
         grid.attach(&name, 0, row as i32, 1, 1);
         grid.attach(&text, 1, row as i32, 1, 1);
     }
-    body.append(&press::plate(&grid, &grid, press::Style::Panel));
+    let scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .max_content_height(325)
+        .propagate_natural_height(true)
+        .child(&grid)
+        .build();
+    body.append(&press::plate(&scroll, &grid, press::Style::Panel));
     let example = ui::label(
         "Add a task after /plan or /default to send it immediately.",
         "minor",
@@ -148,6 +156,12 @@ mod tests {
     #[test]
     fn modes_with_and_without_tasks() {
         assert_eq!(parse("/plan"), Some(Command::Plan(String::new())));
+        assert_eq!(parse("/goal"), Some(Command::Goal(String::new())));
+        assert_eq!(
+            parse("/goal fix bugs"),
+            Some(Command::Goal("fix bugs".into()))
+        );
+        assert_eq!(parse("/goal/file"), None);
         assert_eq!(parse("/default  "), Some(Command::Default(String::new())));
         assert_eq!(
             parse("/plan   Sprawdź zapis"),

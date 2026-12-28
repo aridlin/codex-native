@@ -111,6 +111,7 @@ impl Drafts {
             return false;
         }
         let key = Key::current(c);
+        c.ui.recall.restore_draft();
         let text = ui::content(&c.ui.prompt);
         let file_bytes = a
             .retained_bytes()

@@ -3,7 +3,7 @@ use crate::{Client, press, server::Reviewer, ui};
 use gtk::{gdk, glib, prelude::*};
 use serde_json::Value;
 
-fn number(n: u64) -> String {
+pub(crate) fn number(n: u64) -> String {
     let digits = n.to_string();
     let mut s = String::new();
     for (i, ch) in digits.chars().enumerate() {

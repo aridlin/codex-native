@@ -284,6 +284,8 @@ impl Client {
         }
         let alert = if turn["status"] == "failed" || !turn["error"].is_null() {
             Alert::Failed
+        } else if local && let Some(alert) = self.active.goal.outcome {
+            alert
         } else {
             Alert::Done
         };
