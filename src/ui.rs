@@ -88,6 +88,7 @@ pub struct Page {
     pub plan_delete: gtk::Button,
     pub web_external: gtk::Button,
     pub chat_tip: gtk::Label,
+    pub partial: gtk::Button,
     pub connect: gtk::Button,
     pub web_window: gtk::Button,
     pub web_offline: gtk::Button,
@@ -912,6 +913,9 @@ impl Ui {
         self.meta.set_visible(!chat);
         self.web_bar.set_visible(chat);
         self.codex_tools.set_visible(!chat);
+        if !chat {
+            self.partial.set_visible(false);
+        }
         self.attachments.set_web(chat);
     }
     pub fn project(&self, path: &str) {
@@ -1065,7 +1069,7 @@ impl Page {
         web_bar.append(&chat_notice);
         let plan_connect = gtk::Button::with_label("Use plan");
         plan_connect.set_tooltip_text(Some(
-            "Native text chat · Sign in once for this session, then close the browser",
+            "Native ChatGPT · Sign in or use a saved login, then chat without a browser",
         ));
         on(&plan_connect, tx, || Event::Chat(Input::Plan));
         web_bar.append(&plan_connect);
@@ -1267,6 +1271,13 @@ impl Page {
         });
         chat_tip.add_css_class("minor");
         chat_tip.set_visible(false);
+        let partial = gtk::Button::new();
+        press::key(&partial, &label("Partial reply", "action"), Style::Key);
+        partial.set_visible(false);
+        partial.set_focus_on_click(false);
+        partial.set_tooltip_text(Some("Read or copy the interrupted reply. This text is temporary and isn’t sent as chat history."));
+        on(&partial, tx, || Event::Chat(Input::Partial));
+        tools.append(&partial);
         tools.append(&chat_tip);
         let space = gtk::Box::new(H, 0);
         space.set_hexpand(true);
@@ -1637,6 +1648,7 @@ impl Page {
             chat_notice,
             plan_connect,
             plan_model,
+            partial,
             plan_usage,
             plan_delete,
             web_external: external,

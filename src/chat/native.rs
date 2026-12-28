@@ -19,7 +19,9 @@ use std::{
 
 mod direct;
 mod history;
+mod streaming;
 use direct::Direct;
+pub use streaming::Partial;
 const REGISTRATION: Option<&str> = option_env!("CODEX_NATIVE_CHAT_REGISTRATION");
 pub fn registered() -> bool {
     REGISTRATION.is_some()
@@ -129,6 +131,8 @@ pub enum Reply {
     Login(u64, Result<Arc<Transport>, Error>),
     Open(u64, u64, Result<Thread, Error>),
     Delta(u64, u64, Message),
+    Append(u64, u64),
+    PlanDone(u64, u64, Result<String, Error>),
     Done(u64, u64, Result<(String, Vec<Message>), Error>),
 }
 fn deliver(tx: &Sender, r: Reply) {
@@ -141,6 +145,7 @@ pub struct Stream {
     files: Vec<String>,
     active: Arc<AtomicBool>,
     messages: Vec<Message>,
+    pending: Option<streaming::Pending>,
 }
 impl Drop for Stream {
     fn drop(&mut self) {
@@ -435,12 +440,24 @@ impl Client {
         self.web.pending = Some(Action::Send);
         self.tasks.sync_chat_controls = true;
         let active = Arc::new(AtomicBool::new(true));
+        let pending = direct.as_ref().map(|_| streaming::Pending::default());
+        let messages = if pending.is_some() {
+            vec![Message {
+                id: format!("reply-{id}"),
+                role: "assistant".into(),
+                text: String::new(),
+            }]
+        } else {
+            vec![]
+        };
+        self.web.partial = None;
         self.web.streaming = Some(Stream {
             model: model.clone(),
             prompt: prompt.clone(),
             files: files.clone(),
             active: active.clone(),
-            messages: vec![],
+            messages,
+            pending: pending.clone(),
         });
         if conversation.is_none() {
             let first = prompt.trim().lines().next().unwrap_or_default();
@@ -462,6 +479,28 @@ impl Client {
                 model: &model,
                 text: &prompt,
             };
+            if let (Some(plan), Some(buf)) = (direct, pending) {
+                let running = || !tx.is_closed() && active.load(Ordering::Acquire);
+                let response = uploads
+                    .into_iter()
+                    .map(|u| {
+                        if running() {
+                            u.for_plan()
+                        } else {
+                            Err(Error::Cancelled)
+                        }
+                    })
+                    .collect::<Result<Vec<_>, _>>()
+                    .and_then(|files| {
+                        plan.send(turn, &history, files, running, |delta| {
+                            buf.receive(&tx, epoch, n, delta)
+                        })
+                    });
+                if running() {
+                    deliver(&tx, Reply::PlanDone(epoch, n, response));
+                }
+                return;
+            }
             let mut messages = Vec::<Message>::new();
             let mut shown = None::<Instant>;
             let mut size = 0usize;
@@ -486,20 +525,7 @@ impl Client {
                 }
                 true
             };
-            let response = if let Some(plan) = direct {
-                let running = || !tx.is_closed() && active.load(Ordering::Acquire);
-                uploads
-                    .into_iter()
-                    .map(|u| {
-                        if running() {
-                            u.for_plan()
-                        } else {
-                            Err(Error::Cancelled)
-                        }
-                    })
-                    .collect::<Result<Vec<_>, _>>()
-                    .and_then(|files| plan.send(turn, &history, files, running, receive))
-            } else if let Some(client) = client {
+            let response = if let Some(client) = client {
                 client.send(turn, receive)
             } else {
                 Err(Error::Login)
@@ -539,6 +565,14 @@ impl Client {
     }
     pub fn discard_native_response(&mut self) {
         if let Some(partial) = self.web.streaming.take() {
+            // A selected live label may own the keyboard focus. Move it before
+            // removing its row so GTK never tries to focus a retired label.
+            if self.foreground
+                && GtkWindowExt::focus(&self.ui.window)
+                    .is_some_and(|w| w.is_ancestor(&self.ui.transcript))
+            {
+                self.ui.prompt.grab_focus();
+            }
             self.ui.prompt.buffer().set_text(&partial.prompt);
             self.ui.recall.reset();
             self.web_render(false);
@@ -557,8 +591,9 @@ impl Client {
             self.web.parent = None;
             self.web.loaded = false;
         }
+        self.keep_partial(true);
         self.discard_native_response();
-        self.ui.message("Stopped receiving. The service may finish the request. Check history before resending.",false);
+        self.ui.message(if self.web.partial.is_some(){"Stopped · Partial reply available. The service may still finish."}else{"Stopped receiving. The service may finish the request. Check history before resending."},false);
     }
     fn native_done(&mut self, n: u64, result: Result<(String, Vec<Message>), Error>) {
         self.native.sending.remove(&self.active.tx.page);
@@ -571,9 +606,16 @@ impl Client {
                     self.web.loaded = false;
                     self.web.parent = None;
                 }
+                self.keep_partial(false);
                 self.discard_native_response();
                 let error = other.err().unwrap_or(Error::Incomplete);
-                if self.native.using_plan() && matches!(error, Error::Status(429)) {
+                if self.web.partial.is_some() && matches!(error, Error::Incomplete | Error::Network)
+                {
+                    self.ui.message(
+                        "Reply interrupted · Draft restored. Open Partial reply to copy the text.",
+                        true,
+                    )
+                } else if self.native.using_plan() && matches!(error, Error::Status(429)) {
                     self.ui.message(
                         "ChatGPT limit reached. See Manage usage before retrying. Draft kept.",
                         true,
@@ -693,6 +735,8 @@ impl Client {
                     }
                 }
             }
+            Reply::Append(e,n) if epoch==e && current==n && self.web.pending==Some(Action::Send)=>self.append_plan(),
+            Reply::PlanDone(e,n,result) if epoch==e && current==n && self.web.pending==Some(Action::Send)=>self.finish_plan(n,result),
             Reply::Delta(e, n, msg)
                 if epoch == e && current == n && self.web.pending == Some(Action::Send) =>
             {

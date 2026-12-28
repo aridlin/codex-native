@@ -34,6 +34,8 @@ pub enum Input {
     Native(Box<native::Reply>),
     Plan,
     DeleteLocal,
+    Partial,
+    DiscardPartial(u64),
     Connect,
     Refresh,
     Window,
@@ -56,6 +58,7 @@ pub struct Web {
     pub loaded: bool,
     pub parent: Option<String>,
     pub streaming: Option<native::Stream>,
+    pub partial: Option<native::Partial>,
     pub busy: bool,
     pub serial: u64,
     pub pending: Option<Action>,
@@ -81,6 +84,7 @@ impl Web {
         self.loaded = false;
         self.parent = None;
         self.streaming = None;
+        self.partial = None;
         self.window = 32;
         self.window_end = None;
     }
@@ -92,6 +96,7 @@ impl Web {
         self.loaded = false;
         self.parent = None;
         self.streaming = None;
+        self.partial = None;
         self.busy = false;
         self.pending = None;
         self.serial += 1;

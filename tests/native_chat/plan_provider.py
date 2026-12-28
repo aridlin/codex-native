@@ -25,6 +25,7 @@ class Fixture:
         self.key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
         self.history = []
         self.with_files = False
+        self.tail = ' on the riverbank.\nŻółte liście 🍂'
         self.files = {
             'trees.pdf': b'%PDF-1.6 synthetic',
             'leaves.png': base64.b64decode('iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAIAAACQkWg2AAAAIklEQVR4nGNkaGAgCTCRppxhVANRgIk4ZQgwqoEYQHIoAQC7HwCg8pZY7gAAAABJRU5ErkJggg=='),
@@ -120,7 +121,7 @@ class Fixture:
                 self.key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
             self.note('token')
             return reply(dict(access_token='short', id_token=jwt, scope=self.q['scope'], expires_in=2, refresh_token='test-renew', token_type='Bearer'))
-        assert self.scenario in ('plan', 'stop-plan', 'save-plan', 'files-plan', 'resume-plan', 'key-first', 'keyring')
+        assert self.scenario in ('plan', 'stop-plan', 'drop-plan', 'active-plan', 'idle-plan', 'save-plan', 'files-plan', 'resume-plan', 'key-first', 'keyring')
         assert req.headers['Authorization'] == 'Bearer renewed'
         if path.path == '/v1/models':
             self.note('models')
@@ -156,6 +157,23 @@ class Fixture:
         event(type='response.output_text.delta', delta=partial)
         self.note('partial ' + name)
         assert self.gate(name).wait(35)
+        if self.scenario == 'drop-plan' and 'interrupted' not in self.events:
+            for char in self.tail:
+                event(type='response.output_text.delta', delta=char)
+            self.history.clear()
+            self.note('interrupted')
+            return  # Close the connection without a terminal event.
+        if self.scenario == 'idle-plan':
+            time.sleep(124)
+            self.note('idle')
+            self.gate('keep-open').wait(25)
+            return
+        if self.scenario == 'active-plan':
+            for _ in range(5):
+                time.sleep(25)
+                char = final[len(partial)]
+                partial += char
+                event(type='response.output_text.delta', delta=char)
         event(type='response.output_text.delta', delta=final[len(partial):])
         event(type='response.completed', response={'status': 'completed'})
         self.history.append(dict(role='assistant', content=final))

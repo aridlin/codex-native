@@ -20,7 +20,8 @@ from provider import serve
 
 SAVE_CASES = {"save-plan", "files-plan"}
 KEY_CASES = {"keyring", "key-expiry", "key-forget"}
-PLAN_CASES = SAVE_CASES | KEY_CASES | {"key-first", "resume-plan", "plan", "stop-plan", "nonce", "audience", "expired", "issuer", "signature", "permission"}
+TIMED = {"active-plan", "idle-plan"}
+PLAN_CASES = SAVE_CASES | KEY_CASES | TIMED | {"key-first", "resume-plan", "plan", "stop-plan", "drop-plan", "nonce", "audience", "expired", "issuer", "signature", "permission"}
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from reconnect import isolated_screen, process, wait
@@ -98,7 +99,7 @@ def exercise(app, screen, home, service, stop, env):
         screen.sync()
         time.sleep(0.3)
 
-    def expect_text(x, y, expected, copy_button=False):
+    def expect_text(x, y, expected, copy_button=False, target=None):
         # Disown old copies before every assertion. A stale selection must never pass.
         w = root.create_window(0, 0, 1, 1, 0, X.CopyFromParent)
         clip = screen.intern_atom("CLIPBOARD")
@@ -106,7 +107,7 @@ def exercise(app, screen, home, service, stop, env):
         utf = screen.intern_atom("UTF8_STRING")
         w.set_selection_owner(clip, X.CurrentTime)
         screen.sync()
-        click(x, y)
+        click(x, y, target)
         if not copy_button:
             key("a", ctrl)
             key("c", ctrl)
@@ -173,7 +174,7 @@ def exercise(app, screen, home, service, stop, env):
             click(657, 318)
             dialog = wait(lambda: window(True), "plan consent")
             size = dialog.get_geometry()
-            if stop in SAVE_CASES:
+            if stop in SAVE_CASES | TIMED or stop == "drop-plan":
                 click(29, 218, dialog)
             if stop == "key-first":
                 click(29, 256, dialog)
@@ -250,7 +251,7 @@ def exercise(app, screen, home, service, stop, env):
             assert not service.failures and len(service.history) == 4
             return
         until("keys")
-        if stop not in SAVE_CASES | {"plan", "stop-plan"}:
+        if stop not in SAVE_CASES | TIMED | {"plan", "stop-plan", "drop-plan"}:
             time.sleep(0.7)
             assert service.events == ["authorize", "token", "keys"] and not service.failures
             return
@@ -280,6 +281,42 @@ def exercise(app, screen, home, service, stop, env):
         if stop == "stop-plan":
             click(775, 518)
         service.gate("spring").set()
+        if stop in TIMED:
+            event = "final spring" if stop == "active-plan" else "idle"
+            wait(lambda: event in service.events or service.failures, event, 150)
+            assert not service.failures
+            if stop == "active-plan":
+                wait(lambda: len(files()) == 1, "long stream completed")
+                saved = json.loads(files()[0].read_text())["messages"]
+                assert saved[1]["text"] == service.cases["spring"][2]
+                return
+        if stop in {"drop-plan", "stop-plan", "idle-plan"}:
+            interrupted = stop == "drop-plan"
+            if stop != "idle-plan":
+                until("interrupted" if interrupted else "final spring")
+            assert not files()
+            expect_text(115, 361, service.cases["spring"][0])
+            click(126, 398)
+            dialog = wait(lambda: window(True), "partial reply")
+            size = dialog.get_geometry()
+            expected = service.cases["spring"][1] + (service.tail if interrupted else "")
+            expect_text(size.width - 92, size.height - 34, expected, True, dialog)
+            click(46, size.height - 34, dialog)
+            assert not window(True) and not files() and service.events.count("partial spring") == 1
+            if stop == "idle-plan":
+                assert "final spring" not in service.events and not service.failures
+                service.gate("keep-open").set()
+                return
+            if interrupted:
+                # The original prompt must still be editable. Retry exactly once by hand.
+                expect_text(115, 361, service.cases["spring"][0])
+                key("Return")
+                until("final spring")
+                assert service.events.count("partial spring") == 2 and not service.failures
+                assert len(files()) == 1 and service.tail not in files()[0].read_text()
+                saved = json.loads(files()[0].read_text())["messages"]
+                assert [line["text"] for line in saved] == [service.cases["spring"][i] for i in (0, 2)]
+                return
         until("final spring")
         if stop in SAVE_CASES:
             wait(lambda: len(files()) == 1, "one saved conversation", 4)
@@ -394,6 +431,8 @@ def run(stop):
                 from private_keyring import temporary_keyring
                 keyring = temporary_keyring(home, env)
                 scenarios = ("key-first", stop)
+            if stop in TIMED or stop == "drop-plan":
+                env["G_DEBUG"] = "fatal-criticals"
             with keyring:
                 for scenario in scenarios:
                     with process(["/fixture/app"], env=env, cwd=home) as app:

@@ -378,7 +378,7 @@ impl Plan {
         history: &[Message],
         files: Vec<Attachment>,
         active: impl Fn() -> bool,
-        mut receive: impl FnMut(&Message) -> bool,
+        mut receive: impl FnMut(&str) -> bool,
     ) -> Result<String, Error> {
         if !self.models.iter().any(|(slug, _)| slug == turn.model)
             || !id(turn.id)
@@ -424,21 +424,20 @@ impl Plan {
             self.http
                 .agent
                 .post(format!("{}/responses", self.http.root))
+                // The shared body budget applies to the whole response. Use an
+                // idle read limit for streaming, keeping the global deadline.
+                .config()
+                .timeout_recv_body(None)
+                .timeout_per_read(Some(Duration::from_secs(120)))
+                .build()
                 .header("Authorization", auth)
                 .header("Accept", "text/event-stream")
                 .header("Content-Type", "application/json")
                 .send(&body),
             "text/event-stream",
         )?;
-        let mut msg = Message {
-            id: format!("reply-{}", turn.id),
-            role: "assistant".into(),
-            text: String::new(),
-        };
-        read_reply(response.as_reader(), |text| {
-            msg.text.push_str(text);
-            receive(&msg)
-        })?;
+        drop(body);
+        read_reply(response.as_reader(), |delta| active() && receive(delta))?;
         Ok(turn
             .conversation
             .map(str::to_owned)

@@ -274,6 +274,8 @@ impl Client {
         let text_only = native && !plan;
         u.attachments
             .show_upload_button(plan || (!native && !local_id));
+        u.partial.set_visible(plan && self.web.partial.is_some());
+        u.partial.set_sensitive(!sending);
         u.plan_usage.set_visible(plan);
         u.plan_delete
             .set_visible(local_id && plan && self.web.loaded);
@@ -463,6 +465,12 @@ impl Client {
         match input {
             Input::Plan => self.choose_plan(),
             Input::DeleteLocal => self.ask_remove_local(),
+            Input::Partial => self.show_partial(),
+            Input::DiscardPartial(n) if self.web.serial == n => {
+                self.ui.prompt.grab_focus();
+                self.web.partial = None;
+                self.web_sync();
+            }
             Input::Native(reply) => self.native_reply(*reply),
             Input::Switch(web) => {
                 if self.active.id.is_none()
