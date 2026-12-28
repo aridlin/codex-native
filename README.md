@@ -935,7 +935,7 @@ Only enable the tool for sites you trust. The browser checks labels and form typ
 
 ### Android companion
 
-[Download the Android APK](https://github.com/aridlin/codex-native/releases/download/v0.48.0/codex-native-android.apk) · [APK checksum](https://github.com/aridlin/codex-native/releases/download/v0.48.0/codex-native-android.apk.sha256) · [Relay setup and Android build](companion/README.md)
+[Download the Android APK](https://github.com/aridlin/codex-native/releases/download/v0.49.0/codex-native-android.apk) · [APK checksum](https://github.com/aridlin/codex-native/releases/download/v0.49.0/codex-native-android.apk.sha256) · [Relay setup and Android build](companion/README.md)
 
 The independent companion requires Android 10 or newer and a Linux computer configured for the private relay. The public download does not contain a relay host key. Open Codex Native on Linux, sign in through Codex, then choose **Remote → Android / Codex Native → Pair phone**. Scan the QR using a camera that supports app links or paste the invitation into the companion. Tap **Connect laptop**. Confirm **Match & pair** on Linux only if the six digits match. The invitation expires after five minutes. Treat the link and QR as private.
 
@@ -946,6 +946,14 @@ Choose **Model** in an idle chat to set the composer and new-chat defaults on th
 With both apps on v0.47.0 or later, the phone waits for Codex to confirm a send or steer. Queue confirms that the laptop added the item to its queue. You can keep typing while you wait. If delivery is uncertain, check the chat before retrying. You can edit the text and retry after confirmation if the original laptop draft and attachment are unchanged. The phone never resends automatically.
 
 The companion covers recent Codex conversations, new tasks, live replies, Plan, Steer, Queue, Stop, regular questions and approval decisions. The phone shows up to 80 recent message rows with a size cap. It can attach one file per message or save an available project file or image from the chat, up to 6 MiB each. Uploads stay in the laptop’s private `codex-native/phone-files` data folder so saved conversations can still reference them. Use the desktop for confidential fields, detailed tools, full history, larger files and ChatGPT plan conversations.
+
+#### Phone drafts and search
+
+Leave a chat with the back arrow to keep your draft. **Drafts / On this phone** lists unsent messages, including new chats with no conversation ID yet. Search matches recent chat names, draft text and attachment names. Use **×** beside a draft to delete it after confirmation.
+
+The phone autosaves after a short typing pause and when leaving a chat. It keeps an encrypted local copy of the selected attachment, up to 6 MiB, and uses the Android Keystore to protect drafts. Opening a draft requires the paired laptop. A restored draft stays in the composer until you choose to send it. If the last delivery is uncertain, check the chat before retrying. Forgetting the laptop on Android removes phone drafts and the local pairing key.
+
+![Phone drafts and recent conversations on an emulator](screenshots/android-drafts.png)
 
 #### Background alerts on Android
 

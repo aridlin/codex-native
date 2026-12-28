@@ -53,6 +53,12 @@ final class Pair {
         return keys;
     }
 
+    static Key storageKey() throws Exception {
+        Key key=store().getKey(KEY,null);
+        if(key==null)throw new KeyStoreException("Pair the laptop first");
+        return key;
+    }
+
     void save(Context context) throws Exception {
         Key key = store().getKey(KEY, null);
         if (key == null) {

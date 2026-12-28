@@ -18,7 +18,6 @@ public final class Main extends Activity {
     private TextView status,title,delivery,modelButton,alertLink;
     private JSONObject picker,submitted,requestedModel;
     private boolean awaiting,unconfirmed;
-    private String draftFile="";
     private EditText composer;
     private Pair pair;
     String selected="",currentThread="";
@@ -28,6 +27,15 @@ public final class Main extends Activity {
     private String previous="",phase="",turn="",fileName="",payload="",pendingLink="";
     private int page;
     private byte[] download;
+    private Drafts drafts;
+    private EditText search;
+    private JSONArray recent=new JSONArray();
+    private JSONObject requestedDraft;
+    private String slot="",blob="",sentBlob="";
+    private boolean dirty,loadingFile;
+    private final Handler timer=new Handler(Looper.getMainLooper());
+    private final Runnable saveLater=this::saveDraft;
+    private TextView storageWarning;
 
     @Override public void onCreate(Bundle b) {
         super.onCreate(b);
@@ -43,6 +51,7 @@ public final class Main extends Activity {
             return ins;
         });
         try { pair=Pair.read(this); } catch(Exception e){toast("Could not unlock saved phone pairing");}
+        if(pair!=null)drafts=new Drafts(this,pair,this::storageChanged);
         showHome();
         incoming(getIntent());
     }
@@ -63,7 +72,7 @@ public final class Main extends Activity {
         }
     }
     @Override public void onStop(){
-        started=false;Link.detach(this);connected=false;busy=false;
+        saveDraft();started=false;Link.detach(this);connected=false;busy=false;
         super.onStop();
     }
     @SuppressWarnings("deprecation")
@@ -94,6 +103,16 @@ public final class Main extends Activity {
         alertLink.setVisibility(View.GONE);ui.add(root,alertLink);
         delivery=ui.label("",13,ALERT);
         delivery.setVisibility(View.GONE);ui.add(root,delivery);
+        storageWarning=ui.label("",13,ALERT);
+        storageWarning.setVisibility(View.GONE);ui.add(root,storageWarning);
+        if(drafts!=null && drafts.failed)showStorageWarning();
+        search=null;
+        if(page==1){
+            search=ui.input("Search chats and drafts");search.setSingleLine(true);
+            search.setImeOptions(android.view.inputmethod.EditorInfo.IME_ACTION_DONE);
+            search.addTextChangedListener(watch(this::renderHome));
+            ui.add(root,search);
+        }
         scroll=new ScrollView(this);body=ui.box(false);scroll.addView(body);
         root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         controls=ui.box(false);root.addView(controls);
@@ -106,11 +125,10 @@ public final class Main extends Activity {
     }
     private void showHome(){
         if(busy){toast("Waiting for the desktop");return;}
-        if(composer!=null && (composer.length()>0 || !payload.isEmpty())){
-            confirm("Discard this phone draft?",()->{composer=null;fileName="";payload="";showHome();});return;
-        }
+        saveDraft();
+        fileName="";payload="";slot="";blob="";sentBlob="";loadingFile=false;requestedDraft=null;
         selected="";currentThread="";Link.page(this);page=pair==null?0:1;reset("///   CODEX  /  NATIVE");
-        submitted=null;awaiting=false;unconfirmed=false;draftFile="";picker=null;requestedModel=null;
+        submitted=null;awaiting=false;unconfirmed=false;picker=null;requestedModel=null;
         if(pair==null){
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
             status("ANDROID    /    COMPANION",false);
@@ -127,14 +145,14 @@ public final class Main extends Activity {
                 try{
                     Pair candidate=new Pair(field.getText().toString().trim());
                     candidate.save(this);
-                    pair=candidate;pendingLink="";field.setText("");showHome();startLink();
+                    pair=candidate;drafts=new Drafts(this,pair,this::storageChanged);pendingLink="";field.setText("");showHome();startLink();
                 }catch(IllegalArgumentException e){toast("Use the full Codex Native pairing link");}
                 catch(Exception e){toast("Could not save an encrypted pairing");}
             }));
             ui.add(body,ui.label("Pair once. Your phone remembers this laptop until you forget it.",13,MUTE));
         }else{
-            banner("CHATS");
-            ui.add(controls,ui.key("+   NEW CHAT",true,()->command(msg("new"))));
+            renderHome();
+            ui.add(controls,ui.key("+   NEW CHAT",true,()->openChat(null,"")));
             if(!pair.invite.isEmpty() && !connected)waiting(pair);
         }
     }
@@ -174,11 +192,12 @@ public final class Main extends Activity {
             startActivity(new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
                 .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,getPackageName()));
         }));
+        ui.add(form,ui.label("Drafts and attachments are saved on this phone. Forgetting the laptop deletes them.",13,MUTE));
         ui.add(form,ui.key("FORGET LAPTOP",false,()->{
             dialog.dismiss();
-            confirm("Remove saved pairing from this phone?",()->{
+            confirm("Forget this laptop and delete all phone drafts for it?",()->{
                 Alerts.turnOff(this);Link.close();connected=false;busy=false;pendingChat="";supportsAlerts=false;
-                try{Pair.forget(this);pair=null;composer=null;payload="";fileName="";showHome();}
+                try{Pair.forget(this);if(drafts!=null)drafts.forget();drafts=null;recent=new JSONArray();pair=null;composer=null;payload="";fileName="";showHome();}
                 catch(Exception e){toast("Could not remove saved pairing");}
             });
         }));
@@ -223,28 +242,141 @@ public final class Main extends Activity {
         status(text,online);
         openPending();
     }
+    private static android.text.TextWatcher watch(Runnable change){
+        return new android.text.TextWatcher(){
+            public void beforeTextChanged(CharSequence s,int start,int count,int after){}
+            public void onTextChanged(CharSequence s,int start,int before,int count){}
+            public void afterTextChanged(android.text.Editable s){change.run();}
+        };
+    }
+    private void showStorageWarning(){
+        storageWarning.setVisibility(View.VISIBLE);
+        storageWarning.setText(drafts.ready?"Draft save failed. Keep the app open and check phone storage.":"Could not unlock drafts. Restart the app before editing.");
+    }
+    private void storageChanged(){
+        if(isDestroyed() || drafts==null)return;
+        if(drafts.failed)showStorageWarning();
+        else storageWarning.setVisibility(View.GONE);
+        if(page==1 && (connected || pair.invite.isEmpty()))renderHome();
+        openPending();
+    }
+    private void saveDraft(){
+        timer.removeCallbacks(saveLater);
+        if(!dirty || drafts==null || !drafts.ready || slot.isEmpty() || composer==null)return;
+        dirty=false;
+        if(!hasDraft()){drafts.remove(slot);return;}
+        JSONObject snapshot=msg("draft","slot",slot,"page",selected,"thread",currentThread,
+            "title",currentThread.isEmpty()?"New chat":title.getText().toString(),
+            "text",composer.getText().toString(),"blob",blob,"name",fileName,
+            "ticket",submitted==null?"":submitted.optString("ticket"),
+            "sentText",submitted==null?"":submitted.optString("text"),
+            "sentName",submitted==null?"":submitted.optString("name"),"sentBlob",sentBlob);
+        drafts.put(snapshot,payload);
+    }
+    private void persistNow(){dirty=true;saveDraft();}
+    private void restoreDraft(JSONObject entry){
+        dirty=false;loadingFile=false;fileName="";blob="";sentBlob="";payload="";
+        slot=entry==null?java.util.UUID.randomUUID().toString():entry.optString("slot");
+        if(entry!=null){
+            title.setText(entry.optString("title","New chat"));
+            composer.setText(entry.optString("text"));composer.setSelection(composer.length());
+            fileName=entry.optString("name");blob=entry.optString("blob");
+            String ticket=entry.optString("ticket");
+            if(!ticket.isEmpty()){
+                submitted=msg("draft","ticket",ticket,"name",entry.optString("sentName"),"text",entry.optString("sentText"));
+                sentBlob=entry.optString("sentBlob");awaiting=true;
+                deliveryNote("Checking the previous delivery…",false);
+            }
+            if(!blob.isEmpty()){
+                String expected=blob;
+                loadingFile=true;
+                drafts.loadFile(blob,value->{
+                    if(!blob.equals(expected) || composer==null)return;
+                    loadingFile=false;payload=value;buttons();
+                    if(value.isEmpty())toast("File unavailable. Remove or replace it before sending.");
+                });
+            }
+            if(!entry.optString("page").equals(selected) || !entry.optString("thread").equals(currentThread))persistNow();
+        }
+        composer.addTextChangedListener(watch(()->{
+            dirty=true;timer.removeCallbacks(saveLater);timer.postDelayed(saveLater,300);
+        }));
+    }
+    private void openChat(JSONObject entry,String id){
+        if(!connected || busy || drafts==null || !drafts.ready){
+            toast(!connected?"Waiting for the laptop":"Waiting for the app");return;
+        }
+        requestedDraft=entry;
+        if(!id.isEmpty())command(msg("open","id",id));
+        else if(entry==null)command(msg("new"));
+        else command(msg("new","draftPage",entry.optString("page"),"ticketId",entry.optString("ticket")));
+    }
+    private static boolean matches(String filter,String text){
+        String lower=text.toLowerCase(java.util.Locale.ROOT);
+        for(String word:filter.split("\\s+"))if(!lower.contains(word))return false;
+        return true;
+    }
+    private void renderHome(){
+        if(page!=1 || drafts==null || search==null)return;
+        body.removeAllViews();
+        String query=search.getText().toString().trim().toLowerCase(java.util.Locale.ROOT);
+        if(query.isEmpty())banner("CHATS");
+        int count=0;
+        for(JSONObject d:drafts.all()){
+            String name=d.optString("title");
+            String content=d.optString("text"),file=d.optString("name");
+            if(!matches(query,name+" "+content+" "+file))continue;
+            if(count++==0)ui.add(body,ui.label("DRAFTS   /   ON THIS PHONE",13,GREEN));
+            LinearLayout row=ui.box(true);
+            String preview=content.trim().replaceAll("\\s+"," ");
+            String prefix=file.isEmpty()?"":"  + "+file;
+            TextView item=ui.key(name+prefix+(preview.isEmpty()?"":"\n"+preview),false,
+                ()->openChat(d,d.optString("thread")));
+            item.setMaxLines(2);item.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            item.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);item.setTextColor(INK);
+            ui.fill(row,item);
+            TextView remove=ui.key("×",false,()->confirm("Delete this draft and its phone attachment?",()->{
+                if(!busy && drafts!=null && page==1){drafts.remove(d.optString("slot"));renderHome();}
+            }));
+            remove.setContentDescription("Delete phone draft");
+            row.addView(remove);ui.add(body,row);
+        }
+        int shown=0;
+        if(recent!=null)for(int i=0;i<recent.length();i++){
+            JSONObject row=recent.optJSONObject(i);
+            String id=row.optString("id"),name=row.optString("name");
+            if(!matches(query,name))continue;
+            if(shown++==0 && count>0)ui.add(body,ui.label("RECENT   /   LAPTOP",13,GREEN));
+            TextView item=ui.key(name,false,()->openChat(null,id));
+            item.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
+            item.setMaxLines(2);item.setTextColor(INK);
+            String badge=row.optString("badge");
+            if(!badge.isEmpty())ui.add(body,ui.label("●  "+badge,12,ALERT));
+            ui.add(body,item);
+        }
+        if(shown+count==0)ui.add(body,ui.label(!query.isEmpty()?"No matching chats or drafts":
+            connected?"Start a task on this laptop.":"Waiting for laptop…",15,MUTE));
+    }
     private boolean hasDraft(){
-        return composer!=null && (composer.length()>0 || !payload.isEmpty());
+        return composer!=null && (composer.length()>0 || !blob.isEmpty());
     }
     private void followAlert(){
         if(!connected || busy || awaiting){toast("Waiting for the desktop");return;}
-        if(hasDraft()){
-            confirm("Discard this phone draft and open the other chat?",()->{
-                if(!connected || busy || awaiting)return;
-                composer.setText("");fileName="";payload="";buttons();alertLink.setVisibility(View.GONE);openPending();
-            });
-        }else {alertLink.setVisibility(View.GONE);openPending();}
+        saveDraft();
+        alertLink.setVisibility(View.GONE);
+        openPending(true);
     }
-    private void openPending(){
-        if(!connected || !started || busy || pendingChat.isEmpty())return;
+    private void openPending(){openPending(false);}
+    private void openPending(boolean switchNow){
+        if(!connected || !started || busy || pendingChat.isEmpty() || drafts==null || !drafts.ready)return;
         String id=pendingChat;
-        if(!id.equals(currentThread) && (awaiting || hasDraft())){
+        if(!id.equals(currentThread) && (awaiting || (!switchNow && hasDraft()))){
             alertLink.setVisibility(View.VISIBLE);
             return;
         }
         if(alertLink.getVisibility()==View.VISIBLE)return;
         pendingChat="";
-        if(!id.equals(currentThread))command(msg("open","id",id,"fromAlert",true));
+        if(!id.equals(currentThread)){requestedDraft=null;command(msg("open","id",id,"fromAlert",!switchNow));}
     }
     void reply(JSONObject req,JSONObject data,boolean action){
         if(action)busy=false;
@@ -254,9 +386,10 @@ public final class Main extends Activity {
     private void display(JSONObject req,JSONObject data) {
         if(data.optBoolean("unchanged"))return;
         if(data.has("error")){
+            if(req.optString("op").equals("new") || req.optString("op").equals("open"))requestedDraft=null;
             if(req.has("ticket")){
                 awaiting=false;unconfirmed=false;submitted=null;
-                deliveryNote(data.optString("error"),true);
+                deliveryNote(data.optString("error"),true);persistNow();
             }else if(!req.optString("op").equals("state"))toast(data.optString("error"));
             else if(page==2){
                 status("CHAT CLOSED   /   GO BACK",false);
@@ -277,11 +410,16 @@ public final class Main extends Activity {
                 return;
             }
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
-            selected=data.optString("open");currentThread="";Link.page(this);
-            submitted=null;awaiting=false;unconfirmed=false;draftFile="";picker=null;requestedModel=null;
+            saveDraft();
+            selected=data.optString("open");
+            currentThread=data.isNull("thread")?req.optString("id"):data.optString("thread");
+            Link.page(this);
+            submitted=null;awaiting=false;unconfirmed=false;sentBlob="";picker=null;requestedModel=null;
             page=2;reset("CODEX");
             composer=ui.input("Ask Codex anything");
-            ui.add(controls,composer);phase="";buttons();return;
+            ui.add(controls,composer);phase="";
+            restoreDraft(requestedDraft!=null?requestedDraft:drafts.find(currentThread));
+            requestedDraft=null;buttons();return;
         }
         if(data.has("receipt")){
             receipt(data.optJSONObject("receipt"));return;
@@ -302,25 +440,22 @@ public final class Main extends Activity {
         body.removeAllViews();
         if(page==1){
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
-            banner("CHATS");
-            JSONArray chats=data.optJSONArray("chats");
-            if(chats==null)return;
-            if(chats.length()==0)ui.add(body,ui.label("Start a task on this laptop.",15,MUTE));
-            for(int i=0;i<chats.length();i++){
-                JSONObject row=chats.optJSONObject(i);
-                TextView item=ui.key(row.optString("name"),false,()->command(msg("open","id",row.optString("id"))));
-                item.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
-                item.setMaxLines(2);item.setTextColor(INK);
-                String badge=row.optString("badge");
-                if(!badge.isEmpty())ui.add(body,ui.label("●  "+badge,12,ALERT));
-                ui.add(body,item);
-            }
+            recent=data.optJSONArray("chats");
+            renderHome();
             scroll.post(()->scroll.scrollTo(0,offset));
             return;
         }
-        currentThread=data.optString("thread","");
+        if(!data.isNull("thread") && !data.optString("thread").isEmpty()
+            && !currentThread.equals(data.optString("thread"))){
+            currentThread=data.optString("thread");
+            if(hasDraft())persistNow();
+        }
         Alerts.viewed(this,currentThread);
-        title.setText(data.optString("name","Codex"));
+        String heading=data.optString("name","Codex");
+        if(!heading.contentEquals(title.getText())){
+            title.setText(heading);
+            if(hasDraft() && !currentThread.isEmpty())persistNow();
+        }
         String next=data.optString("phase");
         turn=data.optString("turn");
         if(!next.equals(phase)){phase=next;buttons();}
@@ -454,7 +589,9 @@ public final class Main extends Activity {
     private void buttons(){
         if(composer==null)return;
         controls.removeViews(1,controls.getChildCount()-1);
-        if(!fileName.isEmpty())ui.add(controls,ui.key(fileName+"   ×",false,()->{fileName="";payload="";buttons();}));
+        if(!fileName.isEmpty())ui.add(controls,ui.key((loadingFile?"Loading · ":payload.isEmpty()?"Missing · ":"")+fileName+"   ×",false,()->{
+            fileName="";payload="";blob="";loadingFile=false;buttons();persistNow();
+        }));
         LinearLayout row=ui.box(true);
         row.addView(ui.key("+",false,()->startActivityForResult(new Intent(Intent.ACTION_OPEN_DOCUMENT)
                 .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*"),1)));
@@ -474,21 +611,21 @@ public final class Main extends Activity {
         delivery.setVisibility(text.isEmpty()?View.GONE:View.VISIBLE);
     }
     private boolean sameAttachment(){
-        return submitted!=null && draftFile.equals(payload) && fileName.equals(submitted.optString("name"));
+        return submitted!=null && sentBlob.equals(blob) && fileName.equals(submitted.optString("name"));
     }
     private void finishDelivery(){
         if(composer!=null && sameAttachment()){
             if(submitted.optString("text").equals(composer.getText().toString()))composer.setText("");
-            fileName="";payload="";buttons();
+            fileName="";payload="";blob="";loadingFile=false;buttons();
         }
-        awaiting=false;submitted=null;draftFile="";unconfirmed=false;
-        deliveryNote("",false);
+        awaiting=false;submitted=null;sentBlob="";unconfirmed=false;
+        deliveryNote("",false);persistNow();
     }
     private void receipt(JSONObject r){
         if(!awaiting || submitted==null)return;
         if(r==null || !submitted.optString("ticket").equals(r.optString("ticket"))){
             awaiting=false;submitted=null;
-            deliveryNote("Delivery unknown. Check the conversation before sending again.",true);
+            deliveryNote("Delivery unknown. Check the conversation before sending again.",true);persistNow();
             return;
         }
         switch(r.optString("status")){
@@ -501,6 +638,9 @@ public final class Main extends Activity {
     }
     private void submit(String op){
         if(!connected || busy || awaiting){toast("Waiting for the desktop");return;}
+        if(loadingFile || (!blob.isEmpty() && payload.isEmpty())){
+            toast("Wait for the file or remove it first");return;
+        }
         String text=composer.getText().toString();
         if(text.trim().isEmpty()&&payload.isEmpty())return;
         if(unconfirmed){
@@ -521,7 +661,7 @@ public final class Main extends Activity {
             "text",composer.getText().toString(),"plan",op.equals("plan"),"name",fileName,
             "ticket",java.util.UUID.randomUUID().toString(),"reuse",previousTicket,
             "data",previousTicket.isEmpty()?payload:"");
-        draftFile=payload;awaiting=true;unconfirmed=false;
+        sentBlob=blob;awaiting=true;unconfirmed=false;persistNow();
         deliveryNote("Sending to laptop…",false);
         command(submitted);
     }
@@ -548,7 +688,7 @@ public final class Main extends Activity {
                 }
                 if(data.size()==0){toast("Choose a nonempty file");return;}
                 payload=android.util.Base64.encodeToString(data.toByteArray(),2);
-                fileName=name;buttons();
+                blob="file-"+java.util.UUID.randomUUID();loadingFile=false;fileName=name;buttons();persistNow();
             }
         }catch(Exception e){toast("Cannot transfer this file");}
     }

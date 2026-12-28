@@ -20,6 +20,9 @@ pub(crate) struct Delivery {
     fingerprint: String,
 }
 impl Delivery {
+    pub fn matches(&self, ticket: &str) -> bool {
+        !ticket.is_empty() && ticket == self.id
+    }
     pub fn starting(&mut self, id: &str, text: &str, file: Option<&str>) {
         *self = Self {
             id: id.into(),
@@ -70,6 +73,16 @@ fn signature(text: &str, file: Option<&str>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn only_a_matching_phone_ticket_can_recover_a_newly_started_chat() {
+        let mut d = Delivery::default();
+        assert!(!d.matches(""));
+        d.starting("one", "hello", None);
+        d.turn_started();
+        assert!(d.matches("one"));
+        assert!(!d.matches("two"));
+        assert!(!d.matches(""));
+    }
     #[test]
     fn no_success_until_the_matching_backend_ack() {
         let mut d = Delivery::default();

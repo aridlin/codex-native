@@ -127,6 +127,16 @@ impl Client {
         match string(&req["op"]) {
             "state" if page.is_empty() => return Ok(self.phone_list()),
             "new" => {
+                // A phone draft can predate the first turn and its thread ID.
+                // Reopen the original blank tab, but never silently redirect an
+                // unsent prompt into a chat started independently on Linux.
+                let saved = string(&req["draftPage"]);
+                if !saved.is_empty()
+                    && let Some((c, _)) = self.phone_pages().find(|(c, _)| c.phone_id == saved)
+                    && (c.id.is_none() || c.phone_delivery.matches(string(&req["ticketId"])))
+                {
+                    return Ok(json!({"open":c.phone_id, "thread":c.id}));
+                }
                 if self.other_pages().count() >= 40 {
                     return Err("Close a tab on your laptop first");
                 }
@@ -138,7 +148,7 @@ impl Client {
                     .phone_pages()
                     .find(|(t, _)| t.id.as_deref() == Some(id))
                 {
-                    return Ok(json!({"open":task.phone_id}));
+                    return Ok(json!({"open":task.phone_id,"thread":id}));
                 }
                 let row = self
                     .inbox
@@ -149,7 +159,7 @@ impl Client {
                 if self.other_pages().count() >= 40 {
                     return Err("Close a tab on your laptop first");
                 }
-                return Ok(json!({"open":self.phone_tab(Some(row))}));
+                return Ok(json!({"open":self.phone_tab(Some(row)),"thread":id}));
             }
             _ => {}
         }
