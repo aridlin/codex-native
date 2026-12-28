@@ -602,7 +602,15 @@ impl Ui {
                         label.set_visible(width >= 950 && !label.text().is_empty());
                     }
                     if let Some(top) = top.upgrade() {
-                        top.set_spacing(if width < 980 { 4 } else { 10 });
+                        // The titlebar sets the minimum width of the whole
+                        // window, including the tab strip and composer.
+                        if width < 820 {
+                            top.add_css_class("tight-header");
+                            top.set_spacing(2);
+                        } else {
+                            top.remove_css_class("tight-header");
+                            top.set_spacing(if width < 980 { 4 } else { 10 });
+                        }
                     }
                     current.borrow()(width, height)
                 });
@@ -1325,6 +1333,12 @@ impl Page {
         spinner.connect_visible_notify(move |_| redraw_footer());
         let layout = {
             let header = editor.bar.downgrade();
+            // In a single row the tools sit at the bottom of growing drafts.
+            // Match their actual height so the resize glyph stays on that axis.
+            let expand = editor.button.downgrade();
+            let tool_height = gtk::SizeGroup::new(gtk::SizeGroupMode::None);
+            tool_height.add_widget(&editor.button);
+            tool_height.add_widget(&tools);
             let (win, panel, meta, fields, options, col, hero) = (
                 window.downgrade(),
                 panel.downgrade(),
@@ -1402,6 +1416,11 @@ impl Page {
                 }
                 if compact.replace(slim) == slim {
                     return;
+                }
+                if let Some(button) = expand.upgrade() {
+                    use gtk::{Align, SizeGroupMode as Size};
+                    tool_height.set_mode(if slim { Size::Vertical } else { Size::None });
+                    button.set_valign(if slim { Align::End } else { Align::Center });
                 }
                 if slim {
                     col.remove(&meta);

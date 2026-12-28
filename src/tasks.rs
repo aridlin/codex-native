@@ -30,6 +30,7 @@ pub struct Tasks {
     retired_reviews: HashMap<String, String>,
     pages: BTreeMap<u64, Hidden>,
     order: Vec<u64>,
+    closed: Vec<tabbing::Closed>,
     // with_hidden temporarily parks the primary page outside pages.
     parked_connection: bool,
     pub refresh_chat_cache: bool,
@@ -65,6 +66,8 @@ impl Request {
                 | Self::History(_)
                 | Self::Reload
                 | Self::Flow(_)
+                | Self::ServerQueue(_)
+                | Self::QueueCheck(..)
                 | Self::Stop(..)
                 | Self::Steer { .. }
                 | Self::BudgetSteer(_)
@@ -258,6 +261,7 @@ impl Client {
         }
         self.close_tab_windows();
         self.tasks.order.clear();
+        self.tasks.closed.clear();
         self.tasks.pages.clear();
         self.end_local_session();
         self.pending
@@ -552,6 +556,7 @@ impl Client {
         self.ui.preview.leave_workspace();
         self.ui.suggestions.reset();
         let key = self.active.tx.page;
+        self.tasks.closed.retain(|e| e.page != target.task.tx.page);
         if !self.tasks.order.contains(&target.task.tx.page)
             && let Some(place) = self.tasks.order.iter_mut().find(|p| **p == key)
         {
@@ -960,6 +965,9 @@ impl Client {
         self.efforts();
     }
     fn load_row(&mut self, row: Value) {
+        if let Some(id) = row["id"].as_str() {
+            self.remove_closed_chat(inbox::web(&row), id);
+        }
         if inbox::web(&row) {
             self.web_open(&row);
             self.drafts.clone().restore(self);

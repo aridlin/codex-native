@@ -11,6 +11,7 @@ use std::cell::RefCell;
 const PAGE: usize = 4;
 #[derive(Clone)]
 pub enum Intent {
+    Server,
     Close,
     Add,
     Load,
@@ -224,6 +225,12 @@ impl Panel {
             },
             !s.armed,
             Intent::Add,
+        ));
+        self.copies.append(&self.bind(
+            key("SERVER", Style::Key),
+            "Review messages held by the Codex server",
+            true,
+            Intent::Server,
         ));
         let Some(copy) = &self.saved else { return };
         let count = copy.texts.len();
@@ -521,6 +528,10 @@ impl Client {
             return;
         }
         match intent {
+            Intent::Server => {
+                self.active.flow.close_manager();
+                self.server_queue_action(super::server_queue::Action::Open);
+            }
             Intent::Add => {
                 if !flow.armed(&id) {
                     self.serial += 1;

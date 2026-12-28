@@ -157,6 +157,7 @@ impl Client {
     }
     pub fn forget_visit(&mut self, id: &str) {
         self.tasks.visits.archived(id);
+        self.remove_closed_chat(false, id);
         self.forget_bookmark(id);
         self.sync_visits();
     }

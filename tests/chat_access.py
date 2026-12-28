@@ -34,6 +34,8 @@ def backend():
                 # Acknowledgement alone does not confirm the requested policy.
                 policy = params["sandboxPolicy"]
                 changes += 1
+            elif method == "thread/queue/list":
+                result = dict(data=[], nextCursor=None)
             elif method in ("thread/start", "thread/resume"):
                 if "sandbox" in params:
                     cwd = params["cwd"]

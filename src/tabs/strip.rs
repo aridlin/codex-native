@@ -363,6 +363,14 @@ impl Strip {
                 );
             }
         });
+        if !detached {
+            let overview = icons::button("go-down-symbolic");
+            overview.set_tooltip_text(Some("Search open and recently closed tabs  ·  F10"));
+            overview.set_focus_on_click(false);
+            let send = tx.clone();
+            overview.connect_clicked(move |_| emit(&send, Event::Tab(Action::Overview)));
+            widget.append(&overview);
+        }
         widget.append(&action);
         Self {
             widget,

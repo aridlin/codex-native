@@ -7,6 +7,8 @@ use crate::{
     ui,
 };
 use gtk::{gio, prelude::*};
+mod closed;
+pub(super) use closed::Closed;
 
 impl Tasks {
     pub(super) fn by_chat(&self, web: bool, id: &str) -> Option<u64> {
@@ -102,7 +104,14 @@ impl Client {
         }
         match action {
             Action::Move { key, before } => tabs::reorder(&mut self.tasks.order, key, before),
-            Action::Select(key) => self.select_tab(key),
+            Action::Overview => self.open_tab_picker(),
+            Action::Reopen(key) => self.reopen_tab(key),
+            Action::Select(key) => {
+                if key == current {
+                    self.ui.tabs.reveal(key);
+                }
+                self.select_tab(key);
+            }
             Action::Number(n) => {
                 if let Some(key) = tabs::numbered(&self.tasks.order, n) {
                     // Repeating a shortcut should also reveal a manually
@@ -287,9 +296,10 @@ impl Client {
         let retain = c.retain(p);
         let text = ui::content(&p.prompt);
         let unsaved = crate::drafts::Drafts::editor(c, p);
-        if !retain && (unsaved || w.started()) && confirmed.as_ref() != Some(&text) {
+        let preserve = unsaved && self.recovery.enabled();
+        if !retain && ((unsaved && !preserve) || w.started()) && confirmed.as_ref() != Some(&text) {
             let tx = self.active.tx.clone();
-            let detail = match (unsaved, w.started()) {
+            let detail = match (unsaved && !preserve, w.started()) {
                 (true, true) => {
                     "The draft will be discarded and the temporary ChatGPT browser will close."
                 }
@@ -316,6 +326,14 @@ impl Client {
             );
             return;
         }
+        let web = w.active;
+        let id = if web { w.id.clone() } else { c.id.clone() };
+        let title = if web || id.is_none() {
+            String::new()
+        } else {
+            p.title.text().chars().take(180).collect()
+        };
+        let closed = Closed::new(key, id, web, title, &self.tasks.order);
         if key == self.active.tx.page
             && let Some(next) = self.adjacent(key)
         {
@@ -324,6 +342,16 @@ impl Client {
         if key == self.active.tx.page {
             return;
         }
+        if !retain && preserve {
+            let mut parked = false;
+            self.with_hidden(key, |c| parked = c.drafts.park(c));
+            if !parked {
+                self.ui
+                    .message("Could not keep this draft. The tab is still open.", true);
+                return;
+            }
+        }
+        self.remember_closed(closed);
         self.tasks.order.retain(|&id| id != key);
         if retain {
             self.ui.message("Task still open in Recent.", false);
@@ -334,8 +362,12 @@ impl Client {
                 self.clear_chat_copies();
             }
             self.retire_requests(key);
+            if preserve {
+                self.ui
+                    .message("Draft kept  ·  Alt Shift T reopens the tab", false);
+            }
         }
         self.render_list();
-        self.schedule_recovery();
+        self.flush_recovery();
     }
 }

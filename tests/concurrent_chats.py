@@ -88,6 +88,8 @@ def backend():
                               approvalPolicy="on-request", approvalsReviewer=p["approvalsReviewer"])
             elif method == "thread/name/set":
                 rows[-1]["name"] = p["name"]
+            elif method == "thread/queue/list":
+                result = dict(data=[], nextCursor=None)
             elif method in ("thread/resume", "thread/start"):
                 thread = p.get("threadId") or next(new_ids)
                 result = dict(thread={"id": thread}, model="fixture",

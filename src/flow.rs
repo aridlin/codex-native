@@ -3,7 +3,9 @@
 //! Keep these jobs in this window. Start via the normal checked turn/start
 //! path or explicitly steer one job into the current local turn.
 mod manager;
+mod resume;
 mod saved;
+pub mod server_queue;
 use crate::{
     Client, Event, Phase, Request, Sender, commands, emit,
     press::{self, Style},
@@ -16,6 +18,7 @@ use std::{cell::RefCell, collections::HashMap, os::unix::fs::MetadataExt, path::
 
 pub enum Action {
     Open,
+    Server(server_queue::Action),
     Manage(u64, manager::Intent),
     Steer,
     Queue,
@@ -350,6 +353,7 @@ impl Queue {
 }
 #[derive(Default)]
 pub struct State {
+    pub server_queue: server_queue::State,
     queues: HashMap<String, Queue>,
     manager: Option<manager::Panel>,
     armed: Option<String>,
@@ -370,6 +374,7 @@ impl State {
         self.armed.as_deref() == Some(thread) && self.queued(thread)
     }
     pub fn close_manager(&mut self) {
+        self.server_queue.close();
         if self.manager.take().is_some() {
             self.editing = None;
         }
@@ -591,6 +596,7 @@ impl Client {
             && (!self.ui.attachments.is_empty() || !content(&self.ui.prompt).trim().is_empty())
     }
     pub fn flow_sync(&self) {
+        self.server_queue_sync();
         if let Some(panel) = &self.active.flow.manager {
             panel.sync(self);
         }
@@ -659,6 +665,7 @@ impl Client {
     pub fn flow_action(&mut self, action: Action) {
         match action {
             Action::Open => return self.open_queue(),
+            Action::Server(action) => return self.server_queue_action(action),
             Action::Manage(generation, intent) => return self.manage_queue(generation, intent),
             _ => {}
         }

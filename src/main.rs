@@ -120,6 +120,7 @@ enum Event {
     Dictate,
     Access(bool),
     AccessTimeout(u64),
+    QueueCheckTimeout(u64),
     Approvals,
     InsertPrompt(prompts::Insert),
     PreviewLine(PathBuf, u32),
@@ -238,6 +239,7 @@ fn emit(tx: &Sender, e: Event) {
             | Event::Model
             | Event::Access(_)
             | Event::AccessTimeout(_)
+            | Event::QueueCheckTimeout(_)
             | Event::Dictate
             | Event::Adjust(_)
             | Event::Preferences
@@ -279,6 +281,9 @@ enum Request {
     Manage(management::Request),
     Batch(management::batch::Request),
     Flow(u64),
+    ServerQueue(flow::server_queue::Request),
+    QueueCheck(u64, Value),
+    ReopenTab(u64, u64, u64),
     Remote(remote::Request),
     SignIn(sign_in::Request),
     Adjust(model_picker::Change),
@@ -875,10 +880,19 @@ impl Client {
                 self.ui.prompt.grab_focus();
                 self.ui.prompt.buffer().set_text("$");
             }
-            Command::Queue | Command::Tasks | Command::Jump | Command::Bookmarks => {
+            Command::Queue
+            | Command::ServerQueue
+            | Command::Tabs
+            | Command::Tasks
+            | Command::Jump
+            | Command::Bookmarks => {
                 self.ui.prompt.buffer().set_text("");
                 match cmd {
                     Command::Queue => self.flow_action(flow::Action::Open),
+                    Command::ServerQueue => {
+                        self.server_queue_action(flow::server_queue::Action::Open)
+                    }
+                    Command::Tabs => self.tab_action(tabs::Action::Overview),
                     Command::Jump => self.open_jump(),
                     Command::Bookmarks => self.bookmark_panel(None),
                     _ => self.board_action(board::Action::Open),
@@ -1053,15 +1067,11 @@ impl Client {
             if self.active.id.is_none() && self.ui.browser.is_active() {
                 args["dynamicTools"] = json!([browser::spec()]);
             }
-            self.request(
-                Request::Attach,
-                if self.active.id.is_some() {
-                    "thread/resume"
-                } else {
-                    "thread/start"
-                },
-                args,
-            );
+            if self.active.id.is_some() {
+                self.check_before_resume(args);
+            } else {
+                self.request(Request::Attach, "thread/start", args);
+            }
         } else {
             self.start_turn();
         }
@@ -1440,6 +1450,7 @@ impl Client {
             Event::Tab(action) => self.tab_action(action),
             Event::Access(write) => self.access_changed(write),
             Event::AccessTimeout(token) => self.access_timeout(token),
+            Event::QueueCheckTimeout(token) => self.queue_check_timeout(token),
             Event::Dictate => self.dictate(),
             Event::Goal(action) => self.goal_action(action),
             Event::Agents(action) => self.agents_action(action),
@@ -1721,6 +1732,8 @@ impl Client {
                     && !self.web.active
                     && let Some(
                         cmd @ (Command::Queue
+                        | Command::Tabs
+                        | Command::ServerQueue
                         | Command::Tasks
                         | Command::Actions
                         | Command::Activity
@@ -2027,6 +2040,18 @@ impl Client {
             self.managed(op, v);
             return;
         }
+        if let Request::ReopenTab(login, navigation, key) = req {
+            self.reopen_reply(login, navigation, key, v);
+            return;
+        }
+        if let Request::QueueCheck(login, args) = req {
+            self.queue_checked(login, args, v);
+            return;
+        }
+        if let Request::ServerQueue(op) = req {
+            self.server_queue_reply(op, v);
+            return;
+        }
         if let Request::Flow(n) = req {
             self.flow_reply(n, v);
             return;
@@ -2113,6 +2138,9 @@ impl Client {
             | Request::Batch(_)
             | Request::Manage(_)
             | Request::Flow(_)
+            | Request::ServerQueue(_)
+            | Request::QueueCheck(..)
+            | Request::ReopenTab(..)
             | Request::Remote(_)
             | Request::SignIn(_)
             | Request::Adjust(_)
@@ -2430,6 +2458,10 @@ impl Client {
         if self.active.id.is_none() || self.active.id.as_deref() != p["threadId"].as_str() {
             return;
         }
+        if m == "thread/queue/changed" {
+            self.server_queue_changed(p);
+            return;
+        }
         if matches!(m, "thread/goal/updated" | "thread/goal/cleared") {
             self.goal_changed(p, m == "thread/goal/cleared");
             return;
@@ -2437,6 +2469,7 @@ impl Client {
         if m == "turn/started" {
             self.access_interrupted();
             let id = string(&p["turn"]["id"]);
+            let external = !id.is_empty() && self.cancel_pending_resume();
             if self.active.code_review.is_some() {
                 self.review_child(&p["turn"]);
                 return;
@@ -2446,13 +2479,23 @@ impl Client {
                 return;
             }
             // Phone-originated turns must not consume the local draft.
-            if self.active.phase == Phase::Idle && self.ui.remote.connected() && !id.is_empty() {
+            if self.active.phase == Phase::Idle
+                && (external || self.ui.remote.connected())
+                && !id.is_empty()
+            {
                 self.active.log.turn(id);
                 self.ui.progress.begin();
                 self.active.incoming = true;
                 self.active.turn = Some(id.into());
                 self.active.phase = Phase::Running;
-                self.ui.message("Working remotely…", false);
+                self.ui.message(
+                    if external {
+                        "Another turn started. Your message was not sent."
+                    } else {
+                        "Working remotely…"
+                    },
+                    false,
+                );
             } else {
                 self.running(id);
             }

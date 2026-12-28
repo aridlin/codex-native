@@ -128,6 +128,27 @@ def exercise(app, screen, home, _mock):
     for word in ("meadow", "garden", "ponds"):
         key("Tab", ctrl)
         draft(word)
+
+    # Closing a dirty tab keeps the draft and its position. Both reopening
+    # paths must work without creating a chat or resuming a task.
+    key("2", ctrl)
+    key("w", ctrl)
+    key("t", ("Alt_L", "Shift_L"))
+    draft("garden")
+    key("2", ctrl)
+    draft("garden")
+    key("w", ctrl)
+    key("F10")
+    picker = wait(lambda: next((w for w in windows() if w.id != main.id), None), "tab search")
+    focus(picker)
+    for char in "garden":
+        key(char)
+    key("Return")
+    wait(lambda: [w.id for w in windows()] == [main.id], "restore from search")
+    focus(main)
+    draft("garden")
+    key("Tab", ctrl)
+    draft("ponds")
     calls = requests()
     assert calls.count("started") == 1
     assert not set(calls).intersection({
@@ -170,4 +191,4 @@ if __name__ == "__main__":
             mock.write_text(f"#!/bin/sh\nexec {command}\n")
             mock.chmod(0o700)
             run_test(Path(sys.argv[1]).resolve(strict=True), home, exercise)
-        print("PASS numbered tabs, cycling, docking, autosave of detached edits and whitespace filtering")
+        print("PASS tab search, reopening drafts, numbered tabs, cycling, docking, autosave and whitespace filtering")

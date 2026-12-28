@@ -1,4 +1,5 @@
 //! A tab owns a conversation routing key, never a cloned backend thread.
+pub(crate) mod picker;
 mod strip;
 
 use crate::{
@@ -20,6 +21,8 @@ pub(crate) struct Item {
 
 pub enum Action {
     New,
+    Overview,
+    Reopen(Option<u64>),
     Open(String),
     Select(u64),
     Number(u8),
@@ -61,6 +64,15 @@ pub fn middle_click(line: &gtk::Box, tx: &Sender, key: String) {
 // only in the Git changes dialog.
 pub fn shortcut(tx: &Sender, key: u64, k: gdk::Key, m: gdk::ModifierType) -> bool {
     use gdk::ModifierType as M;
+    let mods = m & (M::CONTROL_MASK | M::ALT_MASK | M::SUPER_MASK | M::SHIFT_MASK);
+    if mods.is_empty() && k == gdk::Key::F10 {
+        emit(tx, Event::Tab(Action::Overview));
+        return true;
+    }
+    if mods == (M::ALT_MASK | M::SHIFT_MASK) && matches!(k, gdk::Key::t | gdk::Key::T) {
+        emit(tx, Event::Tab(Action::Reopen(None)));
+        return true;
+    }
     if !m.contains(M::CONTROL_MASK) || m.intersects(M::ALT_MASK | M::SUPER_MASK) {
         return false;
     }

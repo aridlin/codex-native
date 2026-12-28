@@ -149,7 +149,14 @@ impl Client {
             }
             self.web.clear();
             self.set_product(t.key.web);
-            self.drafts.clone().restore_from(self, t.key);
+            if let Some(page) = t.key.page
+                && self.consume_closed_blank(page)
+            {
+                self.drafts.move_blank_pair(page, self.active.tx.page);
+                self.drafts.clone().restore(self);
+            } else {
+                self.drafts.clone().restore_from(self, t.key);
+            }
             self.sync();
             self.refresh_badges();
         }

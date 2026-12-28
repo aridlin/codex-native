@@ -140,6 +140,11 @@ button.attach-button {min-width:24px;}
 /* Short windows keep the composer and its actions on one line. */
 .laptop .workspace {margin:2px 17px 3px 13px;}
 .laptop .masthead {min-height:29px; margin:0 10px 6px 65px;}
+.masthead.tight-header > button.image-button,
+.masthead.tight-header > button.goal-switch,
+.masthead.tight-header .visits button.image-button {min-width:16px; padding:4px;}
+.masthead.tight-header windowcontrols button {min-width:22px; padding:4px; margin:0;}
+.masthead.tight-header windowcontrols button image {padding:2px; margin:0;}
 .laptop .composer {margin:4px 7px;}
 .composer scrollbar.vertical slider {min-height:20px;}
 .laptop .composer button {padding:3px 6px;}

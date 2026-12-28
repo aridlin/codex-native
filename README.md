@@ -44,11 +44,14 @@ Click the green project strip before sending to work in a particular folder. Use
 | Jump to one of the first eight tabs or the last tab | Ctrl 1–8 or Ctrl 9 |
 | Move the current tab to a new window or dock it | Ctrl Shift W |
 | Close a tab, or dock a detached window | Ctrl W |
+| Search open, detached and recently closed tabs | F10 or `/tabs` |
+| Reopen the last closed tab | Alt Shift T |
 | See which chats need attention | Ctrl Shift K or `/tasks` |
 | Filter conversations | Recent ▾ above the chat list |
 | Mark, archive or restore several chats | F8 or `/manage` |
 | See progress for the current or most recent live turn | F4, the footer timer or `/progress` |
-| Manage queued follow-ups | Ctrl Shift Q or `/queue` |
+| Manage queued follow-ups in this window | Ctrl Shift Q or `/queue` |
+| Inspect pending messages held by Codex | `/serverqueue` |
 | Open a bookmarked Codex reply | F9 or `/bookmarks` |
 | Jump to one of your messages | Ctrl Shift N or `/jump` |
 | Quote selected message text or code in a draft | Ctrl R with text selected in the chat |
@@ -177,7 +180,13 @@ Drag a tab along the row to reorder it. Drag it out to make a separate window. D
 
 ![Two running tasks with a question in the detached window](screenshots/tab-windows.png)
 
-Click × or middle-click a tab to close it. The app asks before discarding an idle draft. Closing a running task's tab leaves it in Recent. Press **Stop** in that chat to interrupt it. **Ctrl W** still closes a Canvas document when Canvas has focus. Tab arrangements last until you quit.
+Press **F10**, use the down arrow on the tab strip or type **/tabs**. Search by title, product and status together. For example, `closed chatgpt draft` finds unsent ChatGPT messages in recently closed tabs. Use ↑ and ↓ and press Enter to select a result. Selecting a detached tab raises its window.
+
+![Search tabs with Codex and ChatGPT drafts, a detached window and a closed draft](screenshots/search-tabs.png)
+
+Click × or middle-click a tab to close it. **Alt Shift T** reopens the most recently closed tab near its old position. The list remembers up to 32 closed tabs in this window. With [autosave](#autosave-and-recovery) on, closing a tab keeps its draft. After restarting, find it with **Ctrl Shift D**. With autosave off, the app asks before discarding an idle draft.
+
+Closing a running task's tab leaves it in Recent. Press **Stop** in that chat to interrupt it. **Ctrl W** still closes a Canvas document when Canvas has focus. Tab arrangements last until you quit.
 
 ## Managing work
 
@@ -216,6 +225,18 @@ In an existing Codex chat, open the queue and choose **+ Add** or press **Ctrl N
 **Save** (**Ctrl S**) stores a reusable copy of this chat’s paused text queue. Open the same chat and choose **Load** (**Ctrl L**) with an empty queue to restore it paused. Review the messages before you start. Sending or editing a message leaves the saved copy unchanged. **Replace** updates it. The trash icon in the header erases the copy and keeps the open queue.
 
 Saving requires a verified ChatGPT account and workspace. Copies contain plain text, including any sensitive details, in owner-only files under `$XDG_STATE_HOME/codex-native/queues`. Each chat can save up to 64 messages of 256 KiB each, with a total limit of 2 MiB. Queues with files, skill chips or linked mentions stay in memory. Loading a copy grants no browser permissions.
+
+### Server queue
+
+Open **Server** in the queue window or type **/serverqueue** in a saved Codex chat. This shows pending messages already held by the Codex server. Your local follow-ups stay in this app so that Pause and chat limits still work.
+
+![A server queue with six pending messages and controls to copy, reorder, edit or remove them](screenshots/server-queue.png)
+
+Codex can start pending messages when it resumes a saved chat. Before sending from an unattached chat, the client checks the queue. If there are earlier messages, review them first. Let them finish in the originating client, or copy and remove any you want to send separately. Send your draft again when the queue is empty. Opening the list never starts it. Older servers without this method keep their usual resume behavior.
+
+You can reorder entries and copy, edit or remove plain text. Messages with attachments or other structured content keep their original inputs. A partial list of more than 64 entries is read-only. The app checks for changes immediately before writing. The server has no atomic version check, so avoid simultaneous edits from other devices.
+
+### Switching tasks and drafts
 
 - [**Other chats**](screenshots/switcher.png) in the title bar lists background tasks. The count button works with the sidebar folded away. Select a task or use **Ctrl Tab**. **Answer** means a question is waiting. **Review** means a decision is available.
 - [**Unsent drafts**](screenshots/drafts.png) lists the Codex and ChatGPT drafts in this window. Press **Ctrl Shift D** or use the menu beside Recent. Select a row to restore the text, selection, attachments and Plan choice without sending anything. The client checks local attachments for changes before sending. Parked drafts share a 128 MiB limit in memory. [Autosave](#autosave-and-recovery) saves drafts before you quit or switch accounts. The window warns before quitting with unfinished work or drafts it could not save.
@@ -406,6 +427,8 @@ Type `/` at the start of an idle Codex message. Filter by typing more letters. C
 | `/tasks` | View waiting, running and unread chats |
 | `/manage` | Select several chats to mark read or unread, archive or restore |
 | `/queue` | Pause, resume or rearrange this chat’s follow-ups |
+| `/serverqueue` | Inspect messages pending on the Codex server |
+| `/tabs` | Find a tab, raise a detached window or reopen a closed chat |
 | `/bookmarks` | Find a saved Codex reply and open it in context |
 | `/jump` | Find one of your messages in the current transcript |
 | `/agents` | Check agents spawned directly by this chat and inspect their saved messages |
@@ -883,7 +906,7 @@ On the installed Codex app server, six temporary conversations went through revi
 
 Offscreen tests verified quoting selected text, table cells and code into an existing draft, undo, per-chat muting across restarts, retained orange results and restoring desktop alerts. Workspace text search checks included stale files, nested folders, matching line previews and whole-file attachments. Canvas checks covered selection, undo, switching documents and saving the original Markdown from preview.
 
-Tab tests used Xvfb at 850 × 565. They covered eight drafts, drag reordering, detaching, docking, a canceled drag, live tasks, steering, a question and an approval in a separate window. Wayland drag behavior still needs a live check. A local test service verified that the offline action closes the connection, preserves loaded text and blocks sends. A separate local provider verified desktop guidance and unchanged user messages through the installed Codex app server.
+Tab tests used Xvfb at 850 × 565. They covered 13 tabs, searching by draft and status, restoring closed drafts in place, drag reordering, detaching, docking, a canceled drag, live tasks, steering, a question and an approval in a separate window. Wayland drag behavior still needs a live check. A local test service verified that the offline action closes the connection, preserves loaded text and blocks sends. A separate local provider verified desktop guidance and unchanged user messages through the installed Codex app server.
 
 The screenshots were captured from GTK on private offscreen Xvfb displays with synthetic chats, example documents and sample usage data. Tests cover the Dither Press masks, message parsing, attachments, chat budgets, automatic update validation and other client behavior. The GUI checks include a right-edge drag, all three stop modes, choice submission, text entry and file previews. The bundled Codex app server was also exercised with a temporary profile and a local model fixture for Plan and Default questions, token updates, attachments, project instructions, browser calls and delayed approvals.
 

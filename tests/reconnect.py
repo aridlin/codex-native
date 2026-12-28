@@ -117,6 +117,12 @@ def backend():
                 result = {"goal": None}
             elif method == "remoteControl/status/read":
                 result = {"status": "disabled"}
+            elif method == "thread/queue/list":
+                if run == "same" and not Path("checked-queue").exists():
+                    Path("checked-queue").touch()
+                    send(id=req["id"], error={"code": -32603, "message": "Try again"})
+                    continue
+                result = dict(data=[], nextCursor=None)
             elif method in ("thread/resume", "thread/start"):
                 result = dict(thread=row, sandbox={"type": "readOnly"},
                               approvalPolicy="on-request",
@@ -273,6 +279,14 @@ def exercise(app, screen, home, mock):
         if run != "same":
             for char in text:
                 key(char)
+        else:
+            # A failed queue read must not resume a saved thread. A retry
+            # must send exactly the original draft once the queue is clear.
+            key("Return")
+            wait(lambda: seen("thread/queue/list"), "checking saved follow-ups")
+            time.sleep(0.35)
+            assert seen("thread/queue/list") == [dict(threadId="chat-one", limit=1)]
+            assert not seen("thread/resume") and not seen("turn/start")
         key("Return")
         wait(lambda: seen("turn/start"), f"explicit send ({run})")
         if draft:

@@ -105,6 +105,43 @@ impl Count {
 }
 
 impl Drafts {
+    pub fn blank_title(&self, page: u64, web: bool) -> Option<String> {
+        self.0
+            .borrow()
+            .get(&Key::new(web, None, page))
+            .filter(|s| s.content())
+            .map(|s| {
+                let first = s.text.trim_start().lines().next().unwrap_or("");
+                if first.is_empty() {
+                    if s.proposal.is_some() {
+                        "Attached plan".into()
+                    } else {
+                        "Attachment only".into()
+                    }
+                } else {
+                    first.chars().take(80).collect()
+                }
+            })
+    }
+
+    /// Closed blank tabs can hold separate Codex and ChatGPT drafts.
+    /// Transfer the pair only when its original page no longer exists.
+    pub fn move_blank_pair(&self, old: u64, new: u64) {
+        let mut parked = self.0.borrow_mut();
+        if old == new
+            || [false, true]
+                .iter()
+                .any(|&web| parked.contains_key(&Key::new(web, None, new)))
+        {
+            return;
+        }
+        for web in [false, true] {
+            if let Some(snapshot) = parked.remove(&Key::new(web, None, old)) {
+                parked.insert(Key::new(web, None, new), snapshot);
+            }
+        }
+    }
+
     pub fn new_chat_occupied(&self, page: u64) -> bool {
         // A budget alone is restored when navigating to New chat and can
         // safely apply to the plan. Don't replace a chosen project or text.
@@ -337,6 +374,26 @@ mod tests {
                 ..Saved::default()
             },
         );
+    }
+    #[test]
+    fn reopening_a_blank_moves_both_products_without_overwriting_other_tabs() {
+        let d = Drafts::default();
+        for (page, web, value) in [(7, false, "work"), (7, true, "chat"), (9, false, "other")] {
+            d.store(
+                Key::new(web, None, page),
+                Saved {
+                    text: value.into(),
+                    ..Default::default()
+                },
+            );
+        }
+        d.move_blank_pair(7, 9);
+        assert_eq!(d.blank_title(9, false).as_deref(), Some("other"));
+        d.move_blank_pair(7, 10);
+        assert_eq!(d.blank_title(10, false).as_deref(), Some("work"));
+        assert_eq!(d.blank_title(10, true).as_deref(), Some("chat"));
+        assert!(d.blank_title(7, false).is_none());
+        assert_eq!(d.parked_count().total(), 3);
     }
     #[test]
     fn products_threads_and_blank_chats_have_distinct_keys() {

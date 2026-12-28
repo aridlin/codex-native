@@ -21,6 +21,8 @@ pub const COMMANDS: &[(&str, &str)] = &[
         "Turn speech into an editable draft on this computer",
     ),
     ("/drafts", "Return to an unsent message"),
+    ("/tabs", "Find open and recently closed tabs"),
+    ("/serverqueue", "Review messages held by the server"),
     ("/export", "Save this Codex chat as Markdown or PDF"),
     ("/sections", "Organize and filter Codex chats"),
     ("/manage", "Select chats to mark, archive or restore"),
