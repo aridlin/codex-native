@@ -11,11 +11,20 @@ python3 -B tests/select_chats.py target/debug/codex-native
 python3 -B tests/approvals.py target/debug/codex-native
 python3 -B tests/last_chat.py target/debug/codex-native
 python3 -B tests/bookmarks.py target/debug/codex-native
+python3 -B tests/chat_access.py target/debug/codex-native
 ```
 
 Set `XVFB` to an executable path if Xvfb is outside `PATH`. If the system temporary directory forbids execution, set `TMPDIR` to a writable directory that permits it.
 
 Each test starts a private, authenticated X11 display with TCP disabled. It creates a temporary profile, disables update checks and substitutes a synthetic stdio backend. It needs no Codex account, real desktop session or network access. The temporary files and child processes are cleaned up on exit.
+
+## Optional ChatGPT browser check
+
+Run `python3 -B tests/chat_web.py` from the repository root with the desktop Playwright package, Node and Chromium installed. Set `PLAYWRIGHT_BROWSERS_PATH` to an installed Playwright browser directory if necessary. The test substitutes a loopback website before launching the browser helper and uses a private X11 display with a fresh temporary profile. It checks delayed sidebar opening, the number of visible windows, draft protection, sign-in fallback and cleanup. It can run with only loopback networking.
+
+## Chat access
+
+`chat_access.py` changes the sandbox between turns in a single conversation. It checks that an unexpected network permission in the server response restores read-only access, preserves the draft and prevents an automatic send.
 
 ## Reconnect
 

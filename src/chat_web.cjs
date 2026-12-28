@@ -61,41 +61,118 @@ function binaries() {
   return candidates.filter(([,exe])=>fs.existsSync(exe));
 }
 
-async function close() {
+// A fresh, private profile is owned by this worker only. Chromium itself
+// manages the login. Nothing is imported from another browser or exposed
+// to the native client. The profile lives until Disconnect or worker EOF.
+let profile, driver, hidden=false;
+async function stopWindow() {
   const owned = browser;
   browser = page = lastSend = null;
   if (owned) await owned.close().catch(()=>{});
+}
+
+async function close() {
+  await stopWindow();
+  driver = null;
+  hidden = false;
+  if (profile) {
+    const dir=profile;
+    profile=null;
+    await fs.promises.rm(dir,{recursive:true,force:true,maxRetries:3}).catch(()=>{});
+  }
   return {ok:true};
+}
+
+function privateProfile() {
+  // Prefer a short, user-owned runtime path that vanishes on logout.
+  // Very long paths also break Chromium's Unix domain sockets.
+  const runtime=process.env.XDG_RUNTIME_DIR;
+  let base=os.tmpdir();
+  if (runtime && path.isAbsolute(runtime) && Buffer.byteLength(runtime)<45) {
+    try {
+      const dir=fs.lstatSync(runtime);
+      if (dir.isDirectory() && dir.uid===process.getuid() && !(dir.mode&0o077)) base=runtime;
+    } catch {}
+  }
+  return fs.mkdtempSync(path.join(base,'codex-native-web-'));
+}
+
+async function launch(background,id) {
+  const [engine,exe]=driver;
+  const env = {};
+  for (const k of ['PATH','HOME','LANG','LC_ALL','DISPLAY','WAYLAND_DISPLAY','XDG_RUNTIME_DIR','XDG_SESSION_TYPE','XAUTHORITY','TMPDIR','FONTCONFIG_PATH','DBUS_SESSION_BUS_ADDRESS']) {
+    if (process.env[k]) env[k] = process.env[k];
+  }
+  const opts={executablePath:exe,env,headless:background,timeout:14000,
+    acceptDownloads:false,viewport:background?{width:1280,height:840}:null};
+  if (engine===chromium) {
+    if (!profile) profile=privateProfile();
+    browser = await engine.launchPersistentContext(profile,{
+      ...opts,chromiumSandbox:true,ignoreDefaultArgs:['--password-store=basic'],
+    });
+    page = browser.pages()[0] || await browser.newPage();
+  } else {
+    browser = await engine.launch(opts);
+    const context = await browser.newContext({acceptDownloads:false,viewport:null});
+    page = await context.newPage();
+  }
+  page.setDefaultTimeout(4000);
+  hidden = background;
+  await page.goto(ORIGIN+(id?'/c/'+id:'/'),{waitUntil:'domcontentloaded',timeout:22000});
 }
 
 async function connect() {
   if (page && !page.isClosed()) {
     await page.bringToFront();
-    return {ok:true};
+    return {ok:true,canHide:!!profile,hidden};
   }
   await close();
-  const env = {};
-  for (const k of ['PATH','HOME','LANG','LC_ALL','DISPLAY','WAYLAND_DISPLAY','XDG_RUNTIME_DIR','XDG_SESSION_TYPE','XAUTHORITY','TMPDIR','FONTCONFIG_PATH','DBUS_SESSION_BUS_ADDRESS']) {
-    if (process.env[k]) env[k] = process.env[k];
-  }
-  for (const [engine,exe] of binaries()) {
+  for (const candidate of binaries()) {
+    driver=candidate;
     try {
-      browser = await engine.launch({executablePath:exe,env,headless:false,timeout:14000,
-        ...(engine===chromium ? {chromiumSandbox:true} : {})});
-      const context = await browser.newContext({acceptDownloads:false,viewport:null});
-      page = await context.newPage();
-      page.setDefaultTimeout(4000);
-      break;
+      await launch(false,'');
+      return {ok:true,canHide:!!profile,hidden};
     } catch { await close(); }
   }
-  if (!page) return fail('Could not launch a separate browser. Open ChatGPT in your regular browser.');
+  return fail('Could not launch ChatGPT. Check your connection or open it in your regular browser.');
+}
+
+// Only switch on explicit request. A website draft, a reply in progress
+// or a second visible tab must not be discarded by switching modes.
+async function switchWindow(background,expected) {
+  if (!profile || typeof background!=='boolean' || background===hidden)
+    return fail('This ChatGPT browser cannot switch display modes.');
+  let id=current();
+  if (background) {
+    if (id===null || !await signedIn()) return fail(LOGIN);
+    if (expected && id!==expected) return fail(CHANGED);
+    const editor=page.locator(EDITOR);
+    if (await editor.count()!==1 || await draft(editor)) return fail(DRAFT);
+    if (await page.locator(STOP).count()) return fail('Wait for ChatGPT to finish replying.');
+    if (browser.pages().length!==1) return fail('Close extra tabs in the ChatGPT window first.');
+    if (current()!==id) return fail(CHANGED);
+  }
+  // Recover the visible site even when a hidden login page has a new URL.
+  if (!background && id===null) id=expected;
+  if (id!=='' && !VALID_ID.test(id)) return fail(CHANGED);
+  await stopWindow();
   try {
-    await page.goto(ORIGIN+'/',{waitUntil:'domcontentloaded',timeout:22000});
+    await launch(background,id);
+    if (!background) return {ok:true,hidden:false};
+    const result=await sidebar(id,true);
+    if (result?.ok && current()===id && await signedIn())
+      return {ok:true,hidden:true,rows:result.rows};
+  } catch {}
+  // Never try to complete sign-in in the background. Return control to
+  // the user if the site cannot be used without its visible window.
+  await stopWindow();
+  try {
+    await launch(false,id);
+    return {...fail('ChatGPT needs a visible window. Check the browser, then sync again.'),hidden:false};
   } catch {
     await close();
-    return fail(UNAVAILABLE);
+    return {...fail(UNAVAILABLE),disconnected:true};
   }
-  return {ok:true};
 }
 
 async function signedOut() {
@@ -117,7 +194,7 @@ async function sidebar(id,list=false) {
   const open = page.getByRole('button', {
     name:/^(?:(?:open|show|expand) sidebar|(?:otwórz|pokaż|rozwiń) (?:pasek|panel) boczny)$/i,
   }).and(page.locator('button:visible:not(main *,form *,[form],[aria-expanded=true],[role=dialog] *,[data-message-author-role] *)'));
-  const deadline = Date.now()+3500;
+  let deadline = Date.now()+3500;
   let attempted=false, emptySince=0;
   do {
     if (await signedOut()) return fail(LOGIN);
@@ -137,10 +214,15 @@ async function sidebar(id,list=false) {
       if (!emptySince) emptySince=Date.now();
     }
     if (!attempted && buttons===1) {
-      attempted=true;
-      const button=await open.elementHandle({timeout:300}).catch(()=>null);
-      if (button && current()===id && !await signedOut()) {
-        await button.click({timeout:700}).catch(()=>{});
+      // A slow frame can outlast the initial lookup. Retry only the
+      // lookup, never a click whose outcome we cannot verify.
+      const button=await open.elementHandle({timeout:1500}).catch(()=>null);
+      if (button && !await signedOut() && current()===id) {
+        attempted=true;
+        await button.click({timeout:3000}).catch(()=>{});
+        // Let the drawer populate even if locating it took most of the
+        // initial wait. Absent or ambiguous controls get no extra time.
+        deadline=Math.max(deadline,Date.now()+3200);
       }
     }
     await sleep(120);
@@ -402,6 +484,10 @@ async function run(q) {
   if (q?.action==='close') return close();
   if (q?.action==='connect') return connect();
   if (!page || page.isClosed()) return {...fail(CONNECT),disconnected:true};
+  if (q?.action==='window') {
+    if (typeof q.id!=='string' || (q.id!=='' && !VALID_ID.test(q.id))) return fail(CHANGED);
+    return switchWindow(q.hidden,q.id);
+  }
   if (!['list','open','read','send'].includes(q?.action)) return fail('Unknown ChatGPT action.');
   if (q.action!=='list' && (typeof q.id!=='string' || !(q.action==='send' && q.id==='') && !VALID_ID.test(q.id))) {
     return fail('Invalid ChatGPT conversation ID.');

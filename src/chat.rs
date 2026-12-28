@@ -21,6 +21,7 @@ use std::{
 pub enum Action {
     Connect,
     List,
+    Window(bool),
     Open,
     Read,
     Send,
@@ -29,6 +30,7 @@ pub enum Input {
     Switch(bool),
     Connect,
     Refresh,
+    Window,
     Disconnect,
     External,
     Choose,
@@ -42,6 +44,8 @@ pub struct Web {
     pub active: bool,
     pub id: Option<String>,
     pub signed: bool,
+    pub hidden: bool,
+    pub switchable: bool,
     pub loaded: bool,
     pub busy: bool,
     pub serial: u64,
@@ -54,6 +58,12 @@ impl Web {
     pub fn started(&self) -> bool {
         self.pipe.is_some()
     }
+    pub fn holding(&self) -> bool {
+        matches!(
+            self.pending,
+            Some(Action::Connect | Action::Window(_) | Action::Send)
+        )
+    }
     pub fn clear(&mut self) {
         self.serial += 1;
         self.pending = None;
@@ -65,6 +75,8 @@ impl Web {
     }
     pub fn disconnect(&mut self) {
         self.pipe = None;
+        self.hidden = false;
+        self.switchable = false;
         self.signed = false;
         self.loaded = false;
         self.busy = false;
@@ -92,6 +104,7 @@ impl Web {
         let id = self.id.as_deref().unwrap_or("");
         let args = match op {
             Action::Connect => json!({"action":"connect"}),
+            Action::Window(hidden) => json!({"action":"window","id":id,"hidden":hidden}),
             Action::List => json!({"action":"list"}),
             Action::Read => json!({"action":"read","id":id}),
             Action::Open => json!({"action":"open","id":id}),
@@ -190,4 +203,54 @@ fn worker(tx: Sender) -> mpsc::Sender<Job> {
         let _ = child.wait();
     });
     pipe
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn switching_browser_holds_the_chat_and_never_queues_a_send() {
+        let (pipe, jobs) = mpsc::channel();
+        let (channel, _events) = futures_channel::mpsc::unbounded();
+        let tx = Sender { channel, page: 0 };
+        let mut web = Web {
+            active: true,
+            signed: true,
+            switchable: true,
+            id: Some("selected".into()),
+            loaded: true,
+            pipe: Some(pipe),
+            ..Web::default()
+        };
+        web.run(Action::Window(true), "", &tx);
+        assert!(web.holding());
+        let job = jobs.try_recv().unwrap();
+        assert_eq!(
+            job.args,
+            json!({"action":"window","id":"selected","hidden":true})
+        );
+        assert!(job.files.is_empty());
+        web.submit("keep this draft", vec![], &tx);
+        assert!(jobs.try_recv().is_err());
+        web.disconnect();
+        assert!(!web.holding() && !web.started());
+        assert_ne!(web.serial, job.id);
+    }
+
+    #[test]
+    fn hidden_browser_belongs_to_the_connection_and_not_one_chat() {
+        let mut web = Web {
+            hidden: true,
+            switchable: true,
+            signed: true,
+            id: Some("previous".into()),
+            ..Web::default()
+        };
+        web.clear();
+        assert!(web.hidden && web.signed && web.switchable);
+        assert!(web.id.is_none());
+        web.disconnect();
+        assert!(!web.hidden && !web.signed && !web.switchable);
+    }
 }

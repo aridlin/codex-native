@@ -3,7 +3,7 @@
 pub(crate) mod batch;
 
 use crate::{
-    Client, Event, Phase, Request as Rpc, Sender, chat, emit, inbox,
+    Client, Event, Phase, Request as Rpc, Sender, emit, inbox,
     inbox::full_name,
     press,
     server::{self, Reviewer},
@@ -709,7 +709,7 @@ impl Client {
         self.ui.archive.set_sensitive(
             self.ready
                 && self.active.phase == Phase::Idle
-                && self.web.pending != Some(chat::Action::Send)
+                && !self.web.holding()
                 && pending.is_none(),
         );
         if let Some(req) = pending {
@@ -874,7 +874,7 @@ impl Client {
             matches!(&op, Op::Ask(r) | Op::Commit(r) if matches!(r.edit, Edit::Branch(..)));
         if !self.ready
             || (self.active.phase != Phase::Idle && !(branch && self.can_navigate()))
-            || self.web.pending == Some(chat::Action::Send)
+            || self.web.holding()
             || self.management_request().is_some()
         {
             if branch {
@@ -1113,6 +1113,7 @@ impl Client {
         self.navigate(Some(row.clone()));
         if !self.web.active && self.active.id.as_deref() == Some(id) {
             self.active.attached = true;
+            self.active.access.confirm(false);
             self.active.active_model = string(&result["model"]).to_owned();
             self.ui.mode.set_selected(0);
             self.ui.browser.set_active(false);

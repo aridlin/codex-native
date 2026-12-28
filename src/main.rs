@@ -1,3 +1,4 @@
+mod access;
 mod actions;
 mod activity;
 mod agents;
@@ -9,6 +10,7 @@ mod changes;
 mod chat_memory;
 mod code_review;
 mod console;
+mod dictation;
 mod drafts;
 mod elicitation;
 mod explorer;
@@ -112,6 +114,9 @@ enum Event {
     OpenBookmark(u64, bookmarks::Key),
     Quote(String),
     SavedPrompts,
+    Dictate,
+    Access(bool),
+    AccessTimeout(u64),
     Approvals,
     InsertPrompt(prompts::Insert),
     PreviewLine(PathBuf, u32),
@@ -228,6 +233,9 @@ fn emit(tx: &Sender, e: Event) {
             | Event::BudgetExpired(_)
             | Event::Flow(_)
             | Event::Model
+            | Event::Access(_)
+            | Event::AccessTimeout(_)
+            | Event::Dictate
             | Event::Adjust(_)
             | Event::Preferences
             | Event::Folder(_)
@@ -245,6 +253,7 @@ fn emit(tx: &Sender, e: Event) {
     });
 }
 enum Request {
+    Access(access::Request),
     Goal(goal::Op),
     Agents(agents::Request),
     Memory(chat_memory::Request),
@@ -299,6 +308,7 @@ enum Phase {
     Stopping,
 }
 struct Conversation {
+    access: access::State,
     interrupted: bool,
     goal: goal::State,
     git_changes: changes::State,
@@ -348,6 +358,7 @@ impl Conversation {
         log.context(None, &tx);
         let path = String::new();
         Self {
+            access: Default::default(),
             interrupted: false,
             goal: goal::State::default(),
             git_changes: Default::default(),
@@ -586,7 +597,7 @@ impl Client {
         u.older
             .set_sensitive(available && !self.active.goal.running());
         u.older.set_visible(!self.active.older.is_null());
-        u.mode.set_sensitive(idle && !self.active.attached);
+        u.mode.set_sensitive(self.access_enabled());
         u.review.set_sensitive(idle);
         u.plan.set_sensitive(idle && self.active.proposal.is_none());
         u.proposal.bar.set_sensitive(idle);
@@ -596,10 +607,12 @@ impl Client {
         u.model.set_sensitive(available);
         u.effort
             .set_sensitive(available && !self.active.efforts.is_empty());
-        let hint = if !idle {
+        let hint = if self.active.access.checking() {
+            "Checking chat access…"
+        } else if !idle {
             "Access and review are locked during a task."
-        } else if self.active.attached {
-            "Access is fixed for this session. Choose it before sending in a new chat."
+        } else if self.active.goal.running() {
+            "Pause the goal to change access."
         } else if self.ready && self.model().is_none() {
             "Select a model to choose reasoning."
         } else {
@@ -696,6 +709,7 @@ impl Client {
         self.ui.browser.set_active(false);
         self.active.id = None;
         self.active.attached = false;
+        self.active.access = Default::default();
         self.active.turn = None;
         self.active.incoming = false;
         self.active.older = Value::Null;
@@ -795,6 +809,10 @@ impl Client {
             Command::Prompts => {
                 self.ui.prompt.buffer().set_text("");
                 self.saved_prompts();
+            }
+            Command::Dictate => {
+                self.ui.prompt.buffer().set_text("");
+                self.dictate();
             }
             Command::Approvals => {
                 self.ui.prompt.buffer().set_text("");
@@ -930,6 +948,11 @@ impl Client {
         }
         true
     }
+    fn dictate(&self) {
+        if self.foreground && self.ui.prompt.is_mapped() && self.ui.prompt.is_editable() {
+            dictation::open(&self.ui.window, &self.ui.prompt);
+        }
+    }
     fn send(&mut self) {
         if self.web.active {
             self.web_send();
@@ -1034,6 +1057,7 @@ impl Client {
             self.save_budget();
         }
         self.active.attached = true;
+        self.active.access.confirm(self.ui.mode.selected() == 1);
         if new_chat && self.foreground {
             self.render_list();
         }
@@ -1395,6 +1419,9 @@ impl Client {
     }
     fn event(&mut self, e: Event) {
         match e {
+            Event::Access(write) => self.access_changed(write),
+            Event::AccessTimeout(token) => self.access_timeout(token),
+            Event::Dictate => self.dictate(),
             Event::Goal(action) => self.goal_action(action),
             Event::Agents(action) => self.agents_action(action),
             Event::Memory(action) => self.memory_action(action),
@@ -1680,6 +1707,7 @@ impl Client {
                         | Command::Activity
                         | Command::Approvals
                         | Command::Prompts
+                        | Command::Dictate
                         | Command::Progress
                         | Command::Drafts
                         | Command::Files
@@ -1851,6 +1879,9 @@ impl Client {
         {
             self.disconnected("Could not verify this Codex session. Check your sign-in and retry.");
             return;
+        }
+        if let Request::Access(op) = req {
+            return self.access_reply(op, v);
         }
         if let Request::Agents(op) = req {
             return self.agents_reply(op, v);
@@ -2034,6 +2065,7 @@ impl Client {
         let r = &v["result"];
         match req {
             Request::Goal(_)
+            | Request::Access(_)
             | Request::Agents(_)
             | Request::Memory(_)
             | Request::Terminals(_)
@@ -2369,6 +2401,7 @@ impl Client {
             return;
         }
         if m == "turn/started" {
+            self.access_interrupted();
             let id = string(&p["turn"]["id"]);
             if self.active.code_review.is_some() {
                 self.review_child(&p["turn"]);
@@ -2403,6 +2436,7 @@ impl Client {
                 || settings["approvalPolicy"] != "on-request"
                 || settings["cwd"] != self.active.path
             {
+                self.access_interrupted();
                 self.active.attached = false;
             }
             return;

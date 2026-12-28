@@ -295,7 +295,8 @@ def exercise(app, screen, home, mock):
             assert "privatedraft" not in json.dumps(requests())
 
 
-def run_test(binary, home, scenario=exercise):
+@contextmanager
+def isolated_screen(home):
     from Xlib import display
 
     xvfb = shutil.which(os.environ.get("XVFB", "Xvfb"))
@@ -326,10 +327,15 @@ def run_test(binary, home, scenario=exercise):
         os.environ["XAUTHORITY"] = str(auth)
         screen = display.Display(env["DISPLAY"])
         try:
-            with process([binary], cwd=home, env=env) as app:
-                scenario(app, screen, home, mock)
+            yield screen, env
         finally:
             screen.close()
+
+
+def run_test(binary, home, scenario=exercise):
+    with isolated_screen(home) as (screen, env):
+        with process([binary], cwd=home, env=env) as app:
+            scenario(app, screen, home, home / "mock-codex")
 
 
 if __name__ == "__main__":

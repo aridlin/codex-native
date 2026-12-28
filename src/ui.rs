@@ -66,6 +66,7 @@ pub struct Page {
     code_choice: gtk::ToggleButton,
     pub chat_notice: gtk::Label,
     pub connect: gtk::Button,
+    pub web_window: gtk::Button,
     pub web_refresh: gtk::Button,
     pub disconnect: gtk::Button,
     hero_name: gtk::Label,
@@ -634,6 +635,7 @@ impl Ui {
             if matches!(
                 k,
                 gdk::Key::F1
+                    | gdk::Key::F2
                     | gdk::Key::F4
                     | gdk::Key::F6
                     | gdk::Key::F7
@@ -654,6 +656,8 @@ impl Ui {
                         Event::Approvals
                     } else if k == gdk::Key::F6 {
                         Event::SavedPrompts
+                    } else if k == gdk::Key::F2 {
+                        Event::Dictate
                     } else if k == gdk::Key::F4 {
                         Event::Progress
                     } else {
@@ -981,9 +985,7 @@ impl Page {
         meta.append(&unpin);
         on(&unpin, tx, || Event::Automatic);
         let mode = gtk::DropDown::from_strings(&["Read only", "Workspace write"]);
-        mode.set_tooltip_text(Some(
-            "Sandbox for this chat. Choose before sending the first message.",
-        ));
+        mode.set_tooltip_text(Some("Access for this chat. Change it between tasks."));
         meta.append(&plate(&mode, &mode, Style::Field));
         let review = gtk::DropDown::from_strings(&["Auto review", "Ask me"]);
         review.set_tooltip_text(Some("Approve for me · Codex reviews tool access. Local rules cover routine browser actions. Unanswered approvals are deferred after 30 seconds."));
@@ -996,6 +998,7 @@ impl Page {
         chat_notice.add_css_class("web-note");
         web_bar.append(&chat_notice);
         let connect = gtk::Button::with_label("Connect");
+        let web_window = gtk::Button::with_label("Hide browser");
         let web_refresh = icon("view-refresh-symbolic", "Refresh ChatGPT after signing in");
         let external = icon(
             "web-browser-symbolic",
@@ -1006,10 +1009,11 @@ impl Page {
             "Disconnect and close the temporary ChatGPT browser",
         );
         on(&connect, tx, || Event::Chat(Input::Connect));
+        on(&web_window, tx, || Event::Chat(Input::Window));
         on(&web_refresh, tx, || Event::Chat(Input::Refresh));
         on(&external, tx, || Event::Chat(Input::External));
         on(&disconnect, tx, || Event::Chat(Input::Disconnect));
-        for b in [&connect, &web_refresh, &external, &disconnect] {
+        for b in [&connect, &web_window, &web_refresh, &external, &disconnect] {
             web_bar.append(b);
         }
         web_bar.set_visible(false);
@@ -1441,10 +1445,23 @@ impl Page {
             glib::Propagation::Proceed
         });
         prompt.add_controller(key);
+        let group = gio::SimpleActionGroup::new();
+        let voice = gio::SimpleAction::new("dictate", None);
+        let t = tx.clone();
+        voice.connect_activate(move |_, _| emit(&t, Event::Dictate));
+        group.add_action(&voice);
+        prompt.insert_action_group("draft", Some(&group));
+        let extra = gio::Menu::new();
+        extra.append(Some("Dictate locally…  ·  F2"), Some("draft.dictate"));
+        prompt.set_extra_menu(Some(&extra));
         on(&send, tx, || Event::Action);
         on(&older, tx, || Event::Older);
         let t = tx.clone();
         model.connect_selected_notify(move |_| emit(&t, Event::Model));
+        let t = tx.clone();
+        mode.connect_selected_notify(move |access| {
+            emit(&t, Event::Access(access.selected() == 1));
+        });
         for dropdown in [&effort, &review] {
             let tx = tx.clone();
             dropdown.connect_selected_notify(move |_| emit(&tx, Event::Preferences));
@@ -1490,6 +1507,7 @@ impl Page {
             code_choice,
             chat_notice,
             connect,
+            web_window,
             web_refresh,
             disconnect,
             hero_name,

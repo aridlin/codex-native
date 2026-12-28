@@ -117,6 +117,8 @@ impl Client {
             // The previous request may never have painted the selected thread.
             self.active.receipts.reset_view();
         }
+        self.access_interrupted();
+        self.active.access = Default::default();
         self.active.attached = false;
         self.active.active_model.clear();
         self.active.plan_sent = false;

@@ -2,7 +2,7 @@
 //! one owner. Restoring moves it into the live editor and consumes its slot.
 mod list;
 mod recovery;
-use crate::{Client, Phase, attachments, budget, chat, ui, usage};
+use crate::{Client, Phase, attachments, budget, ui, usage};
 use gtk::prelude::*;
 pub use list::Target;
 pub use recovery::{Action, Recovery};
@@ -124,7 +124,7 @@ impl Drafts {
     /// Call before reusing a page. An active background turn keeps its own
     /// widgets and pending callbacks until the user returns to that page.
     pub fn park(&self, c: &Client) -> bool {
-        if c.active.phase != Phase::Idle || c.web.pending == Some(chat::Action::Send) {
+        if c.active.phase != Phase::Idle || c.web.holding() {
             c.ui.message(
                 "Wait for the current request before switching this chat.",
                 false,
@@ -190,7 +190,7 @@ impl Drafts {
     /// callback must never overwrite freshly typed text or a running turn.
     pub fn restore(&self, c: &mut Client) -> bool {
         if !matches!(c.active.phase, Phase::Idle | Phase::Loading)
-            || c.web.pending == Some(chat::Action::Send)
+            || c.web.holding()
             || Self::live(c)
         {
             return false;

@@ -219,8 +219,9 @@ impl Client {
         let u = &self.ui;
         let idle = self.active.phase == Phase::Idle;
         let sending = self.web.pending == Some(Action::Send);
+        let holding = self.web.holding();
         let segments = u.switch.parent().unwrap();
-        segments.set_sensitive(idle && !sending && !u.attachments.pending());
+        segments.set_sensitive(idle && !holding && !u.attachments.pending());
         segments.set_tooltip_text(Some("Switch new chat and keep each draft"));
         u.import.set_sensitive(!self.importing);
         if !self.web.active {
@@ -229,8 +230,8 @@ impl Client {
         u.attachments.set_sensitive(!sending);
         u.spinner
             .set_visible(self.web.busy || self.web.pending.is_some());
-        u.new.set_sensitive(!sending);
-        u.list.set_sensitive(!sending);
+        u.new.set_sensitive(!holding);
+        u.list.set_sensitive(!holding);
         u.older
             .set_visible(self.web.id.as_deref().is_some_and(|id| {
                 self.web
@@ -239,15 +240,29 @@ impl Client {
                     .min(self.inbox.messages(id).len())
                     > self.web.window
             }));
-        u.older.set_sensitive(!sending);
+        u.older.set_sensitive(!holding);
         let fresh = self.web.id.is_none();
         let started = self.web.started();
         let live = self.web.signed && (fresh || self.web.loaded);
         let available = self.web.pending.is_none() && !self.web.busy;
+        u.web_window
+            .set_visible(started && self.web.switchable && (self.web.signed || self.web.hidden));
+        u.web_window.set_sensitive(available);
+        u.web_window.set_label(if self.web.hidden {
+            "Show browser"
+        } else {
+            "Hide browser"
+        });
+        u.web_window.set_tooltip_text(Some(if self.web.hidden {
+            "Reopen the temporary ChatGPT browser on this chat"
+        } else {
+            "Keep this connection running in the background until you disconnect or quit"
+        }));
         u.web_refresh.set_visible(started);
         u.web_refresh.set_sensitive(available);
         u.disconnect.set_visible(started);
-        u.disconnect.set_sensitive(!sending);
+        u.disconnect
+            .set_sensitive(!holding || self.web.pending == Some(Action::Connect));
         u.connect.set_visible(!live);
         u.connect.set_sensitive(available);
         u.connect.set_label(if !started {
@@ -258,14 +273,22 @@ impl Client {
             "Sync chats"
         });
         u.chat_notice
-            .set_text(if sending && !u.attachments.is_empty() {
+            .set_text(if matches!(self.web.pending, Some(Action::Window(_))) {
+                "Switching browser…"
+            } else if sending && !u.attachments.is_empty() {
                 "Uploading to ChatGPT…"
             } else if self.web.busy {
                 "ChatGPT is replying…"
             } else if self.web.pending.is_some() {
                 "Connecting to ChatGPT…"
             } else if live {
-                "ChatGPT  ·  Connected"
+                if self.web.hidden {
+                    "ChatGPT  ·  Background"
+                } else {
+                    "ChatGPT  ·  Connected"
+                }
+            } else if self.web.hidden && !self.web.signed {
+                "Show browser to sign in"
             } else if started && !self.web.signed {
                 "Sign in in the browser, then sync"
             } else if !fresh
@@ -298,7 +321,7 @@ impl Client {
                 if self.active.id.is_none()
                     && self.web.id.is_none()
                     && self.active.phase == Phase::Idle
-                    && self.web.pending != Some(Action::Send)
+                    && !self.web.holding()
                     && web == self.ui.switch.is_active()
                     && web != self.web.active
                 {
@@ -361,6 +384,17 @@ impl Client {
                 self.web_render(false);
                 self.render_list();
                 self.ui.message("Disconnected from ChatGPT.", false);
+            }
+            Input::Window
+                if self.web.active
+                    && self.web.started()
+                    && self.web.switchable
+                    && (self.web.signed || self.web.hidden)
+                    && self.web.pending.is_none()
+                    && !self.web.busy =>
+            {
+                self.ui.message("", false);
+                self.web.run(Action::Window(!self.web.hidden), "", &tx);
             }
             Input::Connect | Input::Refresh => {
                 let op = if !self.web.started() {
@@ -544,6 +578,23 @@ impl Client {
         self.web.pending = None;
         let was_busy = self.web.busy;
         self.web.busy = false;
+        if let Action::Window(requested) = op {
+            // A rejected switch can leave the original page intact. A failed
+            // relaunch may instead return to a visible sign-in screen.
+            if let Some(hidden) = r["hidden"].as_bool() {
+                self.web.hidden = hidden;
+                self.web.loaded = false;
+                self.web.signed = false;
+            }
+            if r["ok"] == true && r["hidden"].as_bool() != Some(requested) {
+                self.chat_input(Input::Disconnect);
+                self.ui.message(
+                    "Could not verify the ChatGPT window. Reconnect to continue.",
+                    true,
+                );
+                return;
+            }
+        }
         if r["ok"] != true {
             if r["disconnected"] == true || op == Action::Connect {
                 self.chat_input(Input::Disconnect);
@@ -556,13 +607,18 @@ impl Client {
             return;
         }
         if op == Action::Connect {
+            self.web.switchable = r["canHide"] == true;
             self.ui.message(
                 "Sign in yourself in the temporary ChatGPT window, then click Sync chats.",
                 false,
             );
             return;
         }
-        if op == Action::List {
+        if op == Action::Window(false) {
+            self.web.run(Action::List, "", &self.active.tx);
+            return;
+        }
+        if matches!(op, Action::List | Action::Window(true)) {
             self.web.signed = true;
             self.inbox.site = items(&r["rows"]).to_vec();
             self.render_list();

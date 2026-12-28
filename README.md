@@ -53,6 +53,7 @@ Click the green project strip before sending to work in a particular folder. Use
 | Save, edit or reuse a prompt | F6 or `/prompts` |
 | Filter or organize Codex chats | Ctrl Shift O or `/sections` |
 | Export a Codex or ChatGPT chat | Recent → ••• → Export chat to Markdown or PDF, or `/export` in Codex |
+| Dictate or transcribe a recording locally | F2 or `/dictate` |
 | Focus a question | Ctrl Shift A |
 | Review pending and deferred requests or see Auto review decisions | F7 or `/approvals` |
 | Reconnect when offline | Ctrl Shift L |
@@ -95,7 +96,7 @@ Click the green project strip before sending to work in a particular folder. Use
 
 The sidebar folds away below 980 pixels. In an open chat up to 820 pixels tall, the folder menu in the title bar holds project, sandbox, review, model and reasoning controls. The message field shares a row with its actions. The app remembers your model, the reasoning level for each model, and review choice. New chats keep browser access off and start in Read only. Only your messages use bubbles. Select the command count to inspect the individual steps. **Ctrl F** searches loaded messages, code and collapsed commands. Load older turns to include them. Empty Backspace is ignored and the GTK error bell is disabled for this process.
 
-During a local task, **Model & Reasoning** in the compact menu opens the turn picker when available. Access locks once a session attaches, and review controls unlock after the turn. Choose a specific model to see supported reasoning levels.
+During a local task, **Model & Reasoning** in the compact menu opens the turn picker when available. Change **Read only** or **Workspace write** and review settings between tasks in the same conversation. Pause an active goal first. Choose a specific model to see supported reasoning levels.
 
 The view follows streaming replies and late-loading media until you scroll up. Long multiline replies render in smaller selectable pieces while streaming. Full formatting returns on completion. While you read, it keeps the visible message in place as older pages or images load. [**NEW ↓**](screenshots/new-reply.png) means more reply or plan text arrived. Click it or scroll to the bottom to resume following.
 
@@ -104,6 +105,25 @@ The view follows streaming replies and late-loading media until you scroll up. L
 The [message field](screenshots/wrapped-draft.png) grows as you type or paste, including when a line wraps. For longer prompts, click the diagonal arrows in the message field or press **Ctrl Shift Enter**. The editor takes over the conversation area. The counter shows lines and characters. **Enter** adds a line. Click **Send** when ready, or use **Done** or **Esc** to return with the same draft, attachments and undo history. While Codex is working, you can still steer, queue, answer questions and review requests. If the task finishes while the transcript is covered, the chat stays orange until you see the result.
 
 ![Expanded draft with a pending question on an 850 by 565 display](screenshots/expanded-draft.png)
+
+### Dictate locally
+
+Press **F2** in either composer, right-click the message field and choose **Dictate locally**, or type **/dictate** in Codex. Choose **Record** to start the microphone, then **Stop**, or open a local **Audio file**. Each clip can run for up to two minutes. Files can be up to 128 MiB.
+
+Review the transcript, add another clip or edit the words. **Insert** puts the text in your draft. You decide when to send it. **Cancel** discards the session. The client uses a private temporary directory and removes it when processing ends.
+
+![Reviewing a local transcript before adding it to a draft](screenshots/dictation.png)
+
+You need FFmpeg with the `fd` input protocol, a local Whisper executable and a compatible model file. Microphone recording uses PipeWire’s `pw-record` or ALSA’s `arecord`. These optional dependencies are separate from the release. By default the client looks for `whisper` on PATH and `$XDG_CACHE_HOME/whisper/base.pt` (usually `~/.cache/whisper/base.pt`).
+
+To use whisper.cpp, set absolute paths in `$XDG_CONFIG_HOME/codex-native/dictation.json` (usually `~/.config/codex-native/dictation.json`). Use a trusted local executable. A `.bin` model selects whisper.cpp and a `.pt` model selects the Python Whisper CLI. The client does not download a model.
+
+```json
+{
+  "whisper": "/opt/whisper/bin/whisper-cli",
+  "model": "/opt/whisper/models/ggml-base.bin"
+}
+```
 
 ### Save and reuse prompts
 
@@ -347,6 +367,7 @@ Type `/` at the start of an idle Codex message. Filter by typing more letters. C
 | --- | --- |
 | `/plan` or `/plan design the migration` | Select the Codex Plan preset, optionally sending the task in the same step |
 | `/default` or `/default start the migration` | Switch back to Default |
+| `/dictate` | Open local recording and transcription without starting the microphone |
 | `/model` | Choose saved defaults or change the current turn’s model and reasoning |
 | `/goal` or `/goal prepare the release` | Open the goal editor and review the objective before starting |
 | `/review` or `/review check the parser` | Choose the scope of an inline code review |
@@ -562,11 +583,15 @@ Token tracking begins when enabled. Raising a cap keeps the count. Setting it to
 Use the switch in [New chat](screenshots/chatgpt.png). The recent list combines Codex threads and ChatGPT titles by date, with a different icon for each source. A matching local desktop catalog, when available, supplies ChatGPT titles through a read-only query scoped to the current user and workspace. It does not supply full message text.
 
 - **••• → Import export** loads text from a [ChatGPT export](https://help.openai.com/en/articles/7260999-exporting-your-chatgpt-history-and-data) ZIP or conversations JSON. This lasts for the session and can be cleared from the same menu.
-- **Connect** opens a separate temporary browser. Sign in yourself and choose **Sync chats**. Sync and Open can expand a collapsed ChatGPT sidebar. If the site layout changes, open the sidebar yourself and sync again. Keep the browser running for live reads and sends. You can minimize it. Cached titles and imported history remain available without a browser.
+- **Connect** opens a separate temporary browser. Sign in yourself and choose **Sync chats**. Sync and Open can expand a collapsed ChatGPT sidebar. If the site layout changes, open the sidebar yourself and sync again. Cached titles and imported history work without the browser.
+- **Hide browser** appears after Sync on supported Chromium installations. It reopens the same temporary profile in the background. You can refresh, read and send from the native window. **Show browser** brings back the website. Finish any website draft, close extra tabs and wait for replies before hiding it.
+- A browser process still runs while connected. If the site requires a visible sign-in, the client tries to restore the window. Firefox stays visible. **Disconnect** or quitting the app closes the browser and removes the temporary profile on normal exit. The bridge never imports your usual browser profile.
 - **Attach** or **Ctrl O** in ChatGPT adds whole files. An **Upload** chip identifies each one. Add a message, then press **Send** to upload to the connected conversation. The client accepts up to ten nonempty files with distinct names and 20 MiB combined. ChatGPT may apply additional limits.
 - Your Codex draft, local references and tools stay separate. If a selected file changes, review and reattach it. If the website reports an upload or submission problem, check the browser before retrying. It may have already received files. The app does not automatically retry.
 
 ![An upload attached to the ChatGPT composer using a synthetic site](screenshots/chatgpt-upload.png)
+
+![ChatGPT in the native client with the temporary browser running in the background](screenshots/chatgpt-background.png)
 
 The website bridge is experimental. The app server handles Codex threads directly. Website tests use an isolated local page and do not establish compatibility with every live ChatGPT account or layout.
 
@@ -706,7 +731,9 @@ Press **F7** or use **/approvals** in a Codex conversation to see all its waitin
 
 This window keeps up to 100 recent decisions across chats in memory. It shows only the current chat’s entries. The log clears on disconnect, account change or exit. It omits raw commands, browser form values and patches. Server explanations can still contain sensitive details.
 
-**Auto review** is selected by default. Codex reviews supported tool requests using `approvalsReviewer=auto_review` and `approvalPolicy=on-request`. Choose **Ask me** for manual decisions. The independent sandbox control starts in **Read only**. Choose **Workspace write** before sending if Codex needs to edit your project. The app checks the sandbox and reviewer returned by the server before starting work.
+**Auto review** is selected by default. Codex reviews supported tool requests using `approvalsReviewer=auto_review` and `approvalPolicy=on-request`. Choose **Ask me** for manual decisions. The independent sandbox control starts in **Read only**. Choose **Workspace write** if Codex needs to edit your project. To change it later, wait for the task to finish and open Chat Settings. On an attached chat, the client checks the server’s response against the selected access, folder and reviewer before re-enabling Send. If verification fails or times out, the client keeps the draft, selects **Read only** and requires a fresh session check on the next send.
+
+![An existing chat set to workspace write with an unsent draft](screenshots/chat-access.png)
 
 When a command, network access, change, permission or browser action needs your decision, an inline review shows what was requested. You can type while it counts down.
 
@@ -782,7 +809,7 @@ A local model spawned a child agent on the installed server. An isolated notific
 
 The client prefers the installed desktop backend at `/usr/lib/chatgpt/resources/codex`, then `codex` on PATH. Set `CODEX_NATIVE_BIN` to an absolute executable path to override it. The desktop reference was package 26.1218.51550 with Codex 0.180.0-alpha.5.1. The native client identifies itself as `codex_native`. It uses the [Codex app server](https://developers.openai.com/codex/app-server/) via standard input and output, including thread listing, loading, resuming, streaming, steering and interruption. The server loads normal project instructions and configuration. The client supplies no replacement base or developer prompt.
 
-A regular launch requests thread metadata from your Codex profile. Live messages can consume usage, change conversation history and invoke your configured tools. Concurrent Codex tasks share your account allowance and can edit the same files if you give them overlapping projects. Use separate folders for independent edits. Avoid editing the same thread from multiple clients simultaneously. Wait for a ChatGPT browser send to finish before switching conversations. Desktop-specific injected instructions and voice are outside this build.
+A regular launch requests thread metadata from your Codex profile. Live messages can consume usage, change conversation history and invoke your configured tools. Concurrent Codex tasks share your account allowance and can edit the same files if you give them overlapping projects. Use separate folders for independent edits. Avoid editing the same thread from multiple clients simultaneously. Wait for a ChatGPT browser send to finish before switching conversations. Desktop-specific injected instructions and live voice conversations are outside this build. Dictation uses a separate offline transcription tool.
 
 The executable needs GTK 4.12 or later and compatible Linux system libraries. Archivo Black and IBM Plex Mono provide the intended typography. Phone QR rendering uses `/usr/bin/qrencode`. The optional browser uses Node, the installed ChatGPT package's Playwright Core at `/usr/lib/chatgpt/resources/cua_node/lib/node_modules/playwright-core`, and an installed Playwright Chromium or Firefox, or a supported system Chromium. The helper scripts are embedded in the binary.
 
@@ -798,6 +825,8 @@ cargo clippy --locked --all-targets -- -D warnings
 ```
 
 ### Verification
+
+An isolated ChatGPT fixture checked sidebar opening, a switch from one visible Chromium window to zero and back, a single send while hidden, login fallback and temporary profile removal. The Codex server and a loopback model handled three turns in one thread while access changed from read-only to workspace write and back. A synthetic recorder and whisper.cpp tested editing a transcript and inserting it into a draft without sending. These tests used no live ChatGPT account or physical microphone.
 
 An isolated restart with the installed Codex app server, a local model and synthetic account metadata verified bookmark lookup by thread, turn and item. Tests also checked an unread result while viewing an older reply, separate workspaces, notification pauses and expiry, changes before and after a Canvas save, and Git history with root, merge and shallow commits.
 

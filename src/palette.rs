@@ -16,6 +16,10 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("/files", "Browse the chat folder"),
     ("/artifacts", "Find and save files from this chat"),
     ("/prompts", "Save and reuse prompts in your draft"),
+    (
+        "/dictate",
+        "Turn speech into an editable draft on this computer",
+    ),
     ("/drafts", "Return to an unsent message"),
     ("/export", "Save this Codex chat as Markdown or PDF"),
     ("/sections", "Organize and filter Codex chats"),
@@ -298,7 +302,14 @@ mod tests {
     #[test]
     fn only_a_command_prefix_shows_suggestions() {
         assert_eq!(choices("/").len(), COMMANDS.len());
-        assert_eq!(choices("/d").len(), 3);
+        let names = |prefix| {
+            choices(prefix)
+                .into_iter()
+                .map(|index| COMMANDS[index].0)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names("/d"), ["/default", "/diff", "/dictate", "/drafts"]);
+        assert_eq!(names("/dic"), ["/dictate"]);
         for (idx, (name, _)) in COMMANDS.iter().enumerate() {
             assert_eq!(choices(name).first(), Some(&idx));
             assert!(crate::commands::parse(name).is_some());

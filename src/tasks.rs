@@ -3,7 +3,7 @@
 //! the window. All routing and page changes run on the GTK main context.
 mod visits;
 use crate::{
-    Client, Conversation, Event, Phase, Request, budget, chat, inbox,
+    Client, Conversation, Event, Phase, Request, budget, inbox,
     transcript::{string, title},
     ui,
 };
@@ -39,6 +39,7 @@ impl Request {
         matches!(
             self,
             Self::Image(..)
+                | Self::Access(_)
                 | Self::Adjust(_)
                 | Self::Goal(_)
                 | Self::Memory(_)
@@ -125,7 +126,7 @@ impl Client {
                 .any(|h| h.task.budget.reserve.is_some())
     }
     pub fn can_navigate(&self) -> bool {
-        self.web.pending != Some(chat::Action::Send)
+        !self.web.holding()
             && self.active.phase != Phase::Loading
             && (self.active.phase == Phase::Idle || self.active.id.is_some())
             && !self
@@ -765,7 +766,7 @@ impl Client {
         let mut running = usize::from(
             self.active.retain(&self.ui.page)
                 || self.active.phase == Phase::Starting
-                || self.web.pending == Some(chat::Action::Send),
+                || self.web.holding(),
         );
         let menu = self
             .tasks

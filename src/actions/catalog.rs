@@ -49,6 +49,7 @@ const ITEMS: &[Item] = &[
     entry("Approvals in this chat", "/approvals", "F7", "permissions commands deferred auto review decisions", Codex(||Event::Approvals)),
     entry("Turn progress", "/progress", "F4", "timer elapsed running plan steps tools", Codex(||Event::Progress)),
     entry("Saved prompts", "/prompts", "F6", "templates reuse snippets fill fields", Open(||Event::SavedPrompts)),
+    entry("Dictate locally", "/dictate", "F2", "microphone record voice transcribe speech audio whisper offline", Open(||Event::Dictate)),
     entry("Unsent drafts", "/drafts", "Ctrl Shift D", "recover restore saved messages", Open(||Event::Drafts)),
     entry("Search chat messages", "", "Ctrl Shift F", "find across chats history codex chatgpt", Target::Search),
     entry("Expand or restore draft", "", "Ctrl Shift Enter", "large editor composer multiline prompt", Open(||Event::ExpandDraft)),
