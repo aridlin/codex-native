@@ -190,8 +190,8 @@ impl Client {
         } else {
             "Model"
         };
-        if button.label().as_deref() != Some(title) {
-            button.set_label(title);
+        if self.ui.live_model_caption.text() != title {
+            self.ui.live_model_caption.set_text(title);
         }
         if let Some((model, effort)) = s.current() {
             button.add_css_class("live-changed");

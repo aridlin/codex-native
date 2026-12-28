@@ -51,6 +51,21 @@ impl Client {
     }
     pub fn sync_plan(&self) {
         let button = &self.ui.plan_model;
+        self.ui.profile.set_visible(self.native.using_plan());
+        self.ui.profile.set_sensitive(self.web.pending.is_none());
+        let enabled = self
+            .native
+            .direct
+            .as_ref()
+            .is_some_and(|p| p.profile.uses_memory());
+        self.ui
+            .profile_caption
+            .set_text(if enabled { "Memory on" } else { "Profile" });
+        self.ui.profile.set_tooltip_text(Some(if enabled {
+            "Profile · Memory is included in messages. Edit local memory and instructions."
+        } else {
+            "Profile · Edit local memory and reply instructions for this plan login."
+        }));
         let (Some(d), Some(p)) = (
             &self.native.direct,
             self.web.active.then(|| self.plan_selection()).flatten(),
@@ -151,7 +166,7 @@ impl Client {
         pane.set_margin_bottom(18);
         pane.set_margin_start(18);
         pane.set_margin_end(18);
-        pane.append(&ui::label("CHATGPT    /    MODEL", "section"));
+        pane.append(&ui::label("CHATGPT PLAN    /    MODEL", "section"));
         let names = models.iter().map(|m| m.name.as_str()).collect::<Vec<_>>();
         let model = ui::searchable_menu(&names, "ChatGPT model");
         model.set_selected(models.iter().position(|m| m.slug == p.model).unwrap_or(0) as u32);

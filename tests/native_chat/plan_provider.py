@@ -26,6 +26,7 @@ class Fixture:
         self.history = []
         self.with_files = False
         self.custom_model = False
+        self.profile = False
         self.tail = ' on the riverbank.\nŻółte liście 🍂'
         self.files = {
             'trees.pdf': b'%PDF-1.6 synthetic',
@@ -122,7 +123,7 @@ class Fixture:
                 self.key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
             self.note('token')
             return reply(dict(access_token='short', id_token=jwt, scope=self.q['scope'], expires_in=2, refresh_token='test-renew', token_type='Bearer'))
-        assert self.scenario in ('plan', 'stop-plan', 'drop-plan', 'active-plan', 'idle-plan', 'save-plan', 'files-plan', 'model-plan', 'resume-plan', 'key-first', 'keyring')
+        assert self.scenario in ('plan', 'stop-plan', 'drop-plan', 'active-plan', 'idle-plan', 'save-plan', 'files-plan', 'model-plan', 'profile-plan', 'resume-plan', 'key-first', 'keyring')
         assert req.headers['Authorization'] == 'Bearer renewed'
         if path.path == '/v1/models':
             self.note('models')
@@ -142,6 +143,15 @@ class Fixture:
             assert data['model'] == 'fast' and data['reasoning'] == {'effort': 'high'}
         else:
             assert data['model'] == 'test' and 'reasoning' not in data
+        if self.profile:
+            if self.history:
+                assert 'instructions' not in data
+            else:
+                assert data['instructions'] == 'keep it simple'
+                context = data['input'].pop(0)
+                assert context['role'] == 'user' and context['content'].endswith('i like owls')
+        else:
+            assert data['instructions'].startswith('Be a helpful general-purpose')
         name = 'alpha' if self.history else 'spring'
         prompt, partial, final = self.cases[name]
         self.history.append(dict(role='user', content=prompt))

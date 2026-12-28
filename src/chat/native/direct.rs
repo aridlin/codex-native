@@ -1,5 +1,6 @@
 //! ChatGPT plan access. The default login lasts for the current process.
 mod picker;
+pub(super) mod profile;
 mod vault;
 use super::*;
 use crate::{
@@ -104,6 +105,7 @@ pub struct Direct {
     registration: String,
     pub(super) loaded: history::Loaded,
     resumed: bool,
+    pub profile: profile::Profile,
 }
 impl Account {
     pub fn using_plan(&self) -> bool {
@@ -165,7 +167,7 @@ impl Client {
         let heading = crate::ui::label("CHATGPT PLAN    /    LOCAL CHAT", "section");
         pane.append(&heading);
         let text = crate::ui::label(
-            "Sign in at auth.openai.com, then close the browser. OpenAI receives chat text and attached files. Usage counts toward your ChatGPT plan and may use credits.\n\nPersonal history stays separate. Connecting clears offline copies. Draft autosave still applies.",
+            "Sign in at auth.openai.com, then close the browser. OpenAI receives chat text and attached files. Usage counts toward your ChatGPT plan and may use credits.\n\nDirect model access with a local profile. Website history and memory stay separate. Connecting clears offline copies.",
             "",
         );
         text.set_wrap(true);
@@ -246,7 +248,7 @@ impl Client {
                 .unwrap_or_default();
             if let Some(label) = explanation.upgrade() {
                 label.set_text(if stored {
-                    "Resume from the Linux keyring without opening a browser. OpenAI receives chat text and attached files. Usage counts toward your ChatGPT plan and may use credits.\n\nPersonal history stays separate. Connecting clears offline copies. Draft autosave still applies."
+                    "Resume from the Linux keyring without opening a browser. OpenAI receives chat text and attached files. Usage counts toward your ChatGPT plan and may use credits.\n\nDirect model access with a local profile. Website history and memory stay separate. Connecting clears offline copies."
                 }else{&initial})
             }
             if let Some(b) = controls.0.upgrade() {
@@ -596,6 +598,7 @@ fn connect(
     };
     Ok(Direct {
         transport: Arc::new(transport),
+        profile: profile::Profile::load(&scope),
         index,
         loaded,
         resumed,

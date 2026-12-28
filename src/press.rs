@@ -110,6 +110,7 @@ pub enum Style {
     Panel,
     Key,
     FollowUp,
+    Tool,
     Primary,
     Project,
     Danger,
@@ -200,6 +201,56 @@ fn paint(c: &Context, width: i32, height: i32, style: Style, flags: gtk::StateFl
             c.clip();
             MAST.with(|p| stamp(c, p, w - 288., 0., if hot || focused { 1. } else { 0.87 }));
             let _ = c.restore();
+        }
+        Tool => {
+            let on = flags.contains(gtk::StateFlags::CHECKED);
+            let lit = on || down || focused;
+            let edge = if on || (enabled && (hot || lit)) {
+                LEAF
+            } else {
+                0x489756
+            };
+            let fill = if down {
+                CREAM
+            } else if lit {
+                LEAF
+            } else if hot && enabled {
+                0x195533
+            } else if enabled {
+                0x103922
+            } else {
+                DARK
+            };
+            shape(
+                c,
+                &[
+                    (0.5, 0.5),
+                    (w - 8.5, 0.5),
+                    (w - 0.5, 8.5),
+                    (w - 0.5, h - 0.5),
+                    (6.5, h - 0.5),
+                    (0.5, h - 6.5),
+                ],
+            );
+            c.close_path();
+            ink(c, fill, 1.);
+            let _ = c.fill_preserve();
+            ink(c, edge, if enabled || on { 1. } else { 0.43 });
+            let _ = c.stroke_preserve();
+            c.clip();
+            ink(
+                c,
+                if lit { BG } else { edge },
+                if enabled || on { 0.67 } else { 0.29 },
+            );
+            for j in (0..height).step_by(8) {
+                tile(c, width - 7, j, RISING, 3);
+            }
+            rect(c, 1., 1., 3., (h * 0.32).round());
+            rect(c, w - 14., h - 2., 14., 2.);
+            if on {
+                rect(c, 6., h - 3., w - 13., 2.);
+            }
         }
         Key | FollowUp | Primary | Danger => {
             let z = (h / 4.).min(18.);
@@ -405,7 +456,13 @@ pub fn key(button: &gtk::Button, inner: &impl IsA<gtk::Widget>, style: Style) {
     }
     button.set_child(Some(&plate(inner, button, style)));
 }
-// Only subscribe to the frame clock during an active turn.
+pub fn tool(button: &gtk::Button, inner: &impl IsA<gtk::Widget>) {
+    button.add_css_class("composer-tool");
+    let child = plate(inner, button, Style::Tool);
+    child.set_size_request(38, 34);
+    button.set_child(Some(&child));
+}
+
 pub fn meter() -> gtk::DrawingArea {
     let area = gtk::DrawingArea::new();
     area.set_content_width(80);

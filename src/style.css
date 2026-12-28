@@ -91,6 +91,7 @@ button.attach-button:checked {background:#86ee76; color:#031c10;}
 
 .hero {margin:1px 0 8px;min-height:123px;}
 .display {font-size:64px;}
+.product-lever button,.product-lever button:checked {background:transparent;border:none;box-shadow:none;padding:0;min-height:0;}
 .switcher {border:1px solid #489756;background:#082918;margin:2px 0;}
 .switcher button {padding:5px 12px;color:#c5dfbf;}
 .switcher button:checked {background:#86ee76;color:#031c10;}
@@ -106,6 +107,9 @@ button.attach-button:checked {background:#86ee76; color:#031c10;}
 .sources button label {font-size:13px;}
 .web-bar {padding:0 6px 0 12px;background:#0b2d1d;border-left:3px solid #86ee76;}
 .web-bar button label,.web-note {font-size:13px;}
+.plan-profile textview,.plan-profile textview text {background:#092c1a;color:#f4f1d9;caret-color:#86ee76;}
+.plan-profile textview text selection {background:#216c41;color:#f4f1d9;}
+.plan-profile .profile-error {color:#ff8268;}
 .plan-storage-note {background:#031c10;color:#abcbab;border-left:2px solid #489756;padding-left:6px;}
 .web-bar button {color:#86ee76;}
 .web-bar button:hover {background:#216c41;color:#f4f1d9;}
@@ -150,6 +154,12 @@ button.attach-button {min-width:24px;}
 .composer scrollbar.vertical slider {min-height:20px;}
 .laptop .composer button {padding:3px 6px;}
 .laptop .composer button.press-key {padding:0;}
+.composer button.composer-tool,.laptop .composer button.composer-tool {padding:0;min-height:0;min-width:0;background:transparent;border:none;box-shadow:none;color:#b9e7b1;}
+.composer button.composer-tool .tool-caption {margin:0 10px 0 8px;font-size:14px;font-weight:700;}
+.composer button.composer-tool:hover {color:#f4f1d9;}
+.composer button.composer-tool:disabled {color:#799d82;opacity:1;}
+.composer button.composer-tool:checked,.composer button.composer-tool:active,.composer button.composer-tool:focus {color:#031c10;}
+.composer button.composer-tool:checked .press-icon,.composer button.composer-tool:checked label {color:#031c10;opacity:1;}
 .composer button.expand-draft, .laptop .composer button.expand-draft {padding:3px;min-width:16px;min-height:16px;color:#abcbab;}
 .composer button.expand-draft:hover, .composer button.expand-draft:focus-visible {color:#86ee76;}
 .draft-heading {padding:2px 6px 6px;border-bottom:1px solid #216c41;}

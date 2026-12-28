@@ -84,6 +84,8 @@ pub struct Page {
     pub chat_notice: gtk::Label,
     pub plan_connect: gtk::Button,
     pub plan_model: gtk::Button,
+    pub profile: gtk::Button,
+    pub profile_caption: gtk::Label,
     pub plan_caption: gtk::Label,
     pub plan_usage: gtk::LinkButton,
     pub plan_delete: gtk::Button,
@@ -95,7 +97,7 @@ pub struct Page {
     pub web_offline: gtk::Button,
     pub web_refresh: gtk::Button,
     pub disconnect: gtk::Button,
-    hero_name: gtk::Label,
+    hero_name: gtk::Stack,
     placeholder: gtk::Label,
     meta: gtk::Box,
     web_bar: gtk::Box,
@@ -121,6 +123,7 @@ pub struct Page {
     setting_choice: Rc<Cell<bool>>,
     pub model: gtk::DropDown,
     pub live_model: gtk::Button,
+    pub live_model_caption: gtk::Label,
     pub settings_hint: gtk::Label,
     pub effort: gtk::DropDown,
     pub mode: gtk::DropDown,
@@ -215,25 +218,7 @@ pub fn product_icon(chat: bool) -> gtk::DrawingArea {
         "product-codex"
     })
 }
-fn switcher(tx: &Sender) -> (gtk::Box, gtk::ToggleButton, gtk::ToggleButton) {
-    let row = gtk::Box::new(H, 0);
-    row.add_css_class("switcher");
-    row.set_halign(gtk::Align::Start);
-    let code = gtk::ToggleButton::new();
-    let chat = gtk::ToggleButton::new();
-    chat.set_group(Some(&code));
-    code.set_active(true);
-    for (button, is_chat, name) in [(&code, false, "Codex"), (&chat, true, "ChatGPT")] {
-        let item = gtk::Box::new(H, 7);
-        item.append(&product_icon(is_chat));
-        item.append(&label(name, ""));
-        button.set_child(Some(&item));
-        row.append(button);
-    }
-    let sender = tx.clone();
-    chat.connect_toggled(move |b| emit(&sender, Event::Chat(Input::Switch(b.is_active()))));
-    (row, code, chat)
-}
+mod lever;
 fn menu_action(
     menu: &gtk::Popover,
     title: &str,
@@ -903,7 +888,7 @@ impl Ui {
             self.code_choice.set_active(true)
         }
         self.hero_name
-            .set_text(if chat { "CHATGPT" } else { "CODEX" });
+            .set_visible_child_name(if chat { "chat" } else { "code" });
         self.placeholder.set_text(if chat {
             "Message ChatGPT"
         } else if self.plan.is_active() {
@@ -1033,9 +1018,14 @@ impl Page {
         col.set_valign(gtk::Align::Center);
         let hero_body = gtk::Box::new(V, 0);
         hero_body.add_css_class("hero");
-        let hero_name = label("CODEX", "display");
+        let hero_name = gtk::Stack::builder()
+            .transition_type(gtk::StackTransitionType::SlideUpDown)
+            .transition_duration(265)
+            .build();
+        hero_name.add_named(&label("CODEX", "display"), Some("code"));
+        hero_name.add_named(&label("CHATGPT", "display"), Some("chat"));
         hero_body.append(&hero_name);
-        let (segments, code_choice, switch) = switcher(tx);
+        let (segments, code_choice, switch) = lever::switcher(tx);
         let launch = gtk::Box::new(H, 12);
         launch.append(&segments);
         let last_chat = gtk::Button::with_label("←  Last chat");
@@ -1074,6 +1064,12 @@ impl Page {
         ));
         on(&plan_connect, tx, || Event::Chat(Input::Plan));
         web_bar.append(&plan_connect);
+        let profile = gtk::Button::new();
+        let profile_caption = label("Profile", "action");
+        press::key(&profile, &profile_caption, Style::Key);
+        on(&profile, tx, || Event::Chat(Input::PlanProfile));
+        profile.set_visible(false);
+        web_bar.append(&profile);
         let plan_model = gtk::Button::new();
         let plan_caption = label("Model", "action");
         plan_caption.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
@@ -1237,15 +1233,14 @@ impl Page {
         tools.append(&codex_tools);
         let browser = gtk::ToggleButton::new();
         let globe = crate::icons::icon("globe");
-        browser.set_child(Some(&globe));
+        press::tool(browser.upcast_ref(), &globe);
         browser.connect_state_flags_changed(move |_, _| globe.queue_draw());
-        browser.add_css_class("attach-button");
         browser.set_tooltip_text(Some("Browser · Enable before the first send. Auto review allows routine actions. Name the destination when asking to upload an attachment. Sign in and finish checkout yourself."));
         let sender = tx.clone();
         browser.connect_toggled(move |_| emit(&sender, Event::BrowserToggle));
         codex_tools.append(&browser);
-        let plan = gtk::ToggleButton::with_label("Plan");
-        plan.add_css_class("attach-button");
+        let plan = gtk::ToggleButton::new();
+        press::tool(plan.upcast_ref(), &label("Plan", "tool-caption"));
         plan.set_tooltip_text(Some(
             "Plan mode  ·  /plan or /default  ·  /help for commands",
         ));
@@ -1258,8 +1253,9 @@ impl Page {
             })
         });
         codex_tools.append(&plan);
-        let live_model = gtk::Button::with_label("Model");
-        live_model.add_css_class("attach-button");
+        let live_model = gtk::Button::new();
+        let live_model_caption = label("Model", "tool-caption");
+        press::tool(&live_model, &live_model_caption);
         live_model.set_visible(false);
         on(&live_model, tx, || {
             Event::Adjust(crate::model_picker::Action::Open)
@@ -1656,6 +1652,8 @@ impl Page {
             code_choice,
             chat_notice,
             plan_connect,
+            profile,
+            profile_caption,
             plan_model,
             plan_caption,
             partial,
@@ -1694,6 +1692,7 @@ impl Page {
             setting_choice,
             model,
             live_model,
+            live_model_caption,
             settings_hint,
             effort,
             mode,

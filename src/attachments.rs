@@ -738,9 +738,9 @@ impl Attachments {
             );
             displays.push(display.downgrade());
         });
-        let button = crate::icons::button("mail-attachment-symbolic");
+        let button = gtk::Button::new();
+        crate::press::tool(&button, &crate::icons::icon("mail-attachment-symbolic"));
         button.set_tooltip_text(Some(ATTACH_TIP));
-        button.add_css_class("attach-button");
         tools.append(&button);
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         let strip = gtk::Box::new(gtk::Orientation::Horizontal, 5);

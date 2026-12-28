@@ -1,7 +1,9 @@
 //! Direct, open-source Sign in with ChatGPT. This grant is exclusively for
 //! inference. It cannot authorize the other client’s conversation endpoints.
 mod catalog;
+mod options;
 pub use catalog::{Level, Model};
+pub use options::{MAX_NOTE_BYTES, Options};
 mod files;
 mod renewal;
 use super::{Client, Error, Login, MAX_STREAM, Message, Turn, id, sse};
@@ -359,18 +361,18 @@ impl Plan {
         }
         Err(Error::Network)
     }
-    /// Only explicit local user/assistant turns are included. No account
+    /// Local user/assistant turns and explicit personalization only. No account
     /// history identifiers, workspace instructions, tools or earlier attachments.
     pub fn send(
         &self,
         turn: Turn<'_>,
         history: &[Message],
         files: Vec<Attachment>,
-        effort: Option<&str>,
+        options: Options<'_>,
         active: impl Fn() -> bool,
         mut receive: impl FnMut(&str) -> bool,
     ) -> Result<String, Error> {
-        let mut request = catalog::request(&self.models, turn.model, effort)?;
+        let mut request = catalog::request(&self.models, turn.model, options.effort)?;
         if !id(turn.id)
             || turn.text.trim().is_empty()
             || turn.text.len() > 1024 * 1024
@@ -382,6 +384,7 @@ impl Plan {
             return Err(Error::InvalidInput);
         }
         let mut input = Vec::new();
+        options.configure(&mut request, &mut input)?;
         let mut size = turn.text.len();
         for (i, m) in history.iter().enumerate() {
             if m.role != if i % 2 == 0 { "user" } else { "assistant" } {

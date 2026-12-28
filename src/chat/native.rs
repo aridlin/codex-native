@@ -132,6 +132,7 @@ pub enum Reply {
     Forgotten(u64, Result<(), Error>),
     RemoveLocal(u64, String, String),
     ApplyModel(u64, u64, Preference, bool),
+    Profile(u64, u64, Box<direct::profile::Edit>),
     Plan(u64, Box<Result<Direct, Error>>),
     RevokeFailed(u64, Error),
     Accept(u64, u64),
@@ -393,7 +394,16 @@ impl Client {
     }
     pub fn native_send(&mut self, prompt: String) {
         let client = self.native.client.clone();
-        let direct = self.native.direct.as_ref().map(|d| d.transport.clone());
+        let direct = match &self.native.direct {
+            Some(d) => match d.profile.snapshot() {
+                Ok(notes) => Some((d.transport.clone(), notes)),
+                Err(msg) => {
+                    self.ui.message(msg, true);
+                    return;
+                }
+            },
+            None => None,
+        };
         let mut history = Vec::new();
         let mut choice = Preference {
             model: "auto".into(),
@@ -489,7 +499,7 @@ impl Client {
                 model: &choice.model,
                 text: &prompt,
             };
-            if let (Some(plan), Some(buf)) = (direct, pending) {
+            if let (Some((plan, notes)), Some(buf)) = (direct, pending) {
                 let running = || !tx.is_closed() && active.load(Ordering::Acquire);
                 let response = uploads
                     .into_iter()
@@ -506,7 +516,7 @@ impl Client {
                             turn,
                             &history,
                             files,
-                            choice.effort.as_deref(),
+                            notes.options(choice.effort.as_deref()),
                             running,
                             |delta| buf.receive(&tx, epoch, n, delta),
                         )
@@ -699,6 +709,7 @@ impl Client {
                     Err(_)=>self.ui.message("Could not confirm full removal. Check your keyring and disconnect in ChatGPT settings.",true),
                 }
             },
+            Reply::Profile(e,n,edit) if epoch==e && current==n=>self.apply_profile(*edit),
             Reply::ApplyModel(e,n,preference,save) if epoch==e && current==n=>self.apply_plan_model(preference,save),
             Reply::RemoveLocal(e,id,parent) if e==epoch=>self.remove_local(&id,&parent),
             Reply::Plan(e,result) if epoch==e && self.web.pending==Some(Action::Connect)=>self.plan_ready(*result),

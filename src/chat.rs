@@ -35,6 +35,7 @@ pub enum Input {
     Plan,
     DeleteLocal,
     PlanModel,
+    PlanProfile,
     Partial,
     DiscardPartial(u64),
     Connect,

@@ -25,10 +25,11 @@ This suite uses Python's `cryptography` package and generates a temporary RSA si
 unset CODEX_NATIVE_CHAT_REGISTRATION
 CODEX_NATIVE_PLAN_TEST_PORT=39155 cargo build --locked --target-dir target/plan-test
 bash tests/native_chat/run.sh target/plan-test/debug/codex-native \
-    drop-plan files-plan model-plan save-plan plan stop-plan nonce audience expired issuer signature permission
+    drop-plan files-plan model-plan profile-plan save-plan plan stop-plan nonce audience expired issuer signature permission
 ```
 
 - **drop-plan** disconnects after streaming an unfinished multilingual reply character by character. The test checks the restored draft, copies the full partial reply and discards it. It then manually resends once and checks that only the successful turn reached history.
+- **profile-plan** edits memory and instructions, checks the separate user context and instructions field in the request, checks the private profile file, restarts the app, verifies recovery through GTK and then disables memory, clears instructions and removes the saved profile. Neither field may appear in the next request or as a separate entry in local history.
 - **model-plan** selects a model and an advertised effort in the GTK picker, then verifies the registration default and outgoing request. After a restart it changes the new-chat default and verifies that a saved conversation still sends its original pair. The other scenarios require the reasoning override to be absent.
 - **files-plan** requires PyGObject and GTK 4. It pastes three synthetic files, checks the exact request parts, removes the originals and reopens the chat. The next request must contain just the chat text. Completed local history contains the display names.
 - **save-plan** opts into local history, checks the file after the first completed response, restarts the real app and signs back in. It opens the saved chat, verifies the restored answer through the GTK clipboard, continues the conversation and deletes it with a draft in the composer.

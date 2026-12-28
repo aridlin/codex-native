@@ -18,7 +18,7 @@ from Xlib.ext import xtest
 
 from provider import serve
 
-SAVE_CASES = {"save-plan", "files-plan", "model-plan"}
+SAVE_CASES = {"save-plan", "files-plan", "model-plan", "profile-plan"}
 KEY_CASES = {"keyring", "key-expiry", "key-forget"}
 TIMED = {"active-plan", "idle-plan"}
 PLAN_CASES = SAVE_CASES | KEY_CASES | TIMED | {"key-first", "resume-plan", "plan", "stop-plan", "drop-plan", "nonce", "audience", "expired", "issuer", "signature", "permission"}
@@ -222,6 +222,34 @@ def exercise(app, screen, home, service, stop, env):
         def files():
             return list((home / "STATE_HOME/codex-native/chat-plan").glob("*/*.json"))
 
+        def change_profile(enable):
+            click(390, 318)
+            dialog = wait(lambda: window(True), "profile editor")
+            click(107, 179, dialog)
+            if enable:
+                type_text("i like owls")
+            else:
+                expect_text(107, 179, "i like owls", target=dialog)
+            click(28, 315, dialog)
+            click(28, 354, dialog)
+            click(350, 55, dialog)
+            click(110, 160, dialog)
+            key("a", ctrl)
+            if enable:
+                type_text("keep it simple")
+            else:
+                key("BackSpace")
+            click(320, dialog.get_geometry().height - 34, dialog)
+            wait(lambda: not window(True), "profile applied")
+            paths = list((home / "CONFIG_HOME/codex-native/chat-plan/profiles").glob("*/profile.json"))
+            if enable:
+                path, = paths
+                assert path.stat().st_mode & 0o077 == 0
+                assert json.loads(path.read_text())["notes"] == {
+                    "memory": "i like owls", "enabled": True, "instructions": "keep it simple"}
+            else:
+                assert not paths
+
         def change_default(custom):
             click(524, 318)
             dialog = wait(lambda: window(True), "model picker")
@@ -241,6 +269,8 @@ def exercise(app, screen, home, service, stop, env):
 
         if stop == "resume-plan":
             until("models", 2)
+            if service.profile:
+                change_profile(False)
             if service.custom_model:
                 # The saved conversation must keep its own choice.
                 change_default(False)
@@ -279,6 +309,9 @@ def exercise(app, screen, home, service, stop, env):
         welcome = wait(lambda: window(True), "plan notice")
         focus(welcome)
         key("Return")
+        if stop == "profile-plan":
+            service.profile = True
+            change_profile(True)
         if stop == "model-plan":
             service.custom_model = True
             change_default(True)
@@ -346,6 +379,7 @@ def exercise(app, screen, home, service, stop, env):
             assert files()[0].stat().st_mode & 0o077 == 0
             raw = files()[0].read_text()
             assert "Willows thrive" in raw and "which trees" in raw
+            assert "i like owls" not in raw and "keep it simple" not in raw
             if stop == "model-plan":
                 assert json.loads(raw)["model"] == "fast" and json.loads(raw)["effort"] == "high"
             if stop == "files-plan":

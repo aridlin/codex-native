@@ -645,12 +645,18 @@ Token tracking begins when enabled. Raising a cap keeps the count. Setting it to
 
 ## ChatGPT and Codex history
 
+Click either end of the lever or drag across the center and release. A short pull springs back. The two composers keep their drafts separately. The lever and sliding headline respect GTK’s animation preference.
+
+![Dragging the product switch on an offscreen GTK desktop](screenshots/product-lever.gif)
+
+![Vector icons and clipped attachment, browser and Plan buttons](screenshots/desktop-tools.png)
+
 Use the switch in [New chat](screenshots/chatgpt.png). The recent list combines Codex threads and ChatGPT titles by date, with a different icon for each source. A matching local desktop catalog, when available, supplies ChatGPT titles through a read-only query scoped to the current user and workspace. It does not supply full message text.
 
 - **••• → Import export** loads text from a [ChatGPT export](https://help.openai.com/en/articles/7260999-exporting-your-chatgpt-history-and-data) ZIP or conversations JSON. This lasts for the session and can be cleared from the same menu.
 ### Chat with your plan
 
-From **New chat → ChatGPT → Use plan**, choose **Continue with ChatGPT**. Review the permissions in your system browser. When the client shows **Using ChatGPT plan**, close the browser. Choose a model and send a message. The Rust client streams the reply directly, with no background browser, API key or Codex task.
+From **New chat → ChatGPT → Use plan**, choose **Continue with ChatGPT**. Review the permissions in your system browser. When the client shows a model beside **Profile** or **Memory on**, close the browser. Choose a model and send a message. The Rust client streams the reply directly, with no background browser, API key or Codex task.
 
 This experimental mode uses [Sign in with ChatGPT for open-source clients](https://developers.openai.com/siwc/token-sharing-open-source/sign-in). An eligible account and permission to use your plan are required. Requests may count against your plan or use credits. Review [Manage usage](https://chatgpt.com/settings/usage) before sending. The Codex task budget controls do not apply here.
 
@@ -665,6 +671,18 @@ This experimental mode uses [Sign in with ChatGPT for open-source clients](https
 - **Go offline** signs out and keeps loaded text in memory. **×** signs out and clears the in-memory copies. Reconnecting, changing the Codex account or quitting also clears memory. Saved files remain. With saving off, export anything you want to keep before leaving. Draft autosave is independent.
 - To delete a local conversation, open it while signed in, click the trash icon and confirm. This removes its local file and its entry in Recent. Unsent text stays in the composer. To access saved chats for deletion, sign in with saving enabled.
 - **Sign out** on the account picker removes the selected saved login without opening its chats. **Go offline** and **×** also sign out. The app attempts [remote revocation](https://developers.openai.com/siwc/token-sharing-open-source/profiles-and-sessions) and removes the local keyring entry. If removal is unconfirmed, check your keyring and disconnect the app in ChatGPT settings. Quitting normally leaves an opted-in login available.
+
+#### Local personalization
+
+Open **Profile** beside the model name. When memory is active the button reads **Memory on**.
+
+- **Memory** accepts facts and preferences you enter or paste. Check **Use memory** and press **Apply** to include them as user context on subsequent sends in all chats on this registration. Unchecking the box pauses memory. **Clear** removes the text when applied. This feature has no automatic learning or access to the website’s saved memories.
+- **Instructions** shows the exact [reply instructions](https://developers.openai.com/api/docs/guides/text) supplied by this client. The default is an original general conversation preset. Edit it, clear it to omit the field, or restore the preset. The website’s private instructions and Codex workspace instructions are separate.
+- **Save both on this device** is off by default. Without it, changes last until disconnect or quit. With it, this registration keeps an unencrypted owner-only file under `$XDG_CONFIG_HOME/codex-native/chat-plan/profiles` even with chat history off. Uncheck it and apply to remove that file. The editor limits each field to 32 KiB.
+- A change affects future requests. Earlier messages and replies can still contain facts you shared. Applying a profile never sends a request. The client checks for changes from other windows before sending.
+
+![Profile editor with synthetic local notes](screenshots/chat-profile-memory.png)
+![Editable instructions in direct plan mode](screenshots/chat-instructions.png)
 
 ![Model and reasoning in the native ChatGPT picker with an example catalog](screenshots/chat-plan-model.png)
 
@@ -694,7 +712,7 @@ One window at a time can own the registration's store. A second connection falls
 
 ![Reopening a saved local chat in a fresh session with synthetic data](screenshots/chat-plan-restored.png)
 
-The screenshot below uses a synthetic provider on a private display. Live authorization and inference with a real plan still need verification.
+The screenshot below uses a synthetic provider on a private display. Live sign-in reached the account model picker. Inference and recovery tests used a local fixture.
 
 ![Two local turns using the synthetic Demo model on an 850 × 565 display](screenshots/chat-plan.png)
 
@@ -925,7 +943,7 @@ A Remote request with no reply for 12 seconds releases the controls. Refresh to 
 
 Once connected, open [**Remote → Devices**](screenshots/devices.png) to view paired devices and when they were last seen. Use the short identifier to distinguish devices with the same name. Select **Revoke** and confirm the device to remove its access. This requires a server that provides the environment ID and device management.
 
-**Another server already online (HTTP 409)** means another Codex host is using this connection. Turn off Remote there or close that host. The server retries automatically. Linux hosting is experimental. Availability depends on your backend, account and workspace. Sign-in, QR and manual pairing, device management, timeouts and conflict handling were tested with synthetic accounts. Live ChatGPT sign-in and mobile pairing remain unverified.
+**Another server already online (HTTP 409)** means another Codex host is using this connection. Turn off Remote there or close that host. The server retries automatically. Linux hosting is experimental. Availability depends on your backend, account and workspace. Sign-in, QR and manual pairing, device management, timeouts and conflict handling were tested with synthetic accounts. Live phone pairing remains unverified. [The official mobile guide](https://learn.chatgpt.com/docs/remote-connections) lists macOS and Windows hosts.
 
 ## Implementation and verification
 

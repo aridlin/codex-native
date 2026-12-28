@@ -383,9 +383,9 @@ impl Client {
             "ChatGPT  ·  Replying…"
         } else if plan && live {
             if self.native.saving_history() {
-                "Using ChatGPT plan  ·  Local history"
+                "ChatGPT plan  ·  Local history"
             } else {
-                "Using ChatGPT plan  ·  Temporary"
+                "ChatGPT plan  ·  Temporary"
             }
         } else if plan {
             "Personal chat  ·  Read only"
@@ -466,6 +466,7 @@ impl Client {
             Input::Plan => self.choose_plan(),
             Input::DeleteLocal => self.ask_remove_local(),
             Input::PlanModel => self.choose_plan_model(),
+            Input::PlanProfile => self.edit_profile(),
             Input::Partial => self.show_partial(),
             Input::DiscardPartial(n) if self.web.serial == n => {
                 self.ui.prompt.grab_focus();
