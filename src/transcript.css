@@ -121,3 +121,27 @@
     background: #50b967;
 }
 .transcript .table-window scrollbar.horizontal slider:hover {background: #86ee76;}
+
+.transcript label.reply link { color: #86ee76; }
+.transcript label.reply link:hover { color: #f4f1d9; }
+.transcript label.review-entry {
+    color: #b7fda2;
+    font-weight: 700;
+    font-size: 13px;
+    background: #103c25;
+    padding: 6px 12px;
+    border-left: 3px solid #50b967;
+}
+label.web-notice {
+    background: #031c10;
+    color: #d5eacd;
+    font-size: 12px;
+    padding: 3px 4px;
+}
+label.web-notice.error { color: #ff9281; }
+label.web-address {
+    border-left: 3px solid #50b967;
+    color: #f4f1d9;
+    background: #082718;
+    padding: 8px 11px;
+}

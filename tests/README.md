@@ -15,6 +15,8 @@ The test opens `/status` with and without a token snapshot and checks the dialog
 
 The branch also receives twelve synthetic command results. The test opens Find three times and checks for the green highlight in the rendered transcript on the second page of results. This catches a GTK layout issue where the match counter updated while the line itself remained clipped.
 
+The branch then runs a custom code review. The test checks that the dialog waits for confirmation, the custom target is sent inline, the client avoids unsupported steering and Stop interrupts the matching child even after an unrelated turn starts.
+
 The concurrency exercise uses three conversations. One hits a background token limit. A second runs a queued follow-up, receives a question and keeps an unsent draft. The third is stopped and its queue stays paused until manually restarted. The test checks the outgoing thread IDs, turn IDs, answer and message text.
 
 Finally the test starts a goal with `/goal` in a saved chat with a separate token limit. The backend crosses that limit and starts a second automatic turn before it processes the pause. The client must pause the goal, interrupt both turns by ID and avoid sending the objective as a duplicate message.

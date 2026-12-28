@@ -71,6 +71,8 @@ def backend():
                 result = {"turn": {"id": turn}}
             elif method == "turn/steer":
                 result = {"turnId": p["expectedTurnId"]}
+            elif method == "review/start":
+                result = dict(reviewThreadId=p["threadId"], turn={"id": "review-root"})
             elif method == "thread/goal/set":
                 assert p["threadId"] == "gamma"
                 if goal is None:
@@ -82,7 +84,18 @@ def backend():
                 result = {"status": "disabled"}
             send(id=req["id"], result=result)
 
-            if method == "thread/goal/set":
+            if method == "review/start":
+                send(method="item/completed", params=dict(
+                    threadId="branch", turnId="review-root",
+                    item=dict(type="enteredReviewMode", id="enter", review="parser")))
+                send(method="turn/started", params=dict(
+                    threadId="branch", turn=dict(id="child", rootTurnId="review-root",
+                                                 status="inProgress")))
+                # This unrelated event must never redirect Stop.
+                send(method="turn/started", params=dict(
+                    threadId="branch", turn=dict(id="other", rootTurnId="somewhere-else",
+                                                 status="inProgress")))
+            elif method == "thread/goal/set":
                 send(method="thread/goal/updated", params=dict(threadId="gamma", goal=goal))
                 if goal["status"] == "active":
                     # The backend starts turns on its own. Simulate a limit
@@ -96,6 +109,8 @@ def backend():
                         tokenUsage={"total": {"totalTokens": 51}}))
                     complete("gamma", "g1", "completed")
                     started("g2")
+            elif method == "turn/interrupt" and p["threadId"] == "branch":
+                complete("branch", "review-root", "interrupted")
             elif method == "turn/interrupt":
                 complete(p["threadId"], p["turnId"], "interrupted")
             elif method == "turn/start":
@@ -280,6 +295,34 @@ def exercise(app, screen, home):
         wait(lambda: marked_pixels() >= 400, "visible match in second page of command output")
         key("Escape")
 
+    # Real reviews report results on a root turn, with a different active
+    # child as the only valid interrupt target. Steering is unsupported.
+    key("slash")
+    type_text("review")
+    key("space")
+    type_text("parser")
+    key("Return")
+    panel = wait(lambda: window("Codex code review"), "review picker")
+    panel.set_input_focus(X.RevertToParent, X.CurrentTime)
+    time.sleep(0.5)  # allow the local Git suggestions to load
+    assert not seen("review/start")
+    assert panel.get_geometry().height <= 565
+    key("Tab")  # Cancel
+    key("Tab")  # Start review
+    key("Return")
+    assert expect("review/start", 1) == dict(
+        delivery="inline", threadId="branch", target=dict(type="custom", instructions="parser"))
+    assert seen("thread/settings/update")[-1]["threadId"] == "branch"
+    main.set_input_focus(X.RevertToParent, X.CurrentTime)
+    type_text("draft")
+    key("Return")
+    assert not seen("turn/steer") and len(seen("turn/start")) == 1
+    key("a", "Control_L")
+    key("BackSpace")  # empty composer disables the Queue button
+    key("Tab")
+    key("Tab")
+    key("space")
+    assert expect("turn/interrupt", 1) == dict(threadId="branch", turnId="child")
     start = len(requests())  # count only requests from the concurrency exercise
     open_source()
     type_text("metered")

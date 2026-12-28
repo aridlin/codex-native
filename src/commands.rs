@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 pub enum Command {
     Plan(String),
     Goal(String),
+    Review(String),
     Default(String),
     New,
     Help,
@@ -37,6 +38,7 @@ pub fn parse(prompt: &str) -> Option<Command> {
     match word {
         "plan" => Some(Command::Plan(task())),
         "goal" => Some(Command::Goal(task())),
+        "review" => Some(Command::Review(task())),
         "default" => Some(Command::Default(task())),
         "diff" if bare => Some(Command::Diff),
         "status" if bare => Some(Command::Status),
@@ -162,6 +164,12 @@ mod tests {
             Some(Command::Goal("fix bugs".into()))
         );
         assert_eq!(parse("/goal/file"), None);
+        assert_eq!(parse("/review/notes"), None);
+        assert_eq!(parse("/review"), Some(Command::Review(String::new())));
+        assert_eq!(
+            parse("/review check parser"),
+            Some(Command::Review("check parser".into()))
+        );
         assert_eq!(parse("/default  "), Some(Command::Default(String::new())));
         assert_eq!(
             parse("/plan   Sprawdź zapis"),

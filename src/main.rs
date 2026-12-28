@@ -1,5 +1,6 @@
 mod alerts;
 mod app_icon;
+mod code_review;
 mod drafts;
 mod elicitation;
 mod explorer;
@@ -82,6 +83,8 @@ enum Event {
     Catalog(u64, Result<Vec<Value>, String>),
     Imported(u64, Result<Vec<Value>, String>),
     Preview(PathBuf),
+    PreviewLine(PathBuf, u32),
+    CodeReview(code_review::Action),
     Diff(String),
     UsePlan(String),
     ShowPlan,
@@ -132,6 +135,7 @@ fn emit(tx: &Sender, e: Event) {
         Event::Edit
             | Event::Suggest(_)
             | Event::Goal(_)
+            | Event::CodeReview(_)
             | Event::AttachWorkspace(_)
             | Event::ShowPlan
             | Event::RemovePlan
@@ -162,6 +166,8 @@ fn emit(tx: &Sender, e: Event) {
 }
 enum Request {
     Goal(goal::Op),
+    ConfigureReview,
+    StartReview,
     Pins(u64, u64),
     Locate(u64, String, u64, Option<String>),
     Read(u64, String, String),
@@ -199,6 +205,8 @@ enum Phase {
 }
 struct Conversation {
     goal: goal::State,
+    code_review: Option<code_review::Job>,
+    review_roots: HashSet<String>,
     tx: Sender,
     log: Transcript,
     receipts: receipts::Receipts,
@@ -233,6 +241,8 @@ impl Conversation {
         let path = String::new();
         Self {
             goal: goal::State::default(),
+            code_review: None,
+            review_roots: HashSet::new(),
             receipts,
             flow: flow::State::default(),
             tx,
@@ -460,6 +470,8 @@ impl Client {
         }
     }
     fn reset(&mut self) {
+        self.active.review_roots.clear();
+        self.active.code_review = None;
         self.active.goal.reset();
         self.ui.recall.reset();
         if self.foreground {
@@ -597,6 +609,7 @@ impl Client {
                 }
                 self.goal_open(seed);
             }
+            Command::Review(seed) => self.code_review_open(Some(seed)),
             Command::Fork => {
                 self.ui.prompt.buffer().set_text("");
                 self.branch_open_chat();
@@ -748,6 +761,14 @@ impl Client {
             self.finish();
             return;
         }
+        if self.active.code_review.is_some() {
+            self.request(
+                Request::ConfigureReview,
+                "thread/settings/update",
+                self.default_settings(),
+            );
+            return;
+        }
         if self.active.compacting {
             self.ui.message("Compacting context…", false);
             self.request(
@@ -822,6 +843,10 @@ impl Client {
             .log
             .context(Some(&self.active.path), &self.active.tx);
         self.active.log.turn(id);
+        if self.active.code_review.is_some() {
+            self.review_running();
+            return;
+        }
         if self.active.compacting {
             self.ui.message("Compacting context…", false);
             return;
@@ -866,6 +891,7 @@ impl Client {
         self.enforce();
     }
     fn finish(&mut self) {
+        self.active.code_review = None;
         self.active.goal.outcome = None;
         self.active.goal.preparing = None;
         self.active.log.finish_turn();
@@ -963,7 +989,10 @@ impl Client {
         if self.active.phase != Phase::Running {
             return;
         }
-        let (Some(thread), Some(turn)) = (self.active.id.clone(), self.active.turn.clone()) else {
+        let (Some(thread), Some(turn)) = (
+            self.active.id.clone(),
+            self.active.stop_id().map(String::from),
+        ) else {
             return;
         };
         self.active.handoff = None;
@@ -973,6 +1002,9 @@ impl Client {
         self.draw_reviews();
         self.dismiss_questions();
         self.active.flow.pause();
+        if let Some(job) = &mut self.active.code_review {
+            job.stopping();
+        }
         self.active.phase = Phase::Stopping;
         self.ui.message(
             if self.blocked() {
@@ -985,7 +1017,7 @@ impl Client {
         self.request(
             Request::Stop(thread, turn),
             "turn/interrupt",
-            json!({"threadId":self.active.id,"turnId":self.active.turn}),
+            json!({"threadId":self.active.id,"turnId":self.active.stop_id()}),
         );
     }
     fn expire(&mut self, serial: u64) {
@@ -1021,6 +1053,10 @@ impl Client {
             return;
         }
         Alert::Limit.send(self);
+        if self.active.code_review.is_some() {
+            // The server rejects turn/steer on review turns.
+            return self.interrupt();
+        }
         let Some((secs, note)) = self.settings.handoff() else {
             return self.interrupt();
         };
@@ -1046,6 +1082,7 @@ impl Client {
     fn event(&mut self, e: Event) {
         match e {
             Event::Goal(action) => self.goal_action(action),
+            Event::CodeReview(action) => self.code_review_action(action),
             Event::Viewed => self.viewed(),
             Event::Chat(input) => self.chat_input(input),
             Event::Web(serial, op, data) => self.web_reply(serial, op, data),
@@ -1064,6 +1101,7 @@ impl Client {
                 }
             }
             Event::Preview(path) => self.ui.preview.open(path),
+            Event::PreviewLine(path, line) => self.ui.preview.open_line(path, line as usize),
             Event::Diff(text) if self.foreground => self.ui.preview.diff(text),
             Event::UsePlan(text) if self.foreground => self.new_from_plan(text),
             Event::ShowPlan if self.foreground => {
@@ -1327,7 +1365,7 @@ impl Client {
                 }
                 self.draw_reviews();
             }
-            Event::Rpc(v) => {
+            Event::Rpc(mut v) => {
                 if let Some(method) = v["method"].as_str() {
                     if !v["id"].is_null() {
                         self.approval(method, &v["id"], &v["params"]);
@@ -1341,6 +1379,17 @@ impl Client {
                 } else if let Some(id) = v["id"].as_u64()
                     && let Some(req) = self.pending.remove(&id)
                 {
+                    if let Request::History(more) = req
+                        && let Some(data) = v
+                            .get_mut("result")
+                            .and_then(|r| r.get_mut("data"))
+                            .and_then(Value::as_array_mut)
+                    {
+                        if !more {
+                            self.active.review_roots.clear();
+                        }
+                        code_review::restore(&mut self.active.review_roots, data);
+                    }
                     self.response(req, &v);
                 }
             }
@@ -1385,7 +1434,7 @@ impl Client {
             }
             Request::Stop(thread, turn)
                 if self.active.id.as_ref() != Some(thread)
-                    || self.active.turn.as_ref() != Some(turn) =>
+                    || self.active.stop_id() != Some(turn.as_str()) =>
             {
                 return;
             }
@@ -1600,7 +1649,9 @@ impl Client {
                 };
                 if self.active.id.is_none() {
                     self.active.browser_registered = self.ui.browser.is_active();
-                    let title = if let Some(goal) = self.active.goal.title() {
+                    let title = if let Some(job) = &self.active.code_review {
+                        job.title()
+                    } else if let Some(goal) = self.active.goal.title() {
                         goal.lines()
                             .next()
                             .unwrap_or("Goal")
@@ -1681,6 +1732,8 @@ impl Client {
                 self.attached(&id);
             }
             Request::Turn => self.running(string(&r["turn"]["id"])),
+            Request::ConfigureReview => self.review_configured(r),
+            Request::StartReview => self.review_started(r),
             Request::Compact => {}
             Request::Stop(..) => {}
             Request::BudgetSteer(_) => unreachable!(),
@@ -1747,6 +1800,10 @@ impl Client {
         }
         if m == "turn/started" {
             let id = string(&p["turn"]["id"]);
+            if self.active.code_review.is_some() {
+                self.review_child(&p["turn"]);
+                return;
+            }
             if self.active.phase == Phase::Idle && self.active.goal.running() && !id.is_empty() {
                 self.goal_turn(id);
                 return;
@@ -1788,13 +1845,17 @@ impl Client {
         let Some(turn) = &self.active.turn else {
             return;
         };
+        let review_child = self.active.code_review.is_some()
+            && p["turnId"].is_string()
+            && p["turnId"].as_str() == self.active.stop_id();
         if let Some(other) = p["turnId"].as_str().or_else(|| p["turn"]["id"].as_str())
             && other != turn
+            && !(m == "thread/tokenUsage/updated" && review_child)
         {
             return;
         }
         if m == "thread/tokenUsage/updated" {
-            if p["turnId"].as_str() != Some(turn) {
+            if p["turnId"].as_str() != Some(turn) && !review_child {
                 return;
             }
             self.active.tokens = p["tokenUsage"].clone();
@@ -1835,6 +1896,14 @@ impl Client {
                 }
             }
             "item/completed" => {
+                if self
+                    .active
+                    .code_review
+                    .as_mut()
+                    .is_some_and(|job| job.defer(i))
+                {
+                    return;
+                }
                 if self.active.incoming {
                     self.ui.recall.item(i);
                 }
@@ -1854,6 +1923,11 @@ impl Client {
                     .message(&format!("Auto review · {status}"), status != "approved");
             }
             "turn/completed" => {
+                if let Some(job) = self.active.code_review.as_mut()
+                    && let Some(item) = job.fallback(&p["turn"])
+                {
+                    self.active.log.item(&item);
+                }
                 if !self.goal_intermediate(p) {
                     self.completed(p, true);
                 }
@@ -1876,6 +1950,7 @@ impl Client {
         let active = self.active.id.is_some()
             && self.active.id.as_deref() == p["threadId"].as_str()
             && (self.active.turn.as_deref() == p["turnId"].as_str()
+                || self.active.stop_id() == p["turnId"].as_str()
                 || (m == "mcpServer/elicitation/request" && p["turnId"].is_null()))
             && self.active.turn.is_some();
         // The mobile client may own a different thread. Do not send a

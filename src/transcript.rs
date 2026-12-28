@@ -1,3 +1,4 @@
+mod inline;
 #[path = "media.rs"]
 mod media;
 mod table;
@@ -152,65 +153,6 @@ use crate::{
     tool_log::ToolGroup,
     turn_view::{Changes, Checklist},
 };
-
-fn escaped(s: &str) -> glib::GString {
-    glib::markup_escape_text(&s.replace('\0', "�"))
-}
-const CODE: &str = "<span foreground=\"#b7fda2\" background=\"#103c25\">";
-fn formatted(text: &str) -> String {
-    let mut output = String::new();
-    let mut fence = false;
-    for line in text.split_inclusive('\n') {
-        if line.trim_start().starts_with("```") {
-            fence = !fence;
-            continue;
-        }
-        if fence {
-            output.push_str(CODE);
-            output.push_str(&escaped(line));
-            output.push_str("</span>");
-            continue;
-        }
-        if let Some(h) = line
-            .strip_prefix("### ")
-            .or_else(|| line.strip_prefix("## "))
-            .or_else(|| line.strip_prefix("# "))
-        {
-            output.push_str("<b>");
-            output.push_str(&escaped(h));
-            output.push_str("</b>");
-            continue;
-        }
-        let mut rest = line;
-        while !rest.is_empty() {
-            let Some(pos) = [rest.find('`'), rest.find("**")]
-                .into_iter()
-                .flatten()
-                .min()
-            else {
-                output.push_str(&escaped(rest));
-                break;
-            };
-            let (marker, start, end) = if rest[pos..].starts_with('`') {
-                ("`", CODE, "</span>")
-            } else {
-                ("**", "<b>", "</b>")
-            };
-            output.push_str(&escaped(&rest[..pos]));
-            let tail = &rest[pos + marker.len()..];
-            if let Some((part, next)) = tail.split_once(marker) {
-                output.push_str(start);
-                output.push_str(&escaped(part));
-                output.push_str(end);
-                rest = next;
-            } else {
-                output.push_str(marker);
-                rest = tail;
-            }
-        }
-    }
-    output
-}
 
 #[derive(Debug, PartialEq)]
 enum Block<'a> {
@@ -599,6 +541,24 @@ impl Transcript {
                 self.tools = None;
                 self.media.generated(&self.rows, i);
             }
+            "enteredReviewMode" => {
+                self.tools = None;
+                let label = selectable("review-entry");
+                let target = string(&i["review"]).trim().replace('\0', "�");
+                if target.is_empty() {
+                    label.set_text("REVIEW");
+                } else {
+                    label.set_text(&format!("REVIEW   /   {target}"));
+                }
+                self.rows.append(&label);
+            }
+            "exitedReviewMode" => {
+                self.tools = None;
+                let review = string(&i["review"]);
+                if !review.trim().is_empty() {
+                    Reply::new(&self.rows).complete(review, &self.media, false, true);
+                }
+            }
             "agentMessage" | "plan" => {
                 self.tools = None;
                 let text = string(&i["text"]);
@@ -661,14 +621,5 @@ mod tests {
             "cargo test"
         );
         assert_eq!(command_preview("cargo test"), "cargo test");
-    }
-    #[test]
-    fn markup_is_safe_and_preserves_code() {
-        let raw = "**Summary**\n`a < b` & <b>literal</b>\n```rust\nlet x = 1;\n```";
-        let (_, plain, _) = gtk::pango::parse_markup(&formatted(raw), '\0').unwrap();
-        assert_eq!(
-            plain.as_str(),
-            "Summary\na < b & <b>literal</b>\nlet x = 1;\n"
-        );
     }
 }

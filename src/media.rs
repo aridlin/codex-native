@@ -1,6 +1,6 @@
 //! Transcript attachments. A missing working directory is a hard boundary:
 //! imported or web conversations can never cause a local file lookup.
-use super::{formatted, items, selectable, string};
+use super::{inline, items, selectable, string};
 use crate::{Event, Sender, emit};
 use gtk::{gdk, gio, glib, prelude::*};
 use serde_json::Value;
@@ -93,14 +93,41 @@ pub(super) fn local(cwd: &Path, raw: &str) -> Option<PathBuf> {
     Some(cwd.join(path))
 }
 
-fn closing_paren(value: &str) -> Option<usize> {
+// Codex file links can use source.rs:10:2 or source.rs#L10-L14.
+// The column is optional. Preview scrolls to the first line.
+pub(super) fn source_line(s: &str) -> Option<u32> {
+    let digits = if let Some((_, fragment)) = s.rsplit_once('#') {
+        let line = fragment.strip_prefix('L')?;
+        line.split_once('-').map_or(line, |(start, _)| start)
+    } else {
+        let (prefix, last) = s.split(['?', '#']).next()?.rsplit_once(':')?;
+        if !last.bytes().all(|b| b.is_ascii_digit()) || last.is_empty() {
+            return None;
+        }
+        prefix
+            .rsplit_once(':')
+            .map(|(_, n)| n)
+            .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            .unwrap_or(last)
+    };
+    digits.parse().ok().filter(|n| *n > 0)
+}
+pub(super) fn link(s: &str) -> Option<(&str, &str, &str)> {
+    let s = s.strip_prefix('[')?;
+    let end = s.find(['[', ']'])?;
+    let label = &s[..end];
+    let tail = s[end..].strip_prefix("](")?;
     let mut depth = 0;
-    for (pos, c) in value.char_indices() {
+    for (pos, c) in tail.char_indices() {
         match c {
             '(' => depth += 1,
-            ')' if depth == 0 => return Some(pos),
+            ')' if depth == 0 => {
+                let href = &tail[..pos];
+                let href = href.split_once(" \"").map_or(href, |(url, _)| url);
+                return Some((label, href.trim_matches(['<', '>']), &tail[pos + 1..]));
+            }
             ')' => depth -= 1,
-            _ => {}
+            _ => (),
         }
     }
     None
@@ -126,24 +153,34 @@ fn source(tag: &str) -> Option<&str> {
 fn links(cwd: &Path, line: &str) -> (String, Vec<(String, PathBuf)>) {
     let mut text = String::new();
     let mut paths = Vec::new();
+
     let mut rest = line;
-    while let Some(i) = rest.find(['[', '<']) {
+    while let Some(i) = rest.find(['[', '<', '`']) {
         text.push_str(&rest[..i]);
         rest = &rest[i..];
-        if rest.starts_with('[')
-            && let Some((label, after)) = rest[1..].split_once("](")
-            && !label.contains('[')
-            && let Some(end) = closing_paren(after)
-        {
-            let address = after[..end]
-                .split_once(" \"")
-                .map_or(&after[..end], |p| p.0);
+        if rest.starts_with('`') {
+            let width = inline::ticks(rest);
+            let end = inline::code_end(rest, width).unwrap_or(width);
+            text.push_str(&rest[..end]);
+            rest = &rest[end..];
+            continue;
+        }
+        if let Some((label, address, tail)) = link(rest) {
             let image = text.ends_with('!');
             if image {
                 text.pop();
             }
             if let Some(path) = local(cwd, address) {
-                if !image && (!text.trim().is_empty() || !after[end + 1..].trim().is_empty()) {
+                if !image
+                    && !label.is_empty()
+                    && source_line(address).is_some()
+                    && matches!(kind(&path), Kind::File)
+                {
+                    text.push_str(&rest[..rest.len() - tail.len()]);
+                    rest = tail;
+                    continue;
+                }
+                if !image && (!text.trim().is_empty() || !tail.trim().is_empty()) {
                     text.push_str(label);
                 }
                 paths.push((label.to_owned(), path));
@@ -154,12 +191,10 @@ fn links(cwd: &Path, line: &str) -> (String, Vec<(String, PathBuf)>) {
                     label
                 });
             } else {
-                text.push_str(label);
-                text.push_str(" (");
-                text.push_str(address);
-                text.push(')');
+                // Keep remote links intact for the native inline renderer.
+                text.push_str(&rest[..rest.len() - tail.len()]);
             }
-            rest = &after[end + 1..];
+            rest = tail;
         } else if rest.starts_with('<')
             && let Some((tag, after)) = rest.split_once('>')
             && matches!(
@@ -184,7 +219,13 @@ fn links(cwd: &Path, line: &str) -> (String, Vec<(String, PathBuf)>) {
         }
     }
     text.push_str(rest);
-    if paths.is_empty() {
+    // A Markdown example in a code span or a caption can look like a local
+    // path. Review findings provide their own inline source links.
+    let review = line.rsplit_once(" — /").is_some_and(|(_, p)| {
+        p.rsplit_once(':')
+            .is_some_and(|(_, suffix)| suffix.starts_with(|c: char| c.is_ascii_digit()))
+    });
+    if paths.is_empty() && !review && !line.contains("](") {
         for token in text.split_whitespace() {
             let word = token
                 .trim_matches(['`', '*', '(', ')', '"', '\'', ',', ';'])
@@ -424,7 +465,7 @@ impl Context {
             let text = text.trim_matches('\n');
             if !text.trim().is_empty() {
                 let label = selectable("reply");
-                label.set_markup(&formatted(text));
+                inline::paragraph(self, &label, text);
                 rows.append(&label);
             }
         };
@@ -635,6 +676,19 @@ impl Context {
 mod tests {
     use super::*;
     #[test]
+    fn line_references_stay_in_prose_and_keep_their_destination() {
+        let link = "[Parser](src/parser.rs:97:3)";
+        let (body, assets) = links(Path::new("/work"), link);
+        assert_eq!(body, link);
+        assert!(assets.is_empty());
+        assert_eq!(source_line("src/parser.rs:97:3"), Some(97));
+        assert_eq!(source_line("sandbox:/src/parser.rs:97"), Some(97));
+        assert_eq!(source_line("src/parser.rs#L22-L23"), Some(22));
+        assert_eq!(source_line("src/parser.rs#L0"), None);
+        assert_eq!(source_line("src/parser.rs#topic"), None);
+    }
+
+    #[test]
     fn markdown_and_html_identify_only_local_targets() {
         let cwd = Path::new("/demo");
         let (body, assets) = links(
@@ -667,6 +721,15 @@ mod tests {
             "![Plot](https://example.org/demo.png) <img src='https://example.org/img.jpg'>",
         );
         assert!(paths.is_empty());
+        for text in [
+            "[Caption /tmp/test.png here](https://site.test/a(b)/?x=3&y=4)",
+            "`[test](demo.jpg)`",
+            "[P1] Correct the test — /demo/src/main.rs:76-85",
+        ] {
+            let (body, assets) = links(cwd, text);
+            assert_eq!(body, text);
+            assert!(assets.is_empty(), "{text}: {assets:?}");
+        }
     }
     #[test]
     fn inline_data_roundtrip_excludes_external_content() {

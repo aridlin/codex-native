@@ -9,6 +9,12 @@
 .preview button.image-button:hover,.preview button.image-button:checked { color:#031c10; background:#86ee76; }
 .preview button.image-button:disabled { color:#799d82; }
 .preview .action { font-size:13px; margin:0 12px 0 9px; }
+.preview .file-find { background:#0b2d1d; border-left:3px solid #86ee76; padding:2px 4px; }
+.preview .file-find entry { background:#031c10; border:1px solid #216c41; padding:2px 5px; font-size:13px; min-height:24px; }
+.preview .file-find entry:focus-within { border-color:#86ee76; }
+.preview .file-find entry placeholder { color:#abcbab; }
+.preview .file-find label { color:#abcbab; font-size:12px; }
+.preview .file-find button.image-button { padding:2px 3px; }
 .preview .patch dropdown > button { border-left:3px solid #86ee76; background:#103922; padding:3px 8px; }
 .preview .patch dropdown > button:hover { background:#155835; }
 .preview .patch dropdown label { font-size:13px; }

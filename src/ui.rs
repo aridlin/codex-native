@@ -121,6 +121,40 @@ pub fn short(text: &str) -> gtk::Label {
     l.set_width_chars(1);
     l
 }
+pub fn searchable_menu(names: &[&str], accessible_name: &str) -> gtk::DropDown {
+    let menu = gtk::DropDown::from_strings(names);
+    menu.set_expression(Some(gtk::PropertyExpression::new(
+        gtk::StringObject::static_type(),
+        None::<gtk::Expression>,
+        "string",
+    )));
+    menu.set_search_match_mode(gtk::StringFilterMatchMode::Substring);
+    menu.set_enable_search(names.len() > 6);
+    menu.update_property(&[gtk::accessible::Property::Label(accessible_name)]);
+    let factory = gtk::SignalListItemFactory::new();
+    factory.connect_setup(|_, object| {
+        let Some(row) = object.downcast_ref::<gtk::ListItem>() else {
+            return;
+        };
+        let name = short("");
+        name.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+        name.set_max_width_chars(38);
+        row.set_child(Some(&name));
+    });
+    factory.connect_bind(|_, object| {
+        let Some(row) = object.downcast_ref::<gtk::ListItem>() else {
+            return;
+        };
+        if let Some(name) = row.item().and_downcast::<gtk::StringObject>()
+            && let Some(label) = row.child().and_downcast::<gtk::Label>()
+        {
+            label.set_text(&name.string());
+            label.set_tooltip_text(Some(&name.string()));
+        }
+    });
+    menu.set_factory(Some(&factory));
+    menu
+}
 pub fn content(view: &gtk::TextView) -> String {
     let b = view.buffer();
     b.text(&b.start_iter(), &b.end_iter(), false).into()
@@ -457,6 +491,9 @@ impl Ui {
                         Event::Cycle(mods.contains(gdk::ModifierType::SHIFT_MASK)),
                     ),
                     gdk::Key::p => emit(&keys, Event::ChoosePreview),
+                    gdk::Key::R if mods.contains(gdk::ModifierType::SHIFT_MASK) => {
+                        emit(&keys, Event::CodeReview(crate::code_review::Action::Open))
+                    }
                     gdk::Key::G if mods.contains(gdk::ModifierType::SHIFT_MASK) => {
                         emit(&keys, Event::Goal(crate::goal::Action::Open))
                     }

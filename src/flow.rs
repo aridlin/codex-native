@@ -28,6 +28,7 @@ pub struct Controls {
     pub strip: gtk::Box,
     pub selectors: gtk::Box,
     pub buttons: gtk::Box,
+    steer: gtk::Button,
     counter: gtk::Label,
     previous: gtk::Button,
     next: gtk::Button,
@@ -46,22 +47,22 @@ fn button(tx: &Sender, b: gtk::Button, tip: &str, action: fn() -> Action) -> gtk
 impl Controls {
     pub fn new(tx: &Sender) -> Self {
         let buttons = gtk::Box::new(Horizontal, 6);
-        for (caption, hint, action) in [
-            (
-                "STEER",
-                "Adjust the current turn · Enter",
-                (|| Action::Steer) as fn() -> Action,
-            ),
-            (
-                "QUEUE",
-                "Send after a successful turn · Ctrl+Enter\nPending messages stay in this window.",
-                || Action::Queue,
-            ),
-        ] {
-            let b = button(tx, gtk::Button::new(), hint, action);
-            press::key(&b, &ui::label(caption, "action"), Style::Key);
-            buttons.append(&b);
-        }
+        let steer = button(
+            tx,
+            gtk::Button::new(),
+            "Adjust the current turn · Enter",
+            || Action::Steer,
+        );
+        press::key(&steer, &ui::label("STEER", "action"), Style::Key);
+        buttons.append(&steer);
+        let queue = button(
+            tx,
+            gtk::Button::new(),
+            "Send after a successful turn · Ctrl+Enter\nPending messages stay in this window.",
+            || Action::Queue,
+        );
+        press::key(&queue, &ui::label("QUEUE", "action"), Style::Key);
+        buttons.append(&queue);
         let strip = gtk::Box::new(Horizontal, 3);
         strip.add_css_class("reviews");
         let counter = ui::label("", "section");
@@ -111,6 +112,7 @@ impl Controls {
             strip,
             selectors: gtk::Box::new(Horizontal, 6),
             buttons,
+            steer,
             counter,
             previous,
             next,
@@ -437,6 +439,7 @@ impl Client {
         let bar = &u.flow;
         let visible = self.flow_busy();
         bar.buttons.set_visible(visible);
+        bar.steer.set_visible(self.active.code_review.is_none());
         bar.selectors.set_visible(!visible);
         bar.buttons.set_sensitive(visible && self.flow_ready());
         if self.active.flow.pending.is_some() && !self.web.active {
@@ -557,6 +560,13 @@ impl Client {
         }
     }
     fn flow_submit(&mut self, queued: bool) {
+        if !queued && self.active.code_review.is_some() {
+            self.ui.message(
+                "A review is running. Use Ctrl+Enter to queue a follow-up.",
+                false,
+            );
+            return;
+        }
         if !self.flow_ready() || !self.ui.attachments.validate() {
             return;
         }

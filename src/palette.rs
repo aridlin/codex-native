@@ -9,7 +9,8 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("/default", "Return to the normal workflow"),
     ("/status", "See the model, folder and usage"),
     ("/goal", "Set or manage a persistent goal"),
-    ("/diff", "Review the last changes"),
+    ("/review", "Ask Codex for a code review"),
+    ("/diff", "Inspect the last patch"),
     ("/files", "Browse the chat folder"),
     ("/skills", "Choose an installed skill"),
     ("/fork", "Branch into a new conversation"),
@@ -217,7 +218,7 @@ impl Inner {
         }
         let name = COMMANDS[index].0;
         self.close();
-        if !execute && matches!(name, "/plan" | "/default" | "/goal") {
+        if !execute && matches!(name, "/plan" | "/default" | "/goal" | "/review") {
             q.buffer().set_text(&format!("{name} "));
         } else {
             q.buffer().set_text(name);

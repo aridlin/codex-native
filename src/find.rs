@@ -1,4 +1,4 @@
-// Search only the loaded transcript. A query is a literal, never a pattern
+// Search only the loaded text. A query is a literal, never a pattern
 // supplied by the user. Match offsets remain offsets into the original text.
 use gtk::{gdk, glib, graphene, pango, prelude::*};
 use std::{
@@ -21,9 +21,20 @@ fn literal(query: &str) -> Option<glib::Regex> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Span {
-    start: i32,
-    end: i32,
+pub(crate) struct Span {
+    pub start: i32,
+    pub end: i32,
+}
+
+pub(crate) fn text_matches(text: &glib::GStr, query: &str) -> Vec<Span> {
+    literal(query).map_or_else(Vec::new, |pattern| matches(text, &pattern, true))
+}
+
+pub(crate) fn search_key(key: gdk::Key, mods: gdk::ModifierType) -> bool {
+    matches!(
+        key,
+        gdk::Key::F3 | gdk::Key::Escape | gdk::Key::Return | gdk::Key::KP_Enter
+    ) || (key == gdk::Key::f && mods.contains(gdk::ModifierType::CONTROL_MASK))
 }
 
 // Pango indexes UTF-8 bytes. GtkTextBuffer indexes Unicode characters.
@@ -611,7 +622,15 @@ pub fn mount(
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     let mounted = f.clone();
+    let owner = window.downgrade();
     keys.connect_key_pressed(move |_, key, _, mods| {
+        if !search_key(key, mods)
+            || owner
+                .upgrade()
+                .is_some_and(|win| crate::preview::has_search_focus(&win))
+        {
+            return glib::Propagation::Proceed;
+        }
         let ctrl = mods.contains(gdk::ModifierType::CONTROL_MASK);
         let shift = mods.contains(gdk::ModifierType::SHIFT_MASK);
         if ctrl && !shift && key == gdk::Key::f && f.history.is_mapped() {

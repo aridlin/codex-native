@@ -1,9 +1,11 @@
 //! Pipe tables in completed assistant messages. Keep the original Markdown
 //! in the reply for Copy and Canvas, and expose real text to GTK Find.
-use super::{Block, CODE, escaped, media, selectable};
-use crate::{Event, emit};
-use gtk::{gio, glib, prelude::*};
-use std::path::PathBuf;
+use super::{
+    Block,
+    inline::{self, code_end, ticks},
+    media, selectable,
+};
+use gtk::prelude::*;
 
 // Bound native widget allocation. Oversized input stays readable as prose.
 const MAX_COLUMNS: usize = 24;
@@ -21,25 +23,6 @@ enum Align {
 pub(super) struct Table<'a> {
     align: Vec<Align>,
     rows: Vec<Vec<&'a str>>,
-}
-
-fn ticks(s: &str) -> usize {
-    s.bytes().take_while(|b| *b == b'`').count()
-}
-
-// Only a matching run of backticks protects pipes. A literal unmatched
-// backtick must not swallow the rest of the line.
-fn code_end(s: &str, width: usize) -> Option<usize> {
-    let mut at = width;
-    while let Some(i) = s[at..].find('`') {
-        at += i;
-        let n = ticks(&s[at..]);
-        at += n;
-        if n == width {
-            return Some(at);
-        }
-    }
-    None
 }
 
 fn cells(line: &str) -> Option<Vec<&str>> {
@@ -162,120 +145,6 @@ pub(super) fn split<'a>(text: &'a str, out: &mut Vec<Block<'a>>) {
     }
 }
 
-fn link(s: &str) -> Option<(&str, &str, &str)> {
-    let s = s.strip_prefix('[')?;
-    let end = s.find(['[', ']']).filter(|n| *n > 0)?;
-    let label = &s[..end];
-    let tail = s[end..].strip_prefix("](")?;
-    let mut depth = 0;
-    for (pos, c) in tail.char_indices() {
-        match c {
-            '(' => depth += 1,
-            ')' if depth == 0 => {
-                let href = &tail[..pos];
-                let href = href.split_once(" \"").map_or(href, |(url, _)| url);
-                return Some((label, href.trim_matches(['<', '>']), &tail[pos + 1..]));
-            }
-            ')' => depth -= 1,
-            _ => (),
-        }
-    }
-    None
-}
-
-struct Inline<'a> {
-    context: &'a media::Context,
-    files: Vec<(String, PathBuf)>,
-}
-
-impl Inline<'_> {
-    fn address(&mut self, raw: &str) -> Option<String> {
-        if raw.len() > 4096 || raw.chars().any(char::is_control) {
-            return None;
-        }
-        if raw.starts_with("https://") || raw.starts_with("http://") {
-            let uri = glib::Uri::parse(raw, glib::UriFlags::empty()).ok()?;
-            return (uri.host().is_some_and(|s| !s.is_empty())
-                && uri.userinfo().is_none()
-                && !raw.chars().any(char::is_whitespace))
-            .then(|| raw.into());
-        }
-        // Match normal local previews, including the no-files boundary for
-        // imported ChatGPT history. Nothing is loaded when laying out a table.
-        self.context.tx.as_ref()?;
-        let path = media::local(self.context.cwd.as_deref()?, raw)?;
-        let uri = gio::File::for_path(&path).uri().to_string();
-        self.files.push((uri.clone(), path));
-        Some(uri)
-    }
-
-    fn markup(&mut self, mut s: &str, depth: u8, links: bool) -> String {
-        if depth > 4 {
-            return escaped(s).into();
-        }
-        let mut out = String::new();
-        while let Some(pos) = s.find(['\\', '`', '*', '[', '~']) {
-            out.push_str(&escaped(&s[..pos]));
-            s = &s[pos..];
-            let marker = s.as_bytes()[0];
-            if marker == b'\\' && s[1..].starts_with(['\\', '|', '`', '*', '[', ']', '~']) {
-                out.push_str(&s[1..2]);
-                s = &s[2..];
-                continue;
-            }
-            if marker == b'`' {
-                let width = ticks(s);
-                if let Some(end) = code_end(s, width) {
-                    out.push_str(CODE);
-                    out.push_str(&escaped(&s[width..end - width].replace("\\|", "|")));
-                    out.push_str("</span>");
-                    s = &s[end..];
-                } else {
-                    out.push_str(&s[..width]);
-                    s = &s[width..];
-                }
-                continue;
-            }
-            if links
-                && marker == b'['
-                && let Some((caption, href, tail)) = link(s)
-                && let Some(url) = self.address(href)
-            {
-                let target = escaped(&url);
-                let caption = self.markup(caption, depth + 1, false);
-                out.push_str(&format!(
-                    "<a href=\"{target}\" title=\"{target}\">{caption}</a>"
-                ));
-                s = tail;
-                continue;
-            }
-            let style = if s.starts_with("**") {
-                Some(("**", "b"))
-            } else if s.starts_with("~~") {
-                Some(("~~", "s"))
-            } else if marker == b'*' {
-                Some(("*", "i"))
-            } else {
-                None
-            };
-            if let Some((delimiter, tag)) = style
-                && let Some((inner, tail)) = s[delimiter.len()..].split_once(delimiter)
-                && !inner.trim().is_empty()
-                && inner.trim() == inner
-            {
-                let value = self.markup(inner, depth + 1, links);
-                out.push_str(&format!("<{tag}>{value}</{tag}>"));
-                s = tail;
-                continue;
-            }
-            out.push(char::from(marker));
-            s = &s[1..];
-        }
-        out.push_str(&escaped(s));
-        out
-    }
-}
-
 fn cell(context: &media::Context, text: &str, align: Align) -> gtk::Label {
     let label = selectable("table-cell");
     label.set_yalign(0.);
@@ -289,26 +158,7 @@ fn cell(context: &media::Context, text: &str, align: Align) -> gtk::Label {
         Align::Center => gtk::Justification::Center,
         Align::Right => gtk::Justification::Right,
     });
-    let mut rich = Inline {
-        context,
-        files: Vec::new(),
-    };
-    label.set_markup(&rich.markup(text, 0, true));
-    if !rich.files.is_empty()
-        && let Some(tx) = context.tx.clone()
-    {
-        let files = rich.files;
-        label.connect_activate_link(move |_, uri| {
-            if let Some((_, path)) = files.iter().find(|(target, _)| target == uri) {
-                emit(&tx, Event::Preview(path.clone()));
-                glib::Propagation::Stop
-            } else if uri.starts_with("https://") || uri.starts_with("http://") {
-                glib::Propagation::Proceed
-            } else {
-                glib::Propagation::Stop
-            }
-        });
-    }
+    inline::cell(context, &label, text);
     label
 }
 
@@ -489,37 +339,6 @@ mod tests {
                 Block::Text("not | a | row")
             ]
         ));
-    }
-
-    #[test]
-    fn markup_is_escaped_and_links_respect_the_media_boundary() {
-        let context = media::Context::default();
-        let mut rich = Inline {
-            context: &context,
-            files: Vec::new(),
-        };
-        let html = rich.markup(r"**A** \| `x\|y` ``a `b|c` d`` *ok* ~~no~~ <b> &", 0, true);
-        let (_, plain, _) = gtk::pango::parse_markup(&html, '\0').unwrap();
-        assert_eq!(plain.as_str(), "A | x|y a `b|c` d ok no <b> &");
-        assert!(html.contains("<b>A</b>"));
-        assert!(html.contains("<i>ok</i>"));
-        assert!(html.contains("<s>no</s>"));
-        assert!(
-            rich.markup("`[text](https://example.test)`", 0, true)
-                .contains("[text]")
-        );
-        let link = rich.markup("[**Site**](https://example.test/a(b)?x=1&y=2)", 0, true);
-        assert!(link.contains(r#"href="https://example.test/a(b)?x=1&amp;y=2""#));
-        assert!(link.contains("><b>Site</b></a>"));
-        for raw in [
-            "[file](notes.pdf)",
-            "[file](file:///tmp/test)",
-            "[bad](javascript:test)",
-            "[bad](https://user:pass@host.test)",
-        ] {
-            assert!(!rich.markup(raw, 0, true).contains("<a "));
-        }
-        assert!(rich.files.is_empty());
     }
 
     #[test]

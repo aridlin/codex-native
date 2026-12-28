@@ -44,6 +44,7 @@ Click the green project strip before sending to work in a particular folder. Use
 | Send or steer the current task | Enter |
 | Queue a follow-up during a task | Ctrl Enter |
 | Manage a persistent Codex goal | Ctrl Shift G or the flag |
+| Ask Codex to review code | Ctrl Shift R or `/review` |
 | Recall an earlier prompt or return to the draft | Alt ↑ and Alt ↓, Esc to restore the draft |
 | Add a line | Shift Enter |
 | Preview a local file | Ctrl P |
@@ -100,6 +101,7 @@ Type `/` at the start of an idle Codex message. Filter by typing more letters. C
 | `/plan` or `/plan design the migration` | Select the Codex Plan preset, optionally sending the task in the same step |
 | `/default` or `/default start the migration` | Switch back to Default |
 | `/goal` or `/goal prepare the release` | Open the goal editor and review the objective before starting |
+| `/review` or `/review check the parser` | Choose the scope of an inline code review |
 | `/status` | Inspect the folder, model, reasoning, permissions, token counts, account allowance and chat limits |
 | `/diff` | Open the most recent available patch in the loaded conversation |
 | `/files` | Browse the current chat folder |
@@ -120,6 +122,23 @@ Codex questions appear above the composer. Select a suggestion or type your own 
 Connected MCP tools can ask for text, numbers, yes or no, or one or more choices. Check the server name and the filled fields before choosing **Accept**. Only **Accept** sends the values. **Decline** and **Cancel** return a decision without answers. An untouched form cancels after 30 seconds. Once you edit it, the timer allows five minutes of inactivity. Unsupported forms, URL requests and detected credential requests are canceled. Never enter secrets into a tool form.
 
 ## Review changes and commands
+
+**Ctrl Shift R** or **/review** opens the code review picker. In a new chat without a project, choose a folder first. Select a target, check the project path and access level, then choose **Start review**. This asks the Codex server to run a review in the open conversation. Your unsent draft and files stay in the composer.
+
+| Target | Scope |
+| --- | --- |
+| Changes | Staged, unstaged and untracked files |
+| Branch | Differences from the selected base branch |
+| Commit | Changes introduced by one of the last 100 commits on the current branch |
+| Custom | Your review instructions, optionally supplied after `/review` |
+
+The picker reads up to 1,000 local and remote-tracking refs using Git on this computer. It does not fetch from remotes. If Git data is unavailable, you can still give custom instructions. **Queue** adds a follow-up after a successful review. Codex disallows steering a running review. **Stop** interrupts the reviewer.
+
+Click the file and line in a finding to jump to the highlighted source in Preview. Links refer to the current file on disk, which may have changed since the review.
+
+![A review finding with the cited line highlighted in the source file](screenshots/code-review.png)
+
+**Usage during reviews** depends on the server. The tested build did not send token counts during a review, so a local token limit can miss that work. The account allowance stopper still uses its separate reading. A detected limit interrupts the review immediately because the reviewer cannot receive a request to wrap up.
 
 Select **Review changes** below a turn. Pick a file, jump between hunks with the arrows and toggle wrapping or patch headers. **Copy diff** copies the selected file. **Copy all** copies the whole patch. The viewer is read-only and never opens file paths from a patch.
 
@@ -168,6 +187,12 @@ Open **Ctrl Shift E** or **/files** to browse the current folder without leaving
 Codex can display generated images, local image links, audio and video in the conversation. Play media with the inline controls. Remote media links do not trigger background downloads. A file link or **Ctrl P** opens a side preview. PDFs support page navigation. ODT, DOCX and supported office documents show extracted text, so layout can differ. The preview can take the full width on small screens.
 
 Fenced code blocks offer copy and **Canvas** actions. Open a code block or start an empty local Canvas with **Ctrl Shift C**. Edit text with syntax highlighting, undo, redo and Save As. This editor does not run code or synchronize to hosted ChatGPT Canvas.
+
+Press **Ctrl F** with focus in a text preview or Canvas, or select its search icon. Search is case-insensitive and independent of the conversation search. Enter or F3 moves forward, Shift Enter or Shift F3 moves back and Esc closes Find. This works with extracted office text too. Queries are limited to 512 characters. Canvas search supports up to 1,048,576 characters.
+
+![Independent search in the chat and Canvas](screenshots/preview-find.png)
+
+Replies support headings, checklists, bullet points, block quotes, inline code and emphasis. HTTP and HTTPS links show the hostname and complete address before you choose **Copy link** or **Open browser**. Opening uses the default desktop browser. Local source references such as `[parser](src/parser.rs#L42)` and `[parser](src/parser.rs:42:3)` open the referenced line in Preview.
 
 Markdown tables have selectable text, column alignment and local file links that open in Preview. Wide tables scroll sideways inside the reply. **Ctrl F** brings a matching cell into view. Tables over 24 columns or 640 cells fall back to text.
 
@@ -257,5 +282,7 @@ The screenshots were captured from GTK on private offscreen Xvfb displays with s
 The [keyboard-driven integration test](tests/README.md) runs against an isolated GTK window and a synthetic backend. It checks concurrent tasks, background budget stops, queue handling, question routing, draft restoration, status, branching, file mentions and skills. Separate checks used the installed Codex app server and a local model for concurrent turns, branching, plan handoff, command execution, two-file edits, message search, skill loading and MCP form responses. The progress checklist was exercised with synthetic events. A private notification service exercised filtered history, late clicks and unread receipts.
 
 Goal checks with the installed backend and a local model covered automatic turns, reopening without starting work, pausing, resuming, clearing and both goal and local chat limits. The keyboard test also simulates a second automatic turn starting while the client requests a pause. Separate offscreen checks covered prompt recall across chats, table search and file previews.
+
+Code review checks used the installed backend, a temporary Git repository and a local model. They covered all four targets, a running review interrupted by its child turn ID, a queued follow-up in the background, and reopening the conversation. The synthetic keyboard test covers the custom picker and Stop. Offscreen checks also covered Markdown links, jumping to the cited line and independent search in the transcript, ODT preview and Canvas.
 
 Testing did not involve a personal ChatGPT session, phone pairing, a real purchase or a performance benchmark. This is an independent project. OpenAI does not publish or support this client.

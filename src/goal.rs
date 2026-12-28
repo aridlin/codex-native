@@ -467,6 +467,15 @@ impl Client {
             self.goal_failed(self.budget_notice());
             return;
         }
+        self.request(
+            Request::Goal(Op::Configure),
+            "thread/settings/update",
+            self.default_settings(),
+        );
+    }
+    // Both persistent goals and inline reviews run without a turn/start
+    // request. Apply the same model, reasoning level and reviewer first.
+    pub fn default_settings(&self) -> Value {
         let mut settings = json!({"threadId":self.active.id,"approvalPolicy":"on-request","approvalsReviewer":self.ui.reviewer().wire()});
         let model = self
             .model()
@@ -485,11 +494,7 @@ impl Client {
         if let Some(e) = effort {
             settings["effort"] = json!(e);
         }
-        self.request(
-            Request::Goal(Op::Configure),
-            "thread/settings/update",
-            settings,
-        );
+        settings
     }
     fn write_goal(&mut self, intent: Intent) {
         let Some(id) = self.active.id.as_deref() else {

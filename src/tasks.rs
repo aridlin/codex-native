@@ -21,6 +21,9 @@ pub struct Tasks {
     server_requests: HashMap<Value, u64>,
     // A turn/start accepted during an account switch still needs a stop.
     retired_turns: HashMap<u64, String>,
+    // review/start may return its root just before the interruptible
+    // child arrives. Keep the pair until the start or completion event.
+    retired_reviews: HashMap<String, String>,
     pages: BTreeMap<u64, Hidden>,
     next: u64,
     pub navigation: u64,
@@ -38,6 +41,8 @@ impl Request {
                 | Self::Attach
                 | Self::PreparePlan(_)
                 | Self::Turn
+                | Self::ConfigureReview
+                | Self::StartReview
                 | Self::Compact
                 | Self::History(_)
                 | Self::Flow(_)
@@ -147,10 +152,23 @@ impl Client {
                 && let Some(id) = &self.active.id
             {
                 for (&rpc, &owner) in &self.tasks.requests {
-                    if owner == page && matches!(self.pending.get(&rpc), Some(Request::Turn)) {
+                    if owner == page
+                        && matches!(
+                            self.pending.get(&rpc),
+                            Some(Request::Turn | Request::StartReview)
+                        )
+                    {
                         self.tasks.retired_turns.insert(rpc, id.clone());
                     }
                 }
+            }
+            if self.active.code_review.is_some()
+                && let (Some(root), Some(thread)) = (&self.active.turn, &self.active.id)
+                && self.active.stop_id() == Some(root.as_str())
+            {
+                self.tasks
+                    .retired_reviews
+                    .insert(root.clone(), thread.clone());
             }
             if self.active.phase == Phase::Running {
                 self.interrupt();
@@ -261,12 +279,41 @@ impl Client {
     }
     pub fn dispatch(&mut self, e: Event) {
         if let Event::Rpc(v) = &e
+            && matches!(string(&v["method"]), "turn/started" | "turn/completed")
+            && !self.tasks.retired_reviews.is_empty()
+        {
+            let p = &v["params"];
+            let turn = string(&p["turn"]["id"]);
+            let root = p["turn"]["rootTurnId"].as_str().unwrap_or(turn);
+            if !turn.is_empty()
+                && self
+                    .tasks
+                    .retired_reviews
+                    .get(root)
+                    .is_some_and(|id| p["threadId"] == *id)
+            {
+                self.tasks.retired_reviews.remove(root);
+                if v["method"] == "turn/started" {
+                    self.serial += 1;
+                    self.server
+                        .send(json!({"method":"turn/interrupt","id":self.serial,
+                        "params":{"threadId":p["threadId"],"turnId":turn}}));
+                }
+                return;
+            }
+        }
+        if let Event::Rpc(v) = &e
             && v["method"].is_null()
             && let Some(rpc) = v["id"].as_u64()
             && let Some(thread) = self.tasks.retired_turns.remove(&rpc)
         {
             if let Some(turn) = v["result"]["turn"]["id"].as_str().filter(|s| !s.is_empty()) {
                 // There is no longer a matching UI page for this response.
+                if v["result"]["reviewThreadId"] == thread {
+                    self.tasks
+                        .retired_reviews
+                        .insert(turn.to_owned(), thread.clone());
+                }
                 self.serial += 1;
                 self.server
                     .send(json!({"method":"turn/interrupt","id":self.serial,

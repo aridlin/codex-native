@@ -1,12 +1,14 @@
 //! Local read-only preview and a separate, unsaved text canvas. No document is
 //! executed. All converters consume an open file descriptor, never a shell or
 //! a filename interpreted as a command, URL, wildcard or archive destination.
+mod search;
 use crate::{explorer, patch, press, ui};
 use gtk::{
     Orientation::{Horizontal as H, Vertical as V},
     gdk, gio, glib,
     prelude::*,
 };
+pub(crate) use search::has_search_focus;
 use std::{
     cell::{Cell, RefCell},
     fs::{File, OpenOptions},
@@ -292,6 +294,7 @@ struct State {
     name: gtk::Label,
     info: gtk::Label,
     editor: gtk::TextView,
+    search: search::Search,
     picture: gtk::Picture,
     scroll: gtk::ScrolledWindow,
     toolbar: gtk::Box,
@@ -377,6 +380,8 @@ impl Preview {
             .build();
         editor.buffer().set_enable_undo(true);
         editor.buffer().set_max_undo_levels(120);
+        let search = search::Search::new(&editor);
+        root.append(&search.bar);
         let picture = gtk::Picture::new();
         picture.set_can_shrink(true);
         picture.set_content_fit(gtk::ContentFit::Contain);
@@ -404,7 +409,7 @@ impl Preview {
         let external = icon("document-open-symbolic", "Open externally…");
         let spacer = gtk::Box::new(H, 0);
         spacer.set_hexpand(true);
-        for b in [&undo, &redo, &copy] {
+        for b in [&undo, &redo, &copy, &search.button] {
             toolbar.append(b);
         }
         toolbar.append(&spacer);
@@ -419,6 +424,7 @@ impl Preview {
             name,
             info,
             editor,
+            search,
             picture,
             scroll,
             toolbar,
@@ -443,13 +449,15 @@ impl Preview {
             prompting: Cell::new(false),
             saving: Cell::new(false),
         });
+        search::connect(&s, window);
         click(&s, &close, |s| {
+            s.search.close();
             s.clear_browser();
             s.review_id.set(s.review_id.get().wrapping_add(1));
             s.root.set_visible(false);
         });
-        click(&s, &s.prev, |s| s.render(s.page.get().saturating_sub(1)));
-        click(&s, &s.next, |s| s.render(s.page.get() + 1));
+        click(&s, &s.prev, |s| s.render(s.page.get().saturating_sub(1), 0));
+        click(&s, &s.next, |s| s.render(s.page.get() + 1, 0));
         click(&s, &s.undo, |s| s.editor.buffer().undo());
         click(&s, &s.redo, |s| s.editor.buffer().redo());
         click(&s, &s.copy, |s| {
@@ -520,6 +528,7 @@ impl Preview {
                     completed.borrow_mut().take();
                     if let Some(pane) = weak.upgrade() {
                         crate::syntax::apply(&pane.editor.buffer(), &pane.name.text());
+                        pane.search.raise();
                     }
                 });
             timer.replace(Some(id));
@@ -581,10 +590,13 @@ impl Preview {
         }
     }
     pub fn open(&self, path: PathBuf) {
+        self.open_line(path, 0);
+    }
+    pub fn open_line(&self, path: PathBuf, line: usize) {
         self.0.guard(move |s| {
             s.clear_browser();
             s.file.replace(Some(path));
-            s.render(1);
+            s.render(1, line);
         });
     }
     pub fn canvas(&self, language: String, text: String) {
@@ -605,7 +617,7 @@ impl Preview {
                 };
                 if let Some(file) = choice {
                     s.file.replace(Some(file.path()));
-                    s.render(1);
+                    s.render(1, 0);
                 } else {
                     s.folder();
                 }
@@ -675,6 +687,7 @@ impl State {
         self.workspace_id
             .set(self.workspace_id.get().wrapping_add(1));
         if let Some(browser) = self.browser.take() {
+            self.search.close();
             self.shelf.remove(&browser.widget);
             self.shelf.set_visible(false);
             self.root.set_visible(false);
@@ -742,6 +755,7 @@ impl State {
         }
     }
     fn prepare(&self, name: &str, canvas: bool) -> u64 {
+        self.search.close();
         let generation = self.epoch.get() + 1;
         self.epoch.set(generation);
         if let Some(review) = self.review.first_child() {
@@ -792,12 +806,13 @@ impl State {
         self.update_actions();
         self.editor.grab_focus();
     }
-    fn render(self: &Pane, page: u32) {
+    fn render(self: &Pane, page: u32, line: usize) {
         let Some(path) = self.file.borrow().clone() else {
             return;
         };
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let epoch = self.prepare(&name, false);
+        self.editor.grab_focus();
         let selection = self.browser.borrow().as_ref().and_then(|b| b.selection());
         let scoped = selection.is_some();
         self.external.set_visible(!scoped);
@@ -815,7 +830,13 @@ impl State {
                 Err(e) => s.status(&e),
                 Ok(Page::Text(text, meta)) => {
                     s.set_text(&text);
-                    s.status(&meta);
+                    if line == 0 {
+                        s.status(&meta);
+                    } else if s.search.jump(line) {
+                        s.status(&format!("Line {line} · {meta}"));
+                    } else {
+                        s.status(&format!("Line {line} unavailable · {meta}"));
+                    }
                     s.copy.set_visible(true);
                     s.edit.set_visible(!scoped);
                 }
