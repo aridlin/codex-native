@@ -1,5 +1,6 @@
 // Freedesktop notifications work with independent NON_UNIQUE app windows.
 // Keep conversation text, commands, filenames and account data off lock screens.
+mod banner;
 mod history;
 mod mute;
 use crate::{Client, Event, Sender, emit};
@@ -99,7 +100,7 @@ impl Alert {
         // Record only alerts accepted by the existing task router. Desktop
         // preferences and daemon availability affect banners independently.
         let router = &client.active.receipts.alerts.0;
-        router.borrow_mut().history.record(client, self, web, id);
+        let serial = router.borrow_mut().history.record(client, self, web, id);
         let window = &client.ui.window;
         let current = if client.web.active {
             client.web.id.as_deref()
@@ -120,6 +121,7 @@ impl Alert {
             token: None,
         };
         let weak = window.downgrade();
+        let anchor = client.ui.notices.downgrade();
         let tx = client.active.tx.clone();
         let generation = router.borrow().generation;
         let routes = Rc::downgrade(router);
@@ -135,10 +137,10 @@ impl Alert {
                 return;
             }
             let Ok(bus) = bus else {
-                self.hyprland_banner();
+                self.fallback(&registry, &weak, &anchor, tx, serial);
                 return;
             };
-            Routes::listen(&registry, &bus, tx, weak.clone());
+            Routes::listen(&registry, &bus, tx.clone(), weak.clone());
             let epoch = registry.borrow().generation;
             bus.call(
                 Some(SERVICE),
@@ -154,20 +156,18 @@ impl Alert {
                     let Some(registry) = routes.upgrade() else {
                         return;
                     };
-                    let mut registry = registry.borrow_mut();
                     match answer {
                         Ok(v) => {
                             if let Some((id,)) = v.get::<(u32,)>() {
-                                registry.register(epoch, id, target);
+                                registry.borrow_mut().register(epoch, id, target);
                             }
                         }
                         Err(error)
                             if no_service(&error)
-                                && registry.generation == epoch
-                                && weak.upgrade().is_some()
-                                && !registry.mutes.contains(web, &target.id) =>
+                                && registry.borrow().generation == epoch
+                                && !registry.borrow().mutes.contains(web, &target.id) =>
                         {
-                            self.hyprland_banner();
+                            self.fallback(&registry, &weak, &anchor, tx, serial);
                         }
                         _ => {}
                     }
@@ -237,6 +237,7 @@ struct Target {
 
 #[derive(Default)]
 struct Routes {
+    banner: Option<banner::Banner>,
     history: history::History,
     mutes: mute::Mutes,
     generation: u64,
@@ -247,6 +248,7 @@ struct Routes {
 
 impl Routes {
     fn invalidate(&mut self) {
+        self.banner = None;
         self.generation = self.generation.wrapping_add(1);
         self.targets.clear();
     }

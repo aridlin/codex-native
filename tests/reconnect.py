@@ -295,7 +295,7 @@ def exercise(app, screen, home, mock):
             assert "privatedraft" not in json.dumps(requests())
 
 
-def run_test(binary, home):
+def run_test(binary, home, scenario=exercise):
     from Xlib import display
 
     xvfb = shutil.which(os.environ.get("XVFB", "Xvfb"))
@@ -327,7 +327,7 @@ def run_test(binary, home):
         screen = display.Display(env["DISPLAY"])
         try:
             with process([binary], cwd=home, env=env) as app:
-                exercise(app, screen, home, mock)
+                scenario(app, screen, home, mock)
         finally:
             screen.close()
 

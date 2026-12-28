@@ -70,16 +70,16 @@ impl History {
         self.entries.truncate(LIMIT);
         self.entries.front()
     }
-    pub(super) fn record(&mut self, c: &Client, alert: Alert, web: bool, id: &str) {
+    pub(super) fn record(&mut self, c: &Client, alert: Alert, web: bool, id: &str) -> Option<u64> {
         let panel = self.panel.upgrade();
-        if let Some(entry) = self.push(alert, web, id)
-            && let Some(panel) = panel
-        {
+        let entry = self.push(alert, web, id)?;
+        if let Some(panel) = panel {
             panel.prepend(c, entry);
             panel.filter();
         }
+        Some(entry.serial)
     }
-    fn target(&self, serial: u64) -> Option<(bool, String)> {
+    pub(super) fn target(&self, serial: u64) -> Option<(bool, String)> {
         self.entries
             .iter()
             .find(|e| e.serial == serial)
@@ -93,6 +93,7 @@ impl Client {
             return;
         }
         let router = &self.active.receipts.alerts.0;
+        router.borrow_mut().banner = None;
         let open = router.borrow().history.window();
         if let Some(window) = open {
             window.present();

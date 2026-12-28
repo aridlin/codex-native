@@ -25,8 +25,20 @@ pub(super) struct Visit {
 #[derive(Clone, Debug)]
 struct Position {
     key: String,
-    fraction: f32,
-    gap: f32,
+    offset: f64,
+    height: f64,
+}
+
+impl Position {
+    // Keep GTK's fractional scroll value intact. Rounding it before GTK
+    // paints the viewport moves the text by a pixel after Back or Forward.
+    fn top(&self, y: f64, height: f64) -> f64 {
+        y + if self.offset > 0. && self.height != height {
+            self.offset * height / self.height
+        } else {
+            self.offset
+        }
+    }
 }
 #[derive(Default)]
 pub(super) struct Visits {
@@ -242,20 +254,20 @@ impl Client {
             let Some(rect) = w.compute_bounds(&document) else {
                 continue;
             };
-            let y = rect.y() - scroll.value() as f32;
-            if y >= scroll.page_size() as f32 {
+            let y = f64::from(rect.y()) - scroll.value();
+            if y >= scroll.page_size() {
                 break;
             }
             if w.is_mapped()
                 && rect.height() > 0.
-                && y + rect.height() > 0.
+                && y + f64::from(rect.height()) > 0.
                 && let Some(key) = transcript::row_key(&w)
                 && key.len() <= 1024
             {
                 return Some(Position {
                     key,
-                    fraction: (-y / rect.height()).max(0.),
-                    gap: y.max(0.),
+                    offset: -y,
+                    height: f64::from(rect.height()),
                 });
             }
         }
@@ -298,8 +310,8 @@ impl Client {
                     && row.is_mapped()
                     && let Some(rect) = row.compute_bounds(&doc)
                 {
-                    let top = rect.y() + rect.height() * pos.fraction - pos.gap;
-                    history.vadjustment().set_value(f64::from(top.round()));
+                    let top = pos.top(f64::from(rect.y()), f64::from(rect.height()));
+                    history.vadjustment().set_value(top);
                 }
                 glib::ControlFlow::Break
             });
@@ -318,6 +330,19 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn fractional_scroll_survives_navigation_and_reflow() {
+        let mut pos = Position {
+            key: "row".into(),
+            offset: 75.75,
+            height: 150.,
+        };
+        assert_eq!(pos.top(600., 150.), 675.75);
+        assert_eq!(pos.top(600., 300.), 751.5);
+        pos.offset = -7.25;
+        assert_eq!(pos.top(600., 300.), 592.75);
+    }
+
     fn visit(id: &str, web: bool) -> Visit {
         Visit {
             chat: Chat {

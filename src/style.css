@@ -132,6 +132,7 @@ button.attach-button {min-width:24px;}
 .laptop .workspace {margin:2px 17px 3px 13px;}
 .laptop .masthead {min-height:29px; margin:0 10px 6px 65px;}
 .laptop .composer {margin:4px 7px;}
+.composer scrollbar.vertical slider {min-height:20px;}
 .laptop .composer button {padding:3px 6px;}
 .laptop .composer button.press-key {padding:0;}
 .composer button.expand-draft, .laptop .composer button.expand-draft {padding:3px;min-width:16px;min-height:16px;color:#abcbab;}

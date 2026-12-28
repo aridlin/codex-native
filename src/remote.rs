@@ -29,9 +29,12 @@ pub enum Action {
     Open,
     Close,
     Switch(u64, bool),
+    Retry(u64),
     Start(u64),
     Clear,
     Pair,
+    Code,
+    Qr,
     Image(u64, Option<Vec<u8>>),
     Tick(u64),
     Devices,
@@ -160,8 +163,56 @@ impl Host {
 
 struct Ticket {
     code: String,
+    manual: Option<String>,
     expires: i64,
     polling: bool,
+}
+
+impl Ticket {
+    fn parse(r: &Value, environment: Option<&str>, now: i64) -> Option<Self> {
+        let host = devices::id(&r["environmentId"])?;
+        if environment.is_some_and(|id| id != host) {
+            return None;
+        }
+        let code = devices::id(&r["pairingCode"]).filter(|s| s.len() <= 1024)?;
+        let manual = r["manualPairingCode"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| {
+                s != &code
+                    && (4..=32).contains(&s.len())
+                    && s.bytes().any(|b| b.is_ascii_alphanumeric())
+                    && s.bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b'-'))
+            })
+            .map(str::to_owned);
+        Some(Self {
+            code: code.to_owned(),
+            manual,
+            expires: r["expiresAt"].as_i64().filter(|&t| t > now)?,
+            polling: false,
+        })
+    }
+}
+
+// Error text from the server may include account or connection details.
+// Only known, static guidance is safe to show in a shareable status panel.
+fn guidance(error: &Value) -> Option<&'static str> {
+    let msg = error["message"]
+        .as_str()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if error["code"] == -32601 || msg.contains("method not found") {
+        Some("This backend lacks the requested Remote feature. Update Codex and reconnect.")
+    } else if msg.contains("unauthorized") || msg.contains("401") || msg.contains("sign in") {
+        Some("Check your ChatGPT sign-in in Settings, then retry Remote.")
+    } else if msg.contains("forbidden") || msg.contains("403") {
+        Some("Remote access was denied. Check that your ChatGPT workspace allows phone access.")
+    } else if msg.contains("network") || msg.contains("dns") || msg.contains("timed out") {
+        Some("Check your internet connection, then retry Remote.")
+    } else {
+        None
+    }
 }
 
 fn unix_time() -> i64 {
@@ -219,6 +270,12 @@ pub struct Remote {
     info: gtk::Label,
     warning: gtk::Label,
     image: gtk::Picture,
+    manual: gtk::Label,
+    code: gtk::Button,
+    qr: gtk::Button,
+    retry: gtk::Button,
+    restarting: bool,
+    issue: Option<&'static str>,
     toggle: gtk::ToggleButton,
     toggle_epoch: Rc<Cell<Option<u64>>>,
     epoch: u64,
@@ -313,6 +370,10 @@ impl Remote {
             .build();
         qr.add_overlay(&image);
         body.append(&qr);
+        let manual = label("", "title");
+        manual.set_halign(gtk::Align::Center);
+        manual.set_visible(false);
+        body.append(&manual);
         let note = explain("", "minor");
         note.set_visible(false);
         body.append(&note);
@@ -321,10 +382,24 @@ impl Remote {
         let spacer = gtk::Box::new(Horizontal, 0);
         spacer.set_hexpand(true);
         let pair = key("PAIR PHONE", Style::Primary, tx, || Action::Pair);
+        let code = key("SHOW CODE", Style::Key, tx, || Action::Code);
+        let show_qr = key("SHOW QR", Style::Key, tx, || Action::Qr);
+        let retry = gtk::Button::new();
+        press::key(&retry, &label("RETRY", "action"), Style::Primary);
+        let guard = toggle_epoch.clone();
+        let sender = tx.clone();
+        retry.connect_clicked(move |_| {
+            if let Some(epoch) = guard.get() {
+                emit(&sender, Event::Remote(Action::Retry(epoch)));
+            }
+        });
         let devices = devices::Manager::new(tx);
         buttons.append(&close);
         buttons.append(&spacer);
         buttons.append(&devices.button);
+        buttons.append(&retry);
+        buttons.append(&code);
+        buttons.append(&show_qr);
         buttons.append(&pair);
         body.append(&buttons);
         window.set_child(Some(&body));
@@ -354,6 +429,12 @@ impl Remote {
             info,
             warning,
             image,
+            manual,
+            code,
+            qr: show_qr,
+            retry,
+            restarting: false,
+            issue: None,
             toggle,
             toggle_epoch,
             epoch: 0,
@@ -378,12 +459,25 @@ impl Remote {
     }
 
     fn on(&self) -> bool {
-        self.pending.unwrap_or(
-            self.preference.enabled
-                || self.owned
-                || self.conflict
-                || matches!(self.host, Host::Connected | Host::Connecting | Host::Error),
-        )
+        self.restarting
+            || self.pending.unwrap_or(
+                self.preference.enabled
+                    || self.owned
+                    || self.conflict
+                    || matches!(self.host, Host::Connected | Host::Connecting | Host::Error),
+            )
+    }
+
+    fn can_retry(&self) -> bool {
+        self.signed
+            && self.preference.enabled
+            && !self.save_failed
+            && self.pending.is_none()
+            && !self.clearing
+            && !self.conflict
+            && (self.host == Host::Disabled
+                || (self.owned
+                    && matches!(self.host, Host::Error | Host::Unknown | Host::Connecting)))
     }
 
     fn render(&self) {
@@ -428,18 +522,29 @@ impl Remote {
             "Waiting for the previous account’s Remote session to stop. If it stays on, turn it off or restart Codex Native."
         } else if self.conflict {
             "Another Codex app server is already online (HTTP 409). Turn off Remote in the other app or quit that app. This server retries automatically. You can also turn off this switch to stop trying."
+        } else if let Some(issue) = self.issue {
+            issue
         } else if self.host == Host::Error {
-            "Connection failed. If another Codex app has Remote on, turn it off there. Otherwise check your network and workspace access, then switch Remote off and on."
+            "Check your network and workspace access. If another Codex app has Remote on, turn it off there first."
+        } else if self.host == Host::Disabled && self.can_retry() {
+            "Remote is enabled in your settings but the host is off."
         } else {
             ""
         };
         self.warning.set_text(warning);
         self.warning.set_visible(!warning.is_empty());
-        self.pair.set_visible(self.connected());
+        self.info.set_visible(self.ticket.is_none());
+        self.retry.set_visible(self.can_retry());
+        self.code.set_visible(
+            self.image.is_visible() && self.ticket.as_ref().is_some_and(|t| t.manual.is_some()),
+        );
+        self.qr
+            .set_visible(self.manual.is_visible() && self.image.paintable().is_some());
+        self.pair.set_visible(self.connected() && !self.pairing);
         self.devices
-            .render_button(self.connected(), self.pending.is_some() || self.pairing);
+            .render_button(self.connected() && !self.pairing, self.pending.is_some());
         self.refresh
-            .set_sensitive(self.pending.is_none() && self.host != Host::Offline);
+            .set_sensitive(self.pending.is_none() && self.host != Host::Offline && !self.clearing);
         self.pair
             .set_sensitive(self.pending.is_none() && !self.pairing);
     }
@@ -459,11 +564,17 @@ impl Remote {
         self.pairing = false;
         self.image.set_visible(false);
         self.image.set_paintable(None::<&gdk::Paintable>);
+        self.manual.set_visible(false);
+        self.manual.set_text("");
         self.message("", false);
     }
 
     pub fn connected(&self) -> bool {
-        self.host == Host::Connected && self.signed && !self.conflict && !self.clearing
+        self.host == Host::Connected
+            && self.signed
+            && !self.conflict
+            && !self.clearing
+            && self.pending.is_none()
     }
 
     pub fn account(&mut self, r: &Value) {
@@ -475,6 +586,8 @@ impl Remote {
             return;
         }
         self.epoch += 1;
+        self.restarting = false;
+        self.issue = None;
         self.devices.bind(None);
         self.clear_pair();
         self.name.set_text("");
@@ -514,6 +627,8 @@ impl Remote {
     }
 
     pub fn offline(&mut self) {
+        self.issue = None;
+        self.restarting = false;
         self.revision += 1;
         self.pending = None;
         self.owned = false;
@@ -540,9 +655,10 @@ impl Remote {
     }
 
     pub fn status(&mut self, params: &Value) {
-        if self.host == Host::Offline || self.clearing {
+        if self.host == Host::Offline || self.clearing || self.restarting {
             return;
         }
+        self.issue = None;
         let next = Host::parse(params);
         if next == Host::Disabled && self.pending != Some(true) {
             if self.pending == Some(false) {
@@ -587,6 +703,7 @@ impl Remote {
     }
 
     fn switch(&mut self, enable: bool) -> Option<(Request, &'static str, Value)> {
+        self.issue = None;
         self.devices.bind(None);
         self.clear_pair();
         self.revision += 1;
@@ -617,7 +734,9 @@ impl Remote {
                 self.clear_pair();
                 self.render();
             }
-            Action::Read if self.pending.is_none() && self.host != Host::Offline => {
+            Action::Read
+                if self.pending.is_none() && self.host != Host::Offline && !self.clearing =>
+            {
                 self.revision += 1;
                 return Some((
                     Request::Read(self.revision),
@@ -637,6 +756,15 @@ impl Remote {
                 return self.switch(true);
             }
             Action::Clear if self.clearing && self.pending.is_none() => return self.switch(false),
+            Action::Retry(epoch)
+                if epoch == self.epoch && self.can_retry() && self.window.is_visible() =>
+            {
+                // Reset only a host we started. Do not write a temporary
+                // disabled setting or restart on an unsolicited status event.
+                self.preference.armed = false;
+                self.restarting = self.owned;
+                return self.switch(!self.restarting);
+            }
             Action::Switch(epoch, enable) => {
                 if epoch != self.epoch
                     || self.pending.is_some()
@@ -686,14 +814,34 @@ impl Remote {
                     json!({"manualCode":true}),
                 ));
             }
+            Action::Code | Action::Qr if self.ticket.is_some() => {
+                if matches!(a, Action::Code) {
+                    if let Some(text) = self.ticket.as_ref().and_then(|t| t.manual.as_deref()) {
+                        self.image.set_visible(false);
+                        self.manual.set_text(text);
+                        self.manual.set_visible(true);
+                    }
+                } else if self.image.paintable().is_some() {
+                    self.manual.set_visible(false);
+                    self.manual.set_text("");
+                    self.image.set_visible(true);
+                }
+                self.render();
+                return self.poll();
+            }
             Action::Image(n, data) if self.generation == n && self.ticket.is_some() => {
                 let image = data
                     .and_then(|png| gdk::Texture::from_bytes(&glib::Bytes::from_owned(png)).ok());
                 if let Some(texture) = image {
                     self.image.set_paintable(Some(&texture));
                     self.image.set_visible(true);
+                    self.render();
                     self.schedule_tick();
                     return self.poll();
+                }
+                if self.ticket.as_ref().is_some_and(|t| t.manual.is_some()) {
+                    self.schedule_tick();
+                    return self.action(Action::Code);
                 }
                 self.clear_pair();
                 self.render();
@@ -720,7 +868,15 @@ impl Remote {
             self.message("Code expired. Select Pair phone for a new one.", false);
             return None;
         }
-        self.message(&format!("Scan with your phone and open ChatGPT. Use the same account and workspace. Expires in {left}s."),false);
+        let how = if self.manual.is_visible() {
+            "Enter this code in ChatGPT on your phone."
+        } else {
+            "Scan with your phone and open ChatGPT."
+        };
+        self.message(
+            &format!("{how} Use the same account and workspace. Expires in {left}s."),
+            false,
+        );
         let ticket = self.ticket.as_mut()?;
         if ticket.polling {
             return None;
@@ -733,12 +889,21 @@ impl Remote {
         ))
     }
 
+    pub fn timeout(&mut self, req: Request) {
+        self.finish(req, &Value::Null, true);
+    }
+
     pub fn response(&mut self, req: Request, v: &Value) {
+        self.finish(req, v, false);
+    }
+
+    fn finish(&mut self, req: Request, v: &Value, timed_out: bool) {
         let r = &v["result"];
         match req {
             Request::Read(rev) | Request::Switch(rev) if rev == self.revision => {
                 let operation = self.pending.take();
-                if !v["error"].is_null() {
+                let retry = std::mem::take(&mut self.restarting);
+                if timed_out || !v["error"].is_null() {
                     if v["error"]["message"]
                         .as_str()
                         .is_some_and(|s| s.contains("Remote app server already online"))
@@ -750,24 +915,29 @@ impl Remote {
                     }
                     self.devices.bind(None);
                     self.clear_pair();
-                    if operation == Some(true) {
-                        self.host = Host::Error;
-                    } else if operation == Some(false) {
-                        self.message(
-                            "Remote may still be on. Turn it off again or close Codex Native.",
-                            true,
-                        );
-                    } else if !self.conflict {
-                        self.message("Could not read Remote status. Refresh to try again.", true);
-                    }
+                    self.host = if operation == Some(true) {
+                        Host::Error
+                    } else {
+                        Host::Unknown
+                    };
+                    self.issue = Some(if operation == Some(false) {
+                        "Remote may still be on. Turn it off again or close Codex Native."
+                    } else if timed_out {
+                        "No reply from Remote in 12 seconds. Refresh to check the connection."
+                    } else {
+                        guidance(&v["error"]).unwrap_or(if operation == Some(true) {
+                            "Could not start Remote. Check your network and ChatGPT workspace access."
+                        } else {
+                            "Could not read Remote status. Refresh to try again."
+                        })
+                    });
                     self.render();
                 } else {
                     if operation == Some(false) {
                         if Host::parse(r) != Host::Disabled {
-                            self.message(
-                                "Remote has not confirmed that it stopped. Refresh to check.",
-                                true,
-                            );
+                            self.host = Host::Unknown;
+                            self.issue =
+                                Some("Remote has not confirmed that it stopped. Refresh to check.");
                             self.render();
                             return;
                         }
@@ -777,36 +947,29 @@ impl Remote {
                         self.clearing = false;
                     }
                     self.status(r);
-                    if operation == Some(true) && self.host == Host::Disabled && !self.conflict {
-                        self.message(
-                            "Remote did not start. Switch off and on to try again.",
-                            true,
-                        );
+                    if retry && operation == Some(false) && self.host == Host::Disabled {
+                        emit(&self.tx, Event::Remote(Action::Start(self.epoch)));
                     }
                 }
             }
             Request::Devices(serial) => self.devices.response(serial, v),
             Request::Pair(n) if n == self.generation => {
-                let code = r["pairingCode"]
-                    .as_str()
-                    .filter(|s| !s.is_empty() && s.len() <= 1024 && !s.contains('\0'));
-                let expires = r["expiresAt"].as_i64().filter(|&t| t > unix_time());
-                let (Some(code), Some(expires)) = (code, expires) else {
+                let Some(ticket) = Ticket::parse(r, self.devices.environment(), unix_time()) else {
                     self.clear_pair();
                     self.render();
                     self.message(
-                        "Pairing unavailable. Check your account and workspace support for Remote.",
+                        if timed_out {
+                            "Pairing timed out. Select Pair phone to try again."
+                        } else {
+                            guidance(&v["error"]).unwrap_or("Pairing unavailable. Refresh Remote and check your account and workspace.")
+                        },
                         true,
                     );
                     return;
                 };
-                self.ticket = Some(Ticket {
-                    code: code.into(),
-                    expires,
-                    polling: false,
-                });
+                let code = ticket.code.clone();
+                self.ticket = Some(ticket);
                 let tx = self.tx.clone();
-                let code = code.to_owned();
                 std::thread::spawn(move || {
                     emit(&tx, Event::Remote(Action::Image(n, qr_image(&code))))
                 });
@@ -844,6 +1007,53 @@ mod tests {
 
     fn account(user: &str, workspace: &str) -> Value {
         json!({"account":{"type":"chatgpt"},"userId":user,"workspaceRouting":{"chatgptAccountId":workspace}})
+    }
+
+    #[test]
+    fn pairing_binds_the_ticket_to_the_current_host_and_expiry() {
+        let response = json!({"pairingCode":"qr-only", "environmentId":"east", "expiresAt":500,
+            "manualPairingCode":" A123-BC45 "});
+        let ticket = Ticket::parse(&response, Some("east"), 499).unwrap();
+        assert_eq!(ticket.manual.as_deref(), Some("A123-BC45"));
+        assert_eq!(ticket.code, "qr-only");
+        assert!(Ticket::parse(&response, Some("west"), 499).is_none());
+        assert!(Ticket::parse(&response, Some("east"), 500).is_none());
+        let mut malformed = response;
+        malformed["environmentId"] = Value::Null;
+        assert!(Ticket::parse(&malformed, None, 499).is_none());
+    }
+
+    #[test]
+    fn manual_mode_never_uses_the_qr_token_or_invalid_code() {
+        for manual in [
+            Value::Null,
+            json!("qr-only"),
+            json!("A123\nBC45"),
+            json!("----"),
+            json!("http://example.invalid"),
+            json!("a".repeat(33)),
+        ] {
+            let response = json!({"pairingCode":"qr-only", "environmentId":"east",
+                "expiresAt":10, "manualPairingCode":manual});
+            let ticket = Ticket::parse(&response, None, 1).unwrap();
+            assert!(ticket.manual.is_none());
+            assert_eq!(ticket.code, "qr-only");
+        }
+    }
+
+    #[test]
+    fn diagnostics_only_use_public_copy() {
+        for (error, hint) in [
+            (json!({"code":-32601,"message":"private"}), "Update Codex"),
+            (json!({"message":"HTTP 403 private"}), "workspace"),
+            (json!({"message":"HTTP 401 private"}), "sign-in"),
+            (json!({"message":"DNS failure private"}), "internet"),
+        ] {
+            let text = guidance(&error).unwrap();
+            assert!(text.contains(hint));
+            assert!(!text.contains("private"));
+        }
+        assert!(guidance(&json!({"message":"unknown private error"})).is_none());
     }
 
     #[test]

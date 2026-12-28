@@ -138,6 +138,7 @@ enum Event {
     ReadImage(String, String, u32, u64),
     UsageTick(bool),
     UsageTimeout(u64),
+    RemoteTimeout(u64),
     Stats(stats::Action),
     Manage(management::Action),
     Flow(flow::Action),
@@ -1417,6 +1418,14 @@ impl Client {
             Event::Preferences => self.preferences_changed(),
             Event::Adjust(action) => self.picker_action(action),
             Event::RemoteConflict(_) => self.ui.remote.conflict(),
+            Event::RemoteTimeout(id) => {
+                if matches!(self.pending.get(&id), Some(Request::Remote(_)))
+                    && let Some(Request::Remote(op)) = self.pending.remove(&id)
+                {
+                    self.ui.remote.timeout(op);
+                }
+                return;
+            }
             Event::FocusAnswer => {
                 if self.foreground && self.ui.questions.focus() {
                     self.ui.dismiss_drawer();
@@ -1545,7 +1554,19 @@ impl Client {
             }
             Event::Remote(action) => {
                 if let Some((req, method, args)) = self.ui.remote.action(action) {
+                    let before = self.serial;
                     self.request(Request::Remote(req), method, args);
+                    if self.serial != before {
+                        let (id, tx) = (self.serial, self.active.tx.channel.clone());
+                        glib::timeout_add_local_once(
+                            std::time::Duration::from_secs(12),
+                            move || {
+                                let _ = tx.unbounded_send(Event::RemoteTimeout(id));
+                            },
+                        );
+                    } else {
+                        self.ui.remote.timeout(req);
+                    }
                 }
                 return;
             }
@@ -2332,6 +2353,11 @@ impl Client {
 
         self.ui.progress.notify(m, p);
         let i = &p["item"];
+        if matches!(m, "item/agentMessage/delta" | "item/plan/delta")
+            || (m == "item/completed" && matches!(string(&i["type"]), "agentMessage" | "plan"))
+        {
+            self.ui.follow.activity();
+        }
         match m {
             "item/agentMessage/delta" | "item/plan/delta" => self
                 .active

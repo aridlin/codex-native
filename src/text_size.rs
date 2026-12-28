@@ -259,17 +259,52 @@ fn anchor(history: &gtk::ScrolledWindow, transcript: &gtk::Box) {
     }
 }
 
+// GTK can animate to the pre-resize cursor position and leave the old page
+// size in place. Reconcile after allocation. Only follow the cursor after
+// edits so reflow doesn't pull a reader to the end of a long draft.
+fn settle_composer(view: &gtk::TextView, edited: bool) {
+    let first = Cell::new(true);
+    view.add_tick_callback(move |view, _| {
+        if first.replace(false) {
+            return glib::ControlFlow::Continue;
+        }
+        let page = f64::from(view.visible_rect().height());
+        if let Some(adj) = view.vadjustment()
+            && page > 0.
+        {
+            if page != adj.page_size() {
+                adj.set_page_size(page);
+            }
+            let b = view.buffer();
+            if adj.upper() <= page {
+                adj.set_value(0.);
+            } else if edited && !b.has_selection() {
+                let cursor = view.iter_location(&b.iter_at_mark(&b.get_insert()));
+                let top = f64::from(cursor.y());
+                let bottom =
+                    top + f64::from(cursor.height() + view.top_margin() + view.bottom_margin());
+                adj.set_value(adj.value().min(top).max(bottom - page));
+            }
+        }
+        glib::ControlFlow::Break
+    });
+}
+
 // The text view learns its wrapped height only after the new font and width
 // have reached GTK. A draft can acquire extra lines without a buffer edit.
 pub fn composer(scroll: &gtk::ScrolledWindow, view: &gtk::TextView) {
+    view.set_bottom_margin(4);
     let area = scroll.downgrade();
     let input = view.downgrade();
     let queued = std::rc::Rc::new(Cell::new(false));
+    let dirty = std::rc::Rc::new(Cell::new(false));
+    let changed = dirty.clone();
     let fit = move || {
         if queued.replace(true) {
             return;
         }
         let (queued, area, input) = (queued.clone(), area.clone(), input.clone());
+        let dirty = dirty.clone();
         glib::idle_add_local_once(move || {
             queued.set(false);
             let (Some(scroll), Some(view)) = (area.upgrade(), input.upgrade()) else {
@@ -279,16 +314,19 @@ pub fn composer(scroll: &gtk::ScrolledWindow, view: &gtk::TextView) {
                 return;
             }
             let b = view.buffer();
-            let height = if SIZE.with(|s| s.value() == f64::from(BASE)) {
-                28
-            } else if b.line_count() >= 9 || b.char_count() > 4096 {
+            let height = if b.line_count() >= 9 || b.char_count() > 4096 {
                 126
             } else {
                 let (top, line) = view.line_yrange(&b.end_iter());
-                (top + line + view.top_margin() + view.bottom_margin() + 2).clamp(28, 126)
+                (top + line + view.top_margin() + view.bottom_margin()).clamp(28, 126)
             };
-            if scroll.min_content_height() != height {
+            let edited = dirty.replace(false);
+            let resized = scroll.min_content_height() != height;
+            if resized {
                 scroll.set_min_content_height(height);
+            }
+            if resized || edited && height == 126 {
+                settle_composer(&view, edited);
             }
         });
     };
@@ -301,7 +339,10 @@ pub fn composer(scroll: &gtk::ScrolledWindow, view: &gtk::TextView) {
         .vadjustment()
         .connect_upper_notify(move |_| measure());
     let measure = fit.clone();
-    view.buffer().connect_changed(move |_| measure());
+    view.buffer().connect_changed(move |_| {
+        changed.set(true);
+        measure();
+    });
     let measure = fit.clone();
     view.connect_map(move |_| measure());
     observe(scroll, fit);

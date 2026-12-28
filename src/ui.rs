@@ -13,6 +13,7 @@ type Layout = Rc<dyn Fn(i32, i32)>;
 
 pub struct Ui {
     pub connection: crate::connection::Banner,
+    pub notices: gtk::Box,
     pub window: gtk::ApplicationWindow,
     pub switcher: crate::task_menu::Switcher,
     pub travel: gtk::Box,
@@ -458,7 +459,36 @@ impl Ui {
         let main = gtk::Box::new(V, 0);
         main.add_css_class("main");
         main.set_hexpand(true);
-        root.set_child(Some(&main));
+        // Keep history and preview controls still when an alert arrives.
+        // Only a full-width preview needs its banner outside the chat pane.
+        let notices = gtk::Box::new(V, 0);
+        let column = gtk::Box::new(V, 0);
+        column.append(&notices);
+        column.append(&main);
+        root.set_child(Some(&column));
+        main.bind_property("margin-start", &notices, "margin-start")
+            .sync_create()
+            .build();
+        let outer = body.downgrade();
+        let mount = connection.row.downgrade();
+        let inner = column.downgrade();
+        let slot = notices.downgrade();
+        root.connect_visible_notify(move |pane| {
+            if let (Some(outer), Some(mount), Some(inner), Some(slot)) = (
+                outer.upgrade(),
+                mount.upgrade(),
+                inner.upgrade(),
+                slot.upgrade(),
+            ) {
+                if pane.is_visible() && slot.parent().as_ref() == Some(outer.upcast_ref()) {
+                    outer.remove(&slot);
+                    inner.prepend(&slot);
+                } else if !pane.is_visible() && slot.parent().as_ref() == Some(inner.upcast_ref()) {
+                    inner.remove(&slot);
+                    outer.insert_child_after(&slot, Some(&mount));
+                }
+            }
+        });
         crate::text_size::mount(&root, &main);
         // A drawer on narrow windows avoids a sidebar-sized minimum width.
         let small = Rc::new(Cell::new(false));
@@ -720,6 +750,7 @@ impl Ui {
         });
         let ui = Self {
             connection,
+            notices,
             window,
             switcher,
             travel,

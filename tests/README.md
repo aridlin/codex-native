@@ -6,6 +6,7 @@ Run this from the repository root with Python 3.9+, `python-xlib` and Xvfb with 
 cargo build --locked
 python3 tests/concurrent_chats.py target/debug/codex-native
 python3 tests/reconnect.py target/debug/codex-native
+python3 -B tests/remote.py target/debug/codex-native
 ```
 
 Set `XVFB` to an executable path if Xvfb is outside `PATH`. If the system temporary directory forbids execution, set `TMPDIR` to a writable directory that permits it.
@@ -17,6 +18,10 @@ Each test starts a private, authenticated X11 display with TCP disabled. It crea
 `reconnect.py` starts with a missing executable, restores it, then interrupts a history load and a running task. A failed, malformed or incomplete account response must keep the app offline. Reconnecting with the same account preserves the draft but clears old approval requests. Switching accounts must never forward the earlier thread ID or unsent draft. The test checks that only an explicit Send resumes the thread.
 
 The test also checks orange unread markers through the outgoing read receipts. Dropping the connection during a load, changing a revision mid-reload or returning no saved messages must leave unseen work unread. A successful reload of the current revision sends exactly one receipt.
+
+## Remote
+
+`remote.py` starts with phone access off and drops the first enable reply. After 12 seconds the panel must offer Retry. The test checks the saved preference before and after the retry, sends the delayed reply after the newer connection succeeds, pairs a synthetic device, then turns access off. This exercises the client with an isolated backend. Live mobile pairing requires a compatible account and phone.
 
 ## Concurrent chats
 

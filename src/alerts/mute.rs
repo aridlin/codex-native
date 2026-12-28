@@ -142,7 +142,17 @@ impl Router {
     }
 
     pub fn set_mute(&self, web: bool, id: &str, mute: bool) -> io::Result<bool> {
-        self.0.borrow_mut().mutes.set(web, id, mute)
+        let mut routes = self.0.borrow_mut();
+        let saved = routes.mutes.set(web, id, mute)?;
+        if mute
+            && let Some(banner) = &routes.banner
+            && let Some((source, chat)) = routes.history.target(banner.serial)
+            && source == web
+            && chat == id
+        {
+            routes.banner = None;
+        }
+        Ok(saved)
     }
 }
 

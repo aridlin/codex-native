@@ -233,6 +233,9 @@ impl Manager {
                 "Manage paired devices"
             }));
     }
+    pub fn environment(&self) -> Option<&str> {
+        self.environment.as_deref()
+    }
     pub fn bind(&mut self, environment: Option<&str>) -> bool {
         if self.environment.as_deref() == environment {
             return false;
