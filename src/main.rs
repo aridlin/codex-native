@@ -125,6 +125,8 @@ enum Event {
     Goal(goal::Action),
     Agents(agents::Action),
     Changes,
+    Worktrees,
+    UseWorktree(changes::Target),
     Memory(chat_memory::Action),
     Terminals(terminals::Action),
     Tools(tools::Action),
@@ -205,6 +207,8 @@ fn emit(tx: &Sender, e: Event) {
             | Event::Agents(_)
             | Event::Memory(_)
             | Event::Changes
+            | Event::Worktrees
+            | Event::UseWorktree(_)
             | Event::Terminals(_)
             | Event::Tools(_)
             | Event::Skills(_)
@@ -592,6 +596,19 @@ impl Client {
         u.model.set_sensitive(available);
         u.effort
             .set_sensitive(available && !self.active.efforts.is_empty());
+        let hint = if !idle {
+            "Access and review are locked during a task."
+        } else if self.active.attached {
+            "Access is fixed for this session. Choose it before sending in a new chat."
+        } else if self.ready && self.model().is_none() {
+            "Select a model to choose reasoning."
+        } else {
+            ""
+        };
+        if u.settings_hint.text() != hint {
+            u.settings_hint.set_label(hint);
+            u.settings_hint.set_visible(!hint.is_empty());
+        }
         u.prompt.set_editable(idle || busy);
         u.spinner.set_visible(!idle);
         u.progress.attention(
@@ -835,6 +852,10 @@ impl Client {
             Command::Changes => {
                 self.ui.prompt.buffer().set_text("");
                 self.open_changes();
+            }
+            Command::Worktrees => {
+                self.ui.prompt.buffer().set_text("");
+                self.open_worktrees();
             }
             Command::Memory => {
                 self.ui.prompt.buffer().set_text("");
@@ -1378,6 +1399,8 @@ impl Client {
             Event::Agents(action) => self.agents_action(action),
             Event::Memory(action) => self.memory_action(action),
             Event::Changes => self.open_changes(),
+            Event::Worktrees => self.open_worktrees(),
+            Event::UseWorktree(target) => self.use_worktree(target),
             Event::Terminals(action) => self.terminals_action(action),
             Event::Tools(action) => self.tools_action(action),
             Event::Skills(action) => self.skill_action(action),
@@ -1666,6 +1689,7 @@ impl Client {
                         | Command::Shell
                         | Command::SkillList
                         | Command::Changes
+                        | Command::Worktrees
                         | Command::Memory
                         | Command::Agents
                         | Command::Apps

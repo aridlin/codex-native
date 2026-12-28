@@ -93,6 +93,7 @@ pub struct Page {
     pub send: gtk::Button,
     pub model: gtk::DropDown,
     pub live_model: gtk::Button,
+    pub settings_hint: gtk::Label,
     pub effort: gtk::DropDown,
     pub mode: gtk::DropDown,
     pub folder: gtk::Button,
@@ -855,6 +856,7 @@ impl Ui {
         self.meta.set_visible(!chat);
         self.web_bar.set_visible(chat);
         self.codex_tools.set_visible(!chat);
+        self.attachments.set_web(chat);
     }
     pub fn project(&self, path: &str) {
         let automatic = path.is_empty();
@@ -1120,9 +1122,9 @@ impl Page {
         let tools = gtk::Box::new(H, 6);
         line.append(&tools);
         let codex_tools = gtk::Box::new(H, 6);
-        tools.append(&codex_tools);
         let attachments =
-            crate::attachments::Attachments::new(window, &composer, &codex_tools, &prompt, tx);
+            crate::attachments::Attachments::new(window, &composer, &tools, &prompt, tx);
+        tools.append(&codex_tools);
         let browser = gtk::ToggleButton::new();
         let globe = crate::icons::icon("globe");
         browser.set_child(Some(&globe));
@@ -1161,7 +1163,7 @@ impl Page {
         flow.selectors
             .append(&plate(&effort, &effort, Style::Field));
         codex_tools.append(&flow.selectors);
-        let chat_tip = short("Text only  ·  Files stay in Codex");
+        let chat_tip = short("Attached files upload on Send");
         chat_tip.add_css_class("minor");
         chat_tip.set_visible(false);
         tools.append(&chat_tip);
@@ -1193,9 +1195,38 @@ impl Page {
         let pop = gtk::Popover::new();
         let fields = gtk::Box::new(V, 8);
         fields.set_width_request(264);
-        fields.add_css_class("compact-fields");
+        let contents = gtk::Box::new(V, 8);
+        contents.add_css_class("compact-fields");
+        contents.append(&fields);
         fields.append(&label("CHAT SETTINGS", "section"));
-        pop.set_child(Some(&fields));
+        let running_model = gtk::Button::new();
+        crate::press::key(
+            &running_model,
+            &label("MODEL & REASONING", "action"),
+            Style::Key,
+        );
+        for property in ["visible", "sensitive"] {
+            live_model
+                .bind_property(property, &running_model, property)
+                .sync_create()
+                .build();
+        }
+        let menu = pop.downgrade();
+        running_model.connect_clicked(move |_| {
+            if let Some(menu) = menu.upgrade() {
+                menu.popdown();
+            }
+        });
+        on(&running_model, tx, || {
+            Event::Adjust(crate::model_picker::Action::Open)
+        });
+        contents.append(&running_model);
+        let settings_hint = label("", "minor");
+        settings_hint.set_width_chars(1);
+        settings_hint.set_wrap(true);
+        settings_hint.set_visible(false);
+        contents.append(&settings_hint);
+        pop.set_child(Some(&contents));
         options.set_popover(Some(&pop));
         let sync_label = {
             let (summary, mode, review) =
@@ -1486,6 +1517,7 @@ impl Page {
             send,
             model,
             live_model,
+            settings_hint,
             effort,
             mode,
             folder,

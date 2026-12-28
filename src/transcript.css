@@ -7,6 +7,12 @@
 .transcript label.reply {
     margin: 3px 0;
 }
+.transcript .live-reply {
+    margin: 3px 0;
+}
+.transcript .live-reply > label.reply {
+    margin: 0;
+}
 .transcript .user-content {
     margin: 9px 16px 9px 13px;
 }

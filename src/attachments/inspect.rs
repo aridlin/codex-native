@@ -36,7 +36,7 @@ fn replace(files: &mut [File], i: usize, next: File) -> Result<(), &'static str>
     Ok(())
 }
 
-fn read_image(path: &Path, expected: &Version) -> Option<Vec<u8>> {
+pub(super) fn read_bytes(path: &Path, expected: &Version) -> Option<Vec<u8>> {
     let (_, mut reader) = Selection::for_path(path).ok()?.open().ok()?;
     if expected.2 > MAX_IMAGE || &Version::from(&reader.metadata().ok()?) != expected {
         return None;
@@ -66,7 +66,7 @@ impl File {
         glib::MainContext::default().spawn_local(async move {
             let job = gio::spawn_blocking(move || {
                 let bytes = if let Some((path, version)) = local {
-                    read_image(&path, &version)?
+                    read_bytes(&path, &version)?
                 } else {
                     glib::base64_decode(paste?.strip_prefix("data:image/png;base64,")?)
                 };
@@ -222,7 +222,11 @@ impl Draft {
         } else {
             "ATTACHMENT"
         };
-        let title = ui::label(&format!("{title}   /   {}", file.kind()), "section");
+        let web = self.web.get();
+        let title = ui::label(
+            &format!("{title}   /   {}", if web { "UPLOAD" } else { file.kind() }),
+            "section",
+        );
         title.set_hexpand(true);
         head.append(&title);
         let close = icons::button("window-close-symbolic");
@@ -241,7 +245,7 @@ impl Draft {
         body.append(&press::plate(&details, &details, Style::Panel));
         let owner = self.epoch.get();
         let mut pages = None;
-        if !file.stale && document::pdf(&file.path) {
+        if !web && !file.stale && document::pdf(&file.path) {
             let controls = gtk::Box::new(H, 10);
             if let Payload::Extracted(_, selection) = &file.payload {
                 let selected = selection.selection().unwrap_or_default();
@@ -291,6 +295,11 @@ impl Draft {
         let row = gtk::Box::new(H, 10);
         let note = if file.stale {
             ui::label("File changed or missing. Sending is paused.", "error")
+        } else if web {
+            ui::label(
+                "Send uploads this entire file to ChatGPT. The local folder path stays on this device.",
+                "minor",
+            )
         } else if edit_pages.is_some() && matches!(original.payload, Payload::Extracted(..)) {
             ui::label(
                 "Your current text stays attached until you review and accept the new selection.",
@@ -326,7 +335,7 @@ impl Draft {
             "Use update"
         };
         let extractable =
-            matches!(file.payload, Payload::Local) && document::supported(&original.path);
+            !web && matches!(file.payload, Payload::Local) && document::supported(&original.path);
         if let Some(next) = candidate.or(revert) {
             let apply = gtk::Button::new();
             let style = if matches!(next.payload, Payload::Local) && extracted {
@@ -601,11 +610,11 @@ mod tests {
         fs::write(&path, bytes).unwrap();
         let image = File::load(path.clone()).unwrap();
         let version = image.version.as_ref().unwrap();
-        assert_eq!(read_image(&path, version).unwrap(), bytes);
+        assert_eq!(read_bytes(&path, version).unwrap(), bytes);
         let target = path.with_extension("other");
         fs::rename(&path, &target).unwrap();
         symlink(&target, &path).unwrap();
-        assert!(read_image(&path, version).is_none());
+        assert!(read_bytes(&path, version).is_none());
         assert!(File::reload(&path).is_err());
         fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }

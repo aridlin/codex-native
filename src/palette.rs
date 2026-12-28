@@ -39,6 +39,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("/jump", "Jump to a message in this chat"),
     ("/agents", "Inspect delegated tasks and messages"),
     ("/changes", "Review Git changes in this folder"),
+    ("/worktrees", "Open or create a Git worktree"),
     ("/memory", "Manage memory for this chat"),
     ("/terminal", "Open an interactive terminal"),
     ("/terminals", "Manage background commands"),

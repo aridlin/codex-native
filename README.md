@@ -72,6 +72,7 @@ Click the green project strip before sending to work in a particular folder. Use
 | Browse MCP resources | Ctrl Shift M → Resources or `/resources` |
 | Inspect delegated tasks | Ctrl Shift B or `/agents` |
 | Review the Git working tree | Ctrl Shift H or `/changes` |
+| Open or create a Git worktree | `/worktrees` or Ctrl T inside Git changes |
 | Review this chat’s memory options | Ctrl Shift Y or `/memory` |
 | Mention a file or select a skill | Type `@` or `$` in the composer |
 | Paste files, a screenshot or text | Ctrl V |
@@ -94,7 +95,9 @@ Click the green project strip before sending to work in a particular folder. Use
 
 The sidebar folds away below 980 pixels. In an open chat up to 820 pixels tall, the folder menu in the title bar holds project, sandbox, review, model and reasoning controls. The message field shares a row with its actions. The app remembers your model, the reasoning level for each model, and review choice. New chats keep browser access off and start in Read only. Only your messages use bubbles. Select the command count to inspect the individual steps. **Ctrl F** searches loaded messages, code and collapsed commands. Load older turns to include them. Empty Backspace is ignored and the GTK error bell is disabled for this process.
 
-The view follows streaming replies and late-loading media until you scroll up. While you read, it keeps the visible message in place as older pages or images load. [**NEW ↓**](screenshots/new-reply.png) means more reply or plan text arrived. Click it or scroll to the bottom to resume following.
+During a local task, **Model & Reasoning** in the compact menu opens the turn picker when available. Access locks once a session attaches, and review controls unlock after the turn. Choose a specific model to see supported reasoning levels.
+
+The view follows streaming replies and late-loading media until you scroll up. Long multiline replies render in smaller selectable pieces while streaming. Full formatting returns on completion. While you read, it keeps the visible message in place as older pages or images load. [**NEW ↓**](screenshots/new-reply.png) means more reply or plan text arrived. Click it or scroll to the bottom to resume following.
 
 ![Chat view on an 850-pixel-wide laptop window](screenshots/laptop.png)
 
@@ -352,6 +355,7 @@ Type `/` at the start of an idle Codex message. Filter by typing more letters. C
 | `/status` | Inspect the folder, model, reasoning, permissions, token counts, account allowance and chat limits |
 | `/diff` | Open the most recent available patch in the loaded conversation |
 | `/changes` | Browse staged, unstaged and untracked files in the current Git working tree |
+| `/worktrees` | Start a chat in another checkout or create a local branch and linked checkout |
 | `/tasks` | View waiting, running and unread chats |
 | `/manage` | Select several chats to mark read or unread, archive or restore |
 | `/queue` | Pause, resume or rearrange this chat’s follow-ups |
@@ -425,7 +429,7 @@ Press **Ctrl Shift T** to see background commands that Codex still manages for t
 
 ![Two background commands, each with a separate Stop button](screenshots/terminals.png)
 
-The commands `/activity`, `/actions`, `/drafts`, `/files`, `/mcp`, `/apps`, `/plugins`, `/sections`, `/agents`, `/changes`, `/memory`, `/skillslist`, `/terminal` and `/terminals` also work during a running Codex turn. Type the full command by itself and press Enter. Use the keyboard shortcuts to keep an existing draft.
+The commands `/activity`, `/actions`, `/drafts`, `/files`, `/mcp`, `/apps`, `/plugins`, `/sections`, `/agents`, `/changes`, `/worktrees`, `/memory`, `/skillslist`, `/terminal` and `/terminals` also work during a running Codex turn. Type the full command by itself and press Enter. Use the keyboard shortcuts to keep an existing draft.
 
 ### Workspace terminal
 
@@ -458,6 +462,14 @@ Press **Ctrl Shift Y** to see profile memory status. **Show** requests the selec
 
 ![A selected memory summary from an isolated profile](screenshots/chat-memory.png)
 
+## Work on a separate branch
+
+Open **Worktrees** from Git changes, press **Ctrl T** there, or use **/worktrees** in a Git project. Select a checkout with **New chat** or **Use folder**. Nothing runs until you send a message. The original conversation keeps its draft. An existing unsent New chat draft or project must be cleared or used first.
+
+![A separate checkout ready for a new chat](screenshots/worktrees.png)
+
+To create a checkout, select **Workspace write** before sending in the source chat. In Worktrees, press **Ctrl N**, enter a new branch name and review the suggested sibling folder. The folder button lets you choose another parent. The destination must be new, outside existing checkouts and within an existing parent directory. Review the commit and location, then confirm **Create worktree**. Staged and unstaged edits stay in the original checkout. Creation is local. Use Git directly for removal, merging or pushing.
+
 ## Review changes and commands
 
 Press **Ctrl Shift H** or type **/changes** to inspect the Git working tree containing this chat’s folder. Filter by path or group and select a file to see its current patch. A file with both staged and unstaged edits appears twice. Press **F5** to refresh. The view covers the whole working tree, including changes made outside Codex. Use `/diff` for the latest recorded chat patch.
@@ -480,7 +492,7 @@ To create a local commit, open a repository root in **Workspace write**, choose 
 
 ![Reviewing a staged patch and commit message before a local commit](screenshots/commit.png)
 
-Use Git directly for repositories with active hooks, signing requirements, unsupported filters, linked worktrees or a merge or rebase in progress. The dialog requires a checked-out branch and configured identity. It handles up to 512 files, 50,000 lines, a 2 MiB staged patch, a 64 MiB index and an 8 KiB message. Renames appear as a deletion and an addition.
+For commits, use Git directly in repositories with active hooks, signing requirements, unsupported filters, linked worktrees or a merge or rebase in progress. The dialog requires a checked-out branch and configured identity. It handles up to 512 files, 50,000 lines, a 2 MiB staged patch, a 64 MiB index and an 8 KiB message. Renames appear as a deletion and an addition.
 
 Git changes requires Git and coreutils. It skips submodule contents, limits snapshots to 10,000 entries and Git output to 2 MiB, and declines repositories with locally configured clean or process filters. Conflict entries, special files and unsupported attributes remain available for inspection only. The staging limit is 16 MiB per working file.
 
@@ -550,8 +562,13 @@ Token tracking begins when enabled. Raising a cap keeps the count. Setting it to
 Use the switch in [New chat](screenshots/chatgpt.png). The recent list combines Codex threads and ChatGPT titles by date, with a different icon for each source. A matching local desktop catalog, when available, supplies ChatGPT titles through a read-only query scoped to the current user and workspace. It does not supply full message text.
 
 - **••• → Import export** loads text from a [ChatGPT export](https://help.openai.com/en/articles/7260999-exporting-your-chatgpt-history-and-data) ZIP or conversations JSON. This lasts for the session and can be cleared from the same menu.
-- **Connect** opens a separate temporary browser. Sign in there yourself and choose **Sync chats**. The experimental bridge reads the visible site and submits text when you send it. Changes to the website, login restrictions or browser availability may affect it. Use the external browser shortcut if necessary.
-- Codex threads use the app server. The ChatGPT bridge does not receive Codex attachments or tool access. It cannot provide all desktop integrations.
+- **Connect** opens a separate temporary browser. Sign in yourself and choose **Sync chats**. Sync and Open can expand a collapsed ChatGPT sidebar. If the site layout changes, open the sidebar yourself and sync again. Keep the browser running for live reads and sends. You can minimize it. Cached titles and imported history remain available without a browser.
+- **Attach** or **Ctrl O** in ChatGPT adds whole files. An **Upload** chip identifies each one. Add a message, then press **Send** to upload to the connected conversation. The client accepts up to ten nonempty files with distinct names and 20 MiB combined. ChatGPT may apply additional limits.
+- Your Codex draft, local references and tools stay separate. If a selected file changes, review and reattach it. If the website reports an upload or submission problem, check the browser before retrying. It may have already received files. The app does not automatically retry.
+
+![An upload attached to the ChatGPT composer using a synthetic site](screenshots/chatgpt-upload.png)
+
+The website bridge is experimental. The app server handles Codex threads directly. Website tests use an isolated local page and do not establish compatibility with every live ChatGPT account or layout.
 
 ## Files, media and Canvas
 

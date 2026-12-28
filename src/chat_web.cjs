@@ -11,9 +11,13 @@ const ORIGIN = 'https://chatgpt.com';
 const VALID_ID = /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/;
 const CONNECT = 'Connect to ChatGPT first, or open ChatGPT in your regular browser.';
 const LOGIN = 'Finish signing in yourself in the ChatGPT window, then refresh.';
+const SHOW_HISTORY = 'Open the ChatGPT sidebar, then sync again.';
 const CHANGED = 'Conversation changed. Open the intended ChatGPT chat again.';
 const DRAFT = 'The ChatGPT window has a draft or attachment. Finish or clear it there first.';
 const UNCERTAIN = 'Could not verify the submission. Check the ChatGPT window before sending again.';
+const FILES = 'Choose up to 10 files with distinct names, at most 20 MiB in total.';
+const PICKER = 'No matching file picker in the ChatGPT composer. Attach the files in the browser.';
+const UPLOAD = 'Could not confirm all attachments. Check the ChatGPT window before trying again.';
 const UNAVAILABLE = 'ChatGPT is unavailable or its layout changed. Open ChatGPT in your regular browser.';
 const EDITOR = '#prompt-textarea:is([contenteditable=true],textarea):visible, textarea[data-testid="prompt-textarea"]:visible';
 const SIDEBAR = ':is(aside,nav,#stage-slideover-sidebar,[data-testid="sidebar"],[data-testid="history-sidebar"]):not(main *):visible';
@@ -21,6 +25,8 @@ const LINKS = SIDEBAR+' a[href*="/c/"]:not([aria-hidden=true] *,[aria-hidden=tru
 const MESSAGES = 'main [data-message-author-role]:is([data-message-author-role=user],[data-message-author-role=assistant]):visible';
 const BUTTON = 'button:is([data-testid="send-button"],[data-testid="composer-submit-button"],[aria-label="Send prompt"],[aria-label="Wyślij polecenie"]):visible';
 const STOP = 'button:is([data-testid="stop-button"],[data-testid="composer-stop-button"],[aria-label="Stop generating"],[aria-label="Zatrzymaj generowanie"]):visible,main .result-streaming:visible,main [data-is-streaming=true]:visible';
+const REMOVE = '[data-testid*="remove-file"],[data-testid*="remove-attachment"],[aria-label^="Remove file" i],[aria-label^="Remove attachment" i],[aria-label^="Remove image" i],[aria-label^="Usuń załącznik" i],[aria-label^="Usuń plik" i],[aria-label^="Usuń obraz" i]';
+const PREVIEW = '[data-testid*="attachment-preview"],[data-testid*="file-preview"],[data-testid*="file-thumbnail"]';
 const fail = error => ({ok:false,error});
 const sleep = n => new Promise(resolve => setTimeout(resolve, n));
 let browser, page, lastSend;
@@ -92,13 +98,54 @@ async function connect() {
   return {ok:true};
 }
 
-async function signedIn() {
-  if (current() === null) return false;
+async function signedOut() {
+  if (current() === null) return true;
   const loggedOut = page.locator(':is([data-testid="login-button"],[data-testid="signup-button"],a[href^="/auth/login"]):visible');
-  if (await loggedOut.count()) return false;
+  return !!await loggedOut.count();
+}
+
+async function signedIn() {
+  if (await signedOut()) return false;
   // Only test for the presence of the visible account control. Never inspect it.
   const profile = page.locator(':is([data-testid="accounts-profile-button"],[data-testid="profile-button"],[data-testid="user-menu-button"],[data-testid="profile-menu-button"]):visible');
   return !!await profile.count() || !!await page.locator(LINKS).count();
+}
+
+// On narrow windows the account button and history can both be off screen.
+// Only explicit Sync and Open may reveal them. An opener is never login proof.
+async function sidebar(id,list=false) {
+  const open = page.getByRole('button', {
+    name:/^(?:(?:open|show|expand) sidebar|(?:otwórz|pokaż|rozwiń) (?:pasek|panel) boczny)$/i,
+  }).and(page.locator('button:visible:not(main *,form *,[form],[aria-expanded=true],[role=dialog] *,[data-message-author-role] *)'));
+  const deadline = Date.now()+3500;
+  let attempted=false, emptySince=0;
+  do {
+    if (await signedOut()) return fail(LOGIN);
+    if (current()!==id) return fail(CHANGED);
+    const signed=await signedIn();
+    // Account controls can appear before titles. Give a just-opened drawer
+    // time to populate before reading the active conversation's name.
+    if (signed && !list && !attempted) return null;
+    const buttons=await open.count();
+    if (signed && await page.locator(SIDEBAR).count()) {
+      const data=await rows();
+      // Allow the history to load after its container becomes visible.
+      if (data.length || (!buttons && emptySince && Date.now()-emptySince>=800)) {
+        if (current()!==id) return fail(CHANGED);
+        if (await signedIn()) return list?{ok:true,rows:data}:null;
+      }
+      if (!emptySince) emptySince=Date.now();
+    }
+    if (!attempted && buttons===1) {
+      attempted=true;
+      const button=await open.elementHandle({timeout:300}).catch(()=>null);
+      if (button && current()===id && !await signedOut()) {
+        await button.click({timeout:700}).catch(()=>{});
+      }
+    }
+    await sleep(120);
+  } while (Date.now()<deadline);
+  return fail(await signedOut()?LOGIN:SHOW_HISTORY);
 }
 
 async function rows() {
@@ -144,19 +191,132 @@ async function transcript(id) {
 }
 
 async function draft(editor) {
-  return editor.evaluate(e=>{
+  return editor.evaluate((e,selector)=>{
     const value = e instanceof HTMLTextAreaElement ? e.value : e.innerText;
     const form = e.closest('form') || e.closest('[data-testid="composer"]');
-    const attachments = form?.querySelectorAll('[data-testid*="attachment-preview"],[data-testid*="file-preview"],[data-testid*="remove-file"],[data-testid*="remove-attachment"],[aria-label^="Remove file"],[aria-label^="Remove attachment"],[aria-label^="Usuń załącznik"]');
+    const attachments = form?.querySelectorAll(selector);
     return !!value.trim() || !!e.querySelector('img,[contenteditable=false]') ||
+      Array.from(form?.querySelectorAll('input[type=file]')||[]).some(a=>a.files.length) ||
       Array.from(attachments||[]).some(a=>a.getClientRects().length>0);
-  });
+  }, REMOVE+','+PREVIEW);
+}
+
+// Only the native Send button supplies these bytes. Never accept filesystem
+// paths, URLs or browser-provided filenames as instructions to read a file.
+function decodeFiles(files) {
+  if (!Array.isArray(files) || files.length>10) return null;
+  const names=new Set(), result=[];
+  let room=20*1024*1024;
+  for (const f of files) {
+    const {name,mimeType,base64}=f||{};
+    if (typeof name!=='string' || !name || name.trim()!==name || name==='.' || name==='..' ||
+        /[\\/\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/u.test(name) ||
+        Buffer.byteLength(name)>255 || names.has(name.toLowerCase()) ||
+        typeof mimeType!=='string' || !/^[a-z0-9.+_-]+\/[a-z0-9.+_-]+$/i.test(mimeType) ||
+        typeof base64!=='string' || !base64.length || base64.length>Math.ceil(room/3)*4) return null;
+    const buffer=Buffer.from(base64,'base64');
+    if (buffer.length>room || buffer.toString('base64')!==base64) return null;
+    room-=buffer.length;
+    names.add(name.toLowerCase());
+    result.push({name,mimeType,buffer});
+  }
+  return result;
+}
+
+// Bind to the actual editor's form, including its standard hidden file input.
+// Ignore upload controls in messages, settings and unrelated forms.
+async function picker(field,files) {
+  const handle=await field.evaluateHandle((e,files)=>{
+    const form=e.closest('form') || e.closest('[data-testid="composer"]');
+    if (!e.isConnected || !form || (form.action && new URL(form.action).origin!==location.origin)) return null;
+    const inputs=Array.from(form.elements || form.querySelectorAll('input[type=file]'))
+      .filter(el=>el instanceof HTMLInputElement && el.type==='file');
+    if (inputs.some(el=>el.files.length)) return null;
+    const matches=inputs.filter(el=>{
+      if (el.matches(':disabled,[webkitdirectory],[directory],[capture]') ||
+          (el.form && el.form!==form) || (!el.multiple && files.length>1)) return false;
+      const accept=el.accept.split(',').map(t=>t.trim().toLowerCase()).filter(Boolean);
+      return !accept.length || files.every(({name,mimeType})=>accept.some(t=>
+        t==='*/*' || (t.startsWith('.') ? name.toLowerCase().endsWith(t)
+          : t.endsWith('/*') ? mimeType.startsWith(t.slice(0,-1)) : mimeType===t)));
+    });
+    const named=matches.filter(el=>el.id==='upload-files');
+    if (named.length===1) return named[0];
+    return matches.length===1 ? matches[0] : null;
+  },files);
+  return handle.asElement();
+}
+
+// A change event only starts an upload. Require one visible composer card
+// per file, matching names (or an image thumbnail), and an enabled Send.
+async function attachmentState(field,files,text) {
+  return field.evaluate((e,{files,text,remove,preview})=>{
+    const form=e.closest('form') || e.closest('[data-testid="composer"]');
+    const value=e instanceof HTMLTextAreaElement ? e.value : e.innerText;
+    const clean=t=>t.replace(/\s+/g,' ').trim();
+    if (!e.isConnected || !form || clean(value)!==clean(text)) return 'changed';
+    const shown=el=>el.getClientRects().length && getComputedStyle(el).visibility!=='hidden';
+    const visible=selector=>Array.from(form.querySelectorAll(selector)).filter(shown);
+    if (visible('[role=alert],[data-state=error],[aria-invalid=true]').length) return 'error';
+    if (form.matches('[aria-busy=true]') ||
+        visible('[aria-busy=true],[role=progressbar],progress,[data-state=uploading],.animate-spin').length) return 'pending';
+    const parts=visible(remove+','+preview);
+    const items=parts.filter(a=>!parts.some(b=>a!==b && a.contains(b)));
+    if (items.length!==files.length) return items.length>files.length ? 'error' : 'pending';
+    const remaining=new Map(files.map(f=>[f.name,f.mimeType]));
+    for (const item of items) {
+      let box=item;
+      while (box.parentElement && box.parentElement!==form && !box.parentElement.contains(e) &&
+          !items.some(b=>b!==item && box.parentElement.contains(b))) box=box.parentElement;
+      const labels=[box,...box.querySelectorAll('[title],[alt],[aria-label]')].filter(shown)
+        .flatMap(el=>[el.title,el.alt,el.getAttribute('aria-label')]).filter(Boolean);
+      labels.push(...(box.innerText||'').split('\n').map(s=>s.trim()));
+      const names=labels.map(s=>s.replace(/^(?:Remove (?:file|attachment|image)|Usuń (?:plik|załącznik|obraz))[: ]+/i,''));
+      const match=files.filter(f=>labels.includes(f.name) || names.includes(f.name));
+      if (match.length===1 && remaining.delete(match[0].name)) continue;
+      if (match.length || names.some(s=>/\.\w{1,10}$/.test(s))) return 'error';
+      if (!Array.from(box.querySelectorAll('img')).some(i=>shown(i)&&i.naturalWidth)) return 'pending';
+    }
+    return Array.from(remaining.values()).every(t=>t.startsWith('image/')) ? 'ready' : 'error';
+  },{files,text,remove:REMOVE,preview:PREVIEW});
+}
+
+async function attach(id,field,files,text) {
+  const labels=files.map(({name,mimeType})=>({name,mimeType}));
+  const input=await picker(field,labels);
+  if (!input) return fail(PICKER);
+  try {
+    if (!await signedIn()) return fail(LOGIN);
+    if (await draft(field)) return fail(DRAFT);
+    if (current()!==id) return fail(CHANGED);
+    await input.setInputFiles(files,{timeout:8000});
+  } finally { await input.dispose(); }
+  if (!await signedIn() || current()!==id) return fail(CHANGED);
+  if (await attachmentState(field,labels,'')==='changed') return fail(DRAFT);
+  if (current()!==id) return fail(CHANGED);
+  await field.fill(text);
+  const deadline=Date.now()+60000;
+  let ready=false;
+  while (Date.now()<deadline) {
+    await sleep(250);
+    if (current()!==id || !await signedIn()) return fail(CHANGED);
+    const state=await attachmentState(field,labels,text);
+    if (state==='error' || state==='changed') return fail(UPLOAD);
+    const button=page.locator(BUTTON);
+    const enabled=state==='ready' && await button.count()===1 && await button.isEnabled();
+    if (enabled && ready) return null;
+    ready=enabled;
+  }
+  return fail(UPLOAD);
 }
 
 // Never navigate away from a draft. No command acts on a sign-in page.
 async function navigate(id) {
   const old = current();
-  if (old===null || !await signedIn()) return fail(LOGIN);
+  if (id) {
+    const issue=await sidebar(old);
+    if (issue) return issue;
+  } else if (!await signedIn()) return fail(LOGIN);
   if (old===id && (id || page.url()===ORIGIN+'/')) return null;
   const editor = page.locator(EDITOR);
   if (await editor.count()!==1 || await draft(editor)) return fail(DRAFT);
@@ -165,12 +325,15 @@ async function navigate(id) {
   await page.goto(ORIGIN+(id?'/c/'+id:'/'),{waitUntil:'domcontentloaded',timeout:22000});
   await page.locator(id?MESSAGES:EDITOR).first().waitFor({state:'visible', timeout:12000});
   if (current()!==id) return fail(CHANGED);
+  if (id) return sidebar(id);
   return await signedIn()?null:fail(LOGIN);
 }
 
 const normalized = text => text.replace(/\s+/g,' ').trim();
-async function send(id,text) {
+async function send(id,text,attachments=[]) {
   if (typeof text!=='string' || !text.trim() || text.includes('\0')) return fail('Enter a text message.');
+  const files=decodeFiles(attachments);
+  if (!files) return fail(FILES);
   if (id==='') {
     const issue=await navigate('');
     if (issue) return issue;
@@ -186,7 +349,10 @@ async function send(id,text) {
   if (!await signedIn() || current()!==id) return fail(LOGIN);
   if (await draft(field)) return fail(DRAFT);
   if (current()!==id) return fail(CHANGED);
-  await field.fill(text);
+  if (files.length) {
+    const issue=await attach(id,field,files,text).catch(()=>fail(UPLOAD));
+    if (issue) return issue;
+  } else await field.fill(text);
   // Binding to handles (not a re-resolving selector) prevents a navigation
   // from silently retargeting the editor or button into a different page.
   const button=page.locator(BUTTON);
@@ -199,6 +365,15 @@ async function send(id,text) {
     return normalize(el instanceof HTMLTextAreaElement ? el.value : el.innerText)===normalize(expected);
   },text);
   if (!exact || !await submit.isEnabled()) return fail(DRAFT);
+  if (files.length) {
+    const labels=files.map(({name,mimeType})=>({name,mimeType}));
+    const sameForm=await field.evaluate((e,b)=>{
+      const form=e.closest('form') || e.closest('[data-testid="composer"]');
+      return form?.contains(b) && (!b.form || b.form===form) &&
+        (!b.formAction || new URL(b.formAction).origin===location.origin);
+    },submit);
+    if (!sameForm || await attachmentState(field,labels,text)!=='ready') return fail(UPLOAD);
+  }
   if (current()!==id) return fail(CHANGED);
   try {
     await submit.click({timeout:3000});
@@ -231,17 +406,12 @@ async function run(q) {
   if (q.action!=='list' && (typeof q.id!=='string' || !(q.action==='send' && q.id==='') && !VALID_ID.test(q.id))) {
     return fail('Invalid ChatGPT conversation ID.');
   }
-  if (!await signedIn()) return fail(LOGIN);
-  if (q.action==='list') {
-    if (!await page.locator(SIDEBAR).count()) return fail('Expand the ChatGPT sidebar and refresh.');
-    const data=await rows();
-    return current()===null?fail(CHANGED):{ok:true,rows:data};
-  }
-  if (q.action==='send') return send(q.id,q.text);
+  if (q.action==='list') return sidebar(current(),true);
   if (q.action==='open') {
     const issue=await navigate(q.id);
     if (issue) return issue;
-  }
+  } else if (!await signedIn()) return fail(await signedOut()?LOGIN:SHOW_HISTORY);
+  if (q.action==='send') return send(q.id,q.text,q.files);
   return transcript(q.id);
 }
 

@@ -109,6 +109,7 @@ pub enum Style {
     Field,
     Panel,
     Key,
+    FollowUp,
     Primary,
     Project,
     Danger,
@@ -200,7 +201,7 @@ fn paint(c: &Context, width: i32, height: i32, style: Style, flags: gtk::StateFl
             MAST.with(|p| stamp(c, p, w - 288., 0., if hot || focused { 1. } else { 0.87 }));
             let _ = c.restore();
         }
-        Key | Primary | Danger => {
+        Key | FollowUp | Primary | Danger => {
             let z = (h / 4.).min(18.);
             let high = enabled && (focused || style == Primary || down);
             let accent = if style == Danger { 0xff9281 } else { LEAF };
@@ -210,6 +211,8 @@ fn paint(c: &Context, width: i32, height: i32, style: Style, flags: gtk::StateFl
                 accent
             } else if hot && enabled {
                 0x155835
+            } else if style == FollowUp {
+                if enabled { 0x103922 } else { BG }
             } else {
                 DARK
             };
@@ -228,7 +231,7 @@ fn paint(c: &Context, width: i32, height: i32, style: Style, flags: gtk::StateFl
             let _ = c.fill_preserve();
             ink(
                 c,
-                if enabled && (hot || high) {
+                if enabled && (hot || high || style == FollowUp) {
                     accent
                 } else {
                     LINE
@@ -238,11 +241,19 @@ fn paint(c: &Context, width: i32, height: i32, style: Style, flags: gtk::StateFl
             let _ = c.stroke_preserve();
             c.clip();
             let band = (width / 4).min(60);
-            if enabled {
+            // Keep the paired composer keys legible against the field even
+            // before a draft is ready. Dim the screen along with the text.
+            if enabled || style == FollowUp {
                 ink(
                     c,
                     if high { BG } else { accent },
-                    if high { 0.25 } else { 0.39 },
+                    if !enabled {
+                        0.22
+                    } else if high {
+                        0.25
+                    } else {
+                        0.39
+                    },
                 );
                 for j in (0..height).step_by(8) {
                     for i in (0..band).step_by(8) {

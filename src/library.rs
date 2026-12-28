@@ -226,7 +226,7 @@ impl Client {
         if !self.web.active {
             return;
         }
-        u.attachments.set_sensitive(false);
+        u.attachments.set_sensitive(!sending);
         u.spinner
             .set_visible(self.web.busy || self.web.pending.is_some());
         u.new.set_sensitive(!sending);
@@ -257,29 +257,33 @@ impl Client {
         } else {
             "Sync chats"
         });
-        u.chat_notice.set_text(if self.web.busy {
-            "ChatGPT is replying…"
-        } else if self.web.pending.is_some() {
-            "Connecting to ChatGPT…"
-        } else if live {
-            "ChatGPT  ·  Connected"
-        } else if started && !self.web.signed {
-            "Sign in in the browser, then sync"
-        } else if !fresh
-            && !self
-                .inbox
-                .messages(self.web.id.as_deref().unwrap_or(""))
-                .is_empty()
-        {
-            "ChatGPT  ·  Local copy"
-        } else if !fresh {
-            "ChatGPT  ·  Connect to read"
-        } else {
-            "ChatGPT  ·  Connect to chat"
-        });
+        u.chat_notice
+            .set_text(if sending && !u.attachments.is_empty() {
+                "Uploading to ChatGPT…"
+            } else if self.web.busy {
+                "ChatGPT is replying…"
+            } else if self.web.pending.is_some() {
+                "Connecting to ChatGPT…"
+            } else if live {
+                "ChatGPT  ·  Connected"
+            } else if started && !self.web.signed {
+                "Sign in in the browser, then sync"
+            } else if !fresh
+                && !self
+                    .inbox
+                    .messages(self.web.id.as_deref().unwrap_or(""))
+                    .is_empty()
+            {
+                "ChatGPT  ·  Local copy"
+            } else if !fresh {
+                "ChatGPT  ·  Connect to read"
+            } else {
+                "ChatGPT  ·  Connect to chat"
+            });
         u.prompt.set_editable(!sending);
-        u.send
-            .set_sensitive(available && live && !ui::content(&u.prompt).trim().is_empty());
+        u.send.set_sensitive(
+            available && live && u.attachments.ready() && !ui::content(&u.prompt).trim().is_empty(),
+        );
         u.action.set_text("▷  SEND");
         u.send.set_tooltip_text(Some(if live {
             "Send to the connected ChatGPT window"
@@ -512,9 +516,25 @@ impl Client {
             );
             return;
         }
-        if !self.web.busy && !text.trim().is_empty() && self.web.pending.is_none() {
+        if text.trim().is_empty() && !self.ui.attachments.is_empty() {
+            self.ui
+                .message("Add a message to send these files to ChatGPT.", false);
+            return;
+        }
+        if !self.web.busy
+            && !text.trim().is_empty()
+            && self.web.pending.is_none()
+            && self.ui.attachments.validate()
+        {
+            let uploads = match self.ui.attachments.uploads() {
+                Ok(files) => files,
+                Err(e) => {
+                    self.ui.message(e, true);
+                    return;
+                }
+            };
             self.ui.message("", false);
-            self.web.run(Action::Send, &text, &self.active.tx);
+            self.web.submit(&text, uploads, &self.active.tx);
         }
     }
     pub fn web_reply(&mut self, n: u64, op: Action, mut r: Value) {
@@ -596,6 +616,7 @@ impl Client {
             self.ui.show_chat(true);
         }
         if op == Action::Send {
+            self.ui.attachments.clear();
             self.ui.set_expanded(false);
             self.ui.prompt.buffer().set_text("");
             self.ui.prompt.grab_focus();

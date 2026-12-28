@@ -323,6 +323,48 @@ fn canvas_button(tx: &Sender, language: &str, text: &str) -> gtk::Button {
 struct Pending {
     text: RefCell<String>,
     scheduled: Cell<bool>,
+    frozen: Cell<usize>,
+    chunks: Cell<usize>,
+}
+
+// Don't repeatedly shape the entire reply. Freeze whole lines in a bounded
+// number of temporary labels. The original, unmodified buffer still owns
+// the full message for final Markdown rendering and all reply actions.
+const CHUNK: usize = 2048;
+const MAX_CHUNKS: usize = 128;
+
+fn boundary(text: &str) -> Option<usize> {
+    text.as_bytes()
+        .get(CHUNK..)?
+        .iter()
+        .position(|&b| b == b'\n')
+        .map(|i| i + CHUNK)
+}
+
+impl Pending {
+    fn flush(&self, label: &gtk::Label) {
+        let text = self.text.borrow();
+        let mut tail = &text[self.frozen.get()..];
+        while self.chunks.get() < MAX_CHUNKS
+            && let Some(n) = boundary(tail)
+        {
+            let Some(body) = label.parent().and_downcast::<gtk::Box>() else {
+                return;
+            };
+            if self.chunks.get() == 0 {
+                body.set_spacing(0);
+                body.add_css_class("live-reply");
+            }
+            let stable = selectable("reply");
+            let lines = tail[..n].strip_suffix('\r').unwrap_or(&tail[..n]);
+            stable.set_text(&lines.replace('\0', "�"));
+            body.insert_child_after(&stable, label.prev_sibling().as_ref());
+            self.frozen.set(self.frozen.get() + n + 1);
+            self.chunks.set(self.chunks.get() + 1);
+            tail = &tail[n + 1..];
+        }
+        label.set_text(&tail.replace('\0', "�"));
+    }
 }
 struct Reply {
     body: gtk::Box,
@@ -352,7 +394,7 @@ impl Reply {
         self.label.add_tick_callback(move |label, _| {
             if let Some(state) = weak.upgrade() {
                 state.scheduled.set(false);
-                label.set_text(&state.text.borrow().replace('\0', "�"));
+                state.flush(label);
             }
             glib::ControlFlow::Break
         });
@@ -371,7 +413,13 @@ impl Reply {
             text.to_owned()
         };
         let safe = final_text.replace('\0', "�");
-        self.body.remove(&self.label);
+        while let Some(node) = self.body.first_child() {
+            self.body.remove(&node);
+        }
+        if self.pending.chunks.get() > 0 {
+            self.body.set_spacing(6);
+            self.body.remove_css_class("live-reply");
+        }
         let mut has_code = false;
         for block in blocks(&safe) {
             match block {
@@ -743,6 +791,17 @@ impl Transcript {
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn stable_chunks_split_on_complete_lines_only() {
+        let mut text = "x".repeat(CHUNK - 1);
+        text.push_str("żółć\r");
+        assert_eq!(boundary(&text), None);
+        text.push_str("\nŁódź\n");
+        let p = boundary(&text).unwrap();
+        assert_eq!(&text[p..], "\nŁódź\n");
+        assert_eq!(boundary(&text[p + 1..]), None);
+        assert_eq!(boundary(&"a".repeat(4 * CHUNK)), None);
+    }
     #[test]
     fn fenced_blocks_preserve_whitespace_and_nested_delimiters() {
         let text = "intro\n````rust\n  let value = \"```\";\n```\n````\nafter";

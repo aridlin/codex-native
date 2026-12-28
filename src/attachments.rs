@@ -3,6 +3,8 @@
 //! input. Send small UTF-8 documents as data and label local-only paths.
 mod document;
 mod inspect;
+pub(crate) mod upload;
+const ATTACH_TIP: &str = "Attach files · Ctrl+O\nDrop files here or paste an image. Small UTF-8 files are sent inline. PATH shares the local path only.";
 use crate::{Event, Sender, emit};
 use gtk::{gdk, gio, glib, prelude::*};
 use serde_json::{Value, json};
@@ -346,6 +348,7 @@ struct Draft {
     clipboard_signal: RefCell<Option<(gdk::Clipboard, glib::SignalHandlerId)>>,
     revision: Cell<u64>,
     enabled: Cell<bool>,
+    web: Cell<bool>,
 }
 impl Drop for Draft {
     fn drop(&mut self) {
@@ -658,6 +661,17 @@ impl Draft {
                 if let Some(chip) = self.row.last_child() {
                     chip.add_css_class("file-error");
                 }
+            } else if self.web.get() {
+                let size = file.version.as_ref().map_or(file.size, |v| v.2);
+                self.chip(
+                    &format!("UPLOAD  {}", file.name),
+                    &format!(
+                        "Send the complete file to ChatGPT  ·  {}\n{}",
+                        glib::format_size_full(size, glib::FormatSizeFlags::IEC_UNITS),
+                        file.path
+                    ),
+                    Some(i),
+                );
             } else {
                 self.chip(&file.label(), &file.tooltip(), Some(i));
             }
@@ -701,7 +715,7 @@ impl Attachments {
             displays.push(display.downgrade());
         });
         let button = crate::icons::button("mail-attachment-symbolic");
-        button.set_tooltip_text(Some("Attach files · Ctrl+O\nDrop files here or paste an image. Small UTF-8 files are sent inline. PATH shares the local path only."));
+        button.set_tooltip_text(Some(ATTACH_TIP));
         button.add_css_class("attach-button");
         tools.append(&button);
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
@@ -729,6 +743,7 @@ impl Attachments {
             clipboard_signal: RefCell::default(),
             revision: Cell::new(0),
             enabled: Cell::new(true),
+            web: Cell::new(false),
         });
         let weak = Rc::downgrade(&draft);
         draft.strip.connect_unmap(move |_| {

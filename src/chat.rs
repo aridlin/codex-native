@@ -1,6 +1,16 @@
 // This client only accepts UI events. It is not registered as a Codex tool.
 // Browser actions and credentials stay separate from the local agent.
-use crate::{Event, Sender, emit};
+use crate::{
+    Event, Sender,
+    attachments::upload::{self, Upload},
+    emit,
+};
+struct Job {
+    id: u64,
+    op: Action,
+    args: Value,
+    files: Vec<Upload>,
+}
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Write},
@@ -38,7 +48,7 @@ pub struct Web {
     pub pending: Option<Action>,
     pub window: usize,
     pub window_end: Option<usize>,
-    pipe: Option<mpsc::Sender<(u64, Action, Value)>>,
+    pipe: Option<mpsc::Sender<Job>>,
 }
 impl Web {
     pub fn started(&self) -> bool {
@@ -62,6 +72,14 @@ impl Web {
         self.serial += 1;
     }
     pub fn run(&mut self, op: Action, text: &str, tx: &Sender) {
+        self.dispatch(op, text, Vec::new(), tx);
+    }
+    pub fn submit(&mut self, text: &str, files: Vec<Upload>, tx: &Sender) {
+        if self.active && self.signed && !self.busy && (self.id.is_none() || self.loaded) {
+            self.dispatch(Action::Send, text, files, tx);
+        }
+    }
+    fn dispatch(&mut self, op: Action, text: &str, files: Vec<Upload>, tx: &Sender) {
         if self.pending.is_some() {
             return;
         }
@@ -81,7 +99,15 @@ impl Web {
         };
         self.serial += 1;
         self.pending = Some(op);
-        if pipe.send((self.serial, op, args)).is_err() {
+        if pipe
+            .send(Job {
+                id: self.serial,
+                op,
+                args,
+                files,
+            })
+            .is_err()
+        {
             emit(tx, Event::Web(self.serial, op, broken()));
         }
     }
@@ -89,8 +115,8 @@ impl Web {
 fn broken() -> Value {
     json!({"ok":false,"disconnected":true,"error":"ChatGPT window closed. Reconnect or open ChatGPT in your browser."})
 }
-fn worker(tx: Sender) -> mpsc::Sender<(u64, Action, Value)> {
-    let (pipe, rx) = mpsc::channel::<(u64, Action, Value)>();
+fn worker(tx: Sender) -> mpsc::Sender<Job> {
+    let (pipe, rx) = mpsc::channel::<Job>();
     std::thread::spawn(move || {
         let node = if std::path::Path::new("/usr/lib/chatgpt/resources/node").is_file() {
             "/usr/lib/chatgpt/resources/node"
@@ -123,14 +149,32 @@ fn worker(tx: Sender) -> mpsc::Sender<(u64, Action, Value)> {
         }
         cmd.env("PATH", "/usr/bin:/bin");
         let Ok(mut child) = cmd.spawn() else {
-            if let Ok((id, op, _)) = rx.recv() {
+            if let Ok(Job { id, op, .. }) = rx.recv() {
                 emit(&tx, Event::Web(id, op, broken()));
             }
             return;
         };
         let mut input = child.stdin.take().unwrap();
         let mut output = BufReader::new(child.stdout.take().unwrap()).lines();
-        for (id, op, args) in rx {
+        for Job {
+            id,
+            op,
+            mut args,
+            files,
+        } in rx
+        {
+            if !files.is_empty() {
+                match upload::encode(files) {
+                    Ok(files) => args["files"] = Value::Array(files),
+                    Err(error) => {
+                        emit(&tx, Event::Web(id, op, json!({"ok":false,"error":error})));
+                        continue;
+                    }
+                }
+            }
+            if tx.is_closed() {
+                break;
+            }
             let reply = writeln!(input, "{args}")
                 .and_then(|_| input.flush())
                 .ok()

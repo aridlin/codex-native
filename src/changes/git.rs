@@ -3,6 +3,7 @@
 pub(super) mod commit;
 pub(super) mod history;
 pub(super) mod index;
+pub(crate) mod worktrees;
 use crate::{explorer, patch};
 use std::{
     ffi::{OsStr, OsString},
@@ -27,11 +28,16 @@ fn git(root: &Path, args: &[&str], paths: &[&Path]) -> Result<Vec<u8>> {
     run(root, args, paths, Stdio::null())
 }
 fn run(root: &Path, args: &[&str], paths: &[&Path], input: Stdio) -> Result<Vec<u8>> {
+    let timeout = if args.windows(2).any(|p| p == ["worktree", "add"]) {
+        "45"
+    } else {
+        "5"
+    };
     let mut cmd = Command::new("/usr/bin/timeout");
     cmd.args([
         "-k",
         "1",
-        "5",
+        timeout,
         "/usr/bin/git",
         "--no-pager",
         "--no-optional-locks",

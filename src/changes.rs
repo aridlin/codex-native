@@ -3,7 +3,9 @@ mod commit;
 mod git;
 mod history;
 mod hunks;
+mod worktrees;
 use git::index::{Edit, Hunks};
+pub use worktrees::Target;
 
 use crate::{Client, Event, emit, icons, press, ui};
 use gtk::{
@@ -166,6 +168,21 @@ impl Client {
             b.set_sensitive(false);
         }
         bottom.append(&close);
+        let trees = key("WORKTREES", press::Style::Key);
+        trees.set_tooltip_text(Some("Open or create a Git worktree  ·  Ctrl T"));
+        let weak = window.downgrade();
+        let tx = self.active.tx.clone();
+        trees.connect_clicked(move |_| {
+            if let Some(window) = weak.upgrade() {
+                window.close();
+                emit(&tx, Event::Worktrees);
+            }
+        });
+        refresh
+            .bind_property("sensitive", &trees, "sensitive")
+            .sync_create()
+            .build();
+        bottom.append(&trees);
         bottom.append(&status);
         bottom.append(&history.copy);
         bottom.append(&hunks);
@@ -308,6 +325,11 @@ impl Client {
                     }
                 }
                 gdk::Key::F5 if d.refresh.is_sensitive() => d.reload(),
+                gdk::Key::t
+                    if state.contains(gdk::ModifierType::CONTROL_MASK) && trees.is_sensitive() =>
+                {
+                    trees.emit_clicked()
+                }
                 gdk::Key::l
                     if state.contains(gdk::ModifierType::CONTROL_MASK)
                         && d.refresh.is_sensitive() =>

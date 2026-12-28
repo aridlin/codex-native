@@ -56,6 +56,8 @@ button.catalog-tool.section-current {background:#155835;border-color:#86ee76;}
 .composer dropdown > button,dropdown > button {padding:4px 11px;font-size:13px;min-height:26px;background:transparent;color:#f4f1d9;}
 dropdown label {font-size:12px;font-weight:700;}
 dropdown > button:hover {color:#86ee76;}
+dropdown:disabled > button {color:#87a68e;}
+dropdown:disabled > button arrow {opacity:0;}
 dropdown popover contents {background:#092c1a;border:1px solid #86ee76;}
 dropdown listview,dropdown list {background:#092c1a;color:#f4f1d9;}
 dropdown row:hover {background:#155835;color:#f4f1d9;}

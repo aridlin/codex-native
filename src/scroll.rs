@@ -141,9 +141,13 @@ impl State {
             return;
         }
         let (adj, button, state) = (a.downgrade(), jump.downgrade(), self.clone());
-        glib::idle_add_local_once(move || {
+        // A normal idle can starve behind GTK redraws during a busy stream.
+        // Settle after allocation, before GTK starts the following frame.
+        glib::idle_add_local_full(glib::Priority::HIGH_IDLE, move || {
             state.scheduled.set(false);
-            let Some(a) = adj.upgrade() else { return };
+            let Some(a) = adj.upgrade() else {
+                return glib::ControlFlow::Break;
+            };
             let limit = end(&a);
             state.previous_end.set(limit);
             let target = if state.following.get() {
@@ -169,6 +173,7 @@ impl State {
             if let Some(b) = button.upgrade() {
                 b.set_visible(!bottom);
             }
+            glib::ControlFlow::Break
         });
     }
 }

@@ -62,7 +62,7 @@ impl Controls {
             "Adjust the current turn · Enter",
             || Action::Steer,
         );
-        press::key(&steer, &ui::label("STEER", "action"), Style::Key);
+        press::key(&steer, &ui::label("STEER", "action"), Style::FollowUp);
         buttons.append(&steer);
         let queue = button(
             tx,
@@ -70,7 +70,7 @@ impl Controls {
             "Send after a successful turn · Ctrl+Enter\nPending messages stay in this window.",
             || Action::Queue,
         );
-        press::key(&queue, &ui::label("QUEUE", "action"), Style::Key);
+        press::key(&queue, &ui::label("QUEUE", "action"), Style::FollowUp);
         buttons.append(&queue);
         let strip = gtk::Box::new(Horizontal, 3);
         strip.add_css_class("reviews");

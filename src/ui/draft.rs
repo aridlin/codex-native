@@ -32,7 +32,7 @@ impl Editor {
         button.set_tooltip_text(Some("Expand draft  ·  Ctrl+Shift+Enter"));
         button.add_css_class("expand-draft");
         button.set_halign(gtk::Align::End);
-        button.set_valign(gtk::Align::Start);
+        button.set_valign(gtk::Align::Center);
         button.set_margin_end(9);
         button.set_focus_on_click(false);
         // Keep Shift Tab from the prompt on the pending question. Keyboard

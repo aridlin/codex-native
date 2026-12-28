@@ -69,6 +69,7 @@ const ITEMS: &[Item] = &[
     entry("Manage skills", "/skillslist", "Ctrl Shift S", "folder skills enable disable", Codex(||Event::Skills(crate::skill_manager::Action::Open))),
     entry("Background commands", "/terminals", "Ctrl Shift T", "shell running processes", Codex(||Event::Terminals(terminals::Action::Open))),
     entry("Git changes", "/changes", "Ctrl Shift H", "repository diff patches stage unstage commit", Codex(||Event::Changes)),
+    entry("Git worktrees", "/worktrees", "", "checkout branch folder new chat", Codex(||Event::Worktrees)),
     entry("Code review options", "/review", "Ctrl Shift R", "git target", Codex(||Event::CodeReview(code_review::Action::Open))),
     entry("Chat memory", "/memory", "Ctrl Shift Y", "summary", Codex(||Event::Memory(chat_memory::Action::Open))),
     entry("MCP servers and tools", "/mcp", "Ctrl Shift M", "mention tool", Codex(||Event::Tools(tools::Action::Open(tools::Kind::Mcp)))),
