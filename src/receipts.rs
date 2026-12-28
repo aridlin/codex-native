@@ -387,7 +387,7 @@ impl Client {
         let Some(id) = (if web { &self.web.id } else { &self.active.id }).clone() else {
             return;
         };
-        if !self.active.receipts.visible(self.foreground, web, &id) {
+        if !self.active.receipts.visible(self.visible_page(), web, &id) {
             return;
         }
         self.active.receipts.mark(web, &id, false);

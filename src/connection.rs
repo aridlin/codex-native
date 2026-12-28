@@ -157,7 +157,10 @@ impl Client {
         self.ui.usage.unavailable();
         self.ui.account.set_tooltip_text(None);
         self.ui.account.set_text("Offline");
-        self.each_page(Self::detach);
+        self.each_page(|c| {
+            c.detach();
+            c.sync();
+        });
         self.ui.connection.offline(reason, false);
     }
     pub fn connected(&mut self, changed: bool) {
@@ -165,6 +168,7 @@ impl Client {
             if !c.web.active && c.active.id.is_some() {
                 c.goal_read();
             }
+            c.sync();
         });
         if changed {
             self.ui

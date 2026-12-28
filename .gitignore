@@ -5,3 +5,5 @@
 *.sha256
 .env
 .env.*
+
+/native-chat/target/

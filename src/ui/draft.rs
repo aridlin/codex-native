@@ -99,6 +99,38 @@ impl Editor {
 }
 
 impl Page {
+    // A chat can move between application windows. A hidden tab must not
+    // keep handling shortcuts in the window it used to occupy.
+    pub(crate) fn bind_window_keys(source: &impl IsA<gtk::Widget>, keys: gtk::EventControllerKey) {
+        let source: &gtk::Widget = source.as_ref();
+        let on = keys.clone();
+        let bind = move |widget: &gtk::Widget| {
+            let host = widget
+                .root()
+                .and_downcast::<gtk::ApplicationWindow>()
+                .filter(|_| widget.is_mapped())
+                .map(|w| w.upcast::<gtk::Widget>());
+            let old = on.widget();
+            if old == host {
+                return;
+            }
+            if let Some(old) = old {
+                old.remove_controller(&on);
+            }
+            if let Some(host) = host {
+                host.add_controller(on.clone());
+            }
+        };
+        bind(source);
+        source.connect_root_notify(bind.clone());
+        source.connect_map(bind);
+        source.connect_unmap(move |_| {
+            if let Some(old) = keys.widget() {
+                old.remove_controller(&keys);
+            }
+        });
+    }
+
     pub fn expanded(&self) -> bool {
         self.editor.bar.property::<bool>("visible")
     }

@@ -1,6 +1,6 @@
-//! One app-server connection, one GTK window. Each running conversation owns
-//! its widgets, request timers and tool state. Only the visible page mounts in
-//! the window. All routing and page changes run on the GTK main context.
+//! One app-server connection. Each conversation keeps its widgets, request
+//! timers and tool state even when its tab moves between windows.
+mod tabbing;
 mod visits;
 use crate::{
     Client, Conversation, Event, Phase, Request, budget, inbox,
@@ -15,6 +15,8 @@ pub use visits::Lookup;
 struct Hidden {
     task: Conversation,
     page: ui::Page,
+    web: crate::chat::Web,
+    host: Option<crate::tabs::Host>,
 }
 
 #[derive(Default)]
@@ -27,6 +29,11 @@ pub struct Tasks {
     // child arrives. Keep the pair until the start or completion event.
     retired_reviews: HashMap<String, String>,
     pages: BTreeMap<u64, Hidden>,
+    order: Vec<u64>,
+    // with_hidden temporarily parks the primary page outside pages.
+    parked_connection: bool,
+    pub refresh_chat_cache: bool,
+    pub refresh_recent: bool,
     next: u64,
     pub navigation: u64,
     visits: visits::Visits,
@@ -103,6 +110,17 @@ impl Hidden {
 impl Client {
     pub fn has_background_task(&self, id: &str) -> bool {
         self.tasks.by_thread(id).is_some()
+    }
+    pub(crate) fn other_draft_pages(
+        &self,
+    ) -> impl Iterator<Item = (&Conversation, &ui::Page, &crate::chat::Web)> {
+        self.tasks
+            .pages
+            .values()
+            .map(|h| (&h.task, &h.page, &h.web))
+    }
+    pub fn has_other_chat_connection(&self) -> bool {
+        self.tasks.parked_connection || self.tasks.pages.values().any(|slot| slot.web.started())
     }
     pub fn other_pages(&self) -> impl Iterator<Item = (&Conversation, &ui::Page)> {
         self.tasks.pages.values().map(|h| (&h.task, &h.page))
@@ -232,6 +250,8 @@ impl Client {
         for key in self.tasks.pages.keys().copied().collect::<Vec<_>>() {
             self.with_hidden(key, Self::end_local_session);
         }
+        self.close_tab_windows();
+        self.tasks.order.clear();
         self.tasks.pages.clear();
         self.end_local_session();
         self.pending
@@ -263,11 +283,21 @@ impl Client {
             tx,
             self.active.receipts.fork(),
             self.bookmarks.clone(),
+            self.prefs.clone(),
         );
-        Hidden { task, page }
+        Hidden {
+            task,
+            page,
+            web: Default::default(),
+            host: None,
+        }
     }
     fn init_page(&mut self) {
-        self.ui.review.set_selected(u32::from(self.prefs.manual));
+        self.ui.set_choice(
+            &self.ui.review,
+            None,
+            u32::from(self.active.composer.manual),
+        );
         self.fill_models();
         self.ui.project("");
     }
@@ -278,15 +308,23 @@ impl Client {
         let Some(mut slot) = self.tasks.pages.remove(&key) else {
             return;
         };
-        let web = std::mem::take(&mut self.web.active);
+        let host = slot.host.as_ref().map(|h| h.window.clone());
+        let parent = host.map(|w| std::mem::replace(&mut self.ui.window, w));
+        let state = (self.foreground, self.popout, self.tasks.parked_connection);
+        self.tasks.parked_connection |= self.web.started();
         self.foreground = false;
+        self.popout = parent.is_some();
+        std::mem::swap(&mut self.web, &mut slot.web);
         std::mem::swap(&mut self.active, &mut slot.task);
         std::mem::swap(&mut self.ui.page, &mut slot.page);
         f(self);
         std::mem::swap(&mut self.ui.page, &mut slot.page);
         std::mem::swap(&mut self.active, &mut slot.task);
-        self.foreground = true;
-        self.web.active = web;
+        (self.foreground, self.popout, self.tasks.parked_connection) = state;
+        if let Some(window) = parent {
+            self.ui.window = window;
+        }
+        std::mem::swap(&mut self.web, &mut slot.web);
         self.tasks.pages.insert(key, slot);
     }
     pub fn check_other_budgets(&mut self) {
@@ -429,6 +467,21 @@ impl Client {
         } else {
             self.event(e);
         }
+        if std::mem::take(&mut self.tasks.refresh_chat_cache) {
+            self.each_page(|c| {
+                if c.web.active {
+                    if !c.web.loaded && c.web.id.is_some() {
+                        c.web.window_end = None;
+                        c.web_render(false);
+                    }
+                    c.web_sync();
+                }
+            });
+            self.tasks.refresh_recent = true;
+        }
+        if std::mem::take(&mut self.tasks.refresh_recent) {
+            self.render_list();
+        }
         if update {
             if self.can_navigate()
                 && let Some((web, id, query)) = self.tasks.reveal_pending.take()
@@ -474,6 +527,15 @@ impl Client {
         self.ui.preview.leave_workspace();
         self.ui.suggestions.reset();
         let key = self.active.tx.page;
+        if !self.tasks.order.contains(&target.task.tx.page)
+            && let Some(place) = self.tasks.order.iter_mut().find(|p| **p == key)
+        {
+            *place = target.task.tx.page;
+        }
+        std::mem::swap(&mut self.web, &mut target.web);
+        if !keep_current && target.web.started() && !self.web.started() {
+            self.web = std::mem::take(&mut target.web);
+        }
         std::mem::swap(&mut self.active, &mut target.task);
         std::mem::swap(&mut self.ui.page, &mut target.page);
         if keep_current {
@@ -481,7 +543,6 @@ impl Client {
         } else {
             self.retire_requests(key);
         }
-        self.ui.set_expanded(false);
         self.ui.mount();
     }
     fn collect_idle(&mut self) {
@@ -489,7 +550,12 @@ impl Client {
             .tasks
             .pages
             .iter()
-            .filter(|(_, h)| !h.task.retain(&h.page))
+            .filter(|(key, h)| {
+                !self.tasks.order.contains(key)
+                    && h.host.is_none()
+                    && !h.task.retain(&h.page)
+                    && !h.web.holding()
+            })
             .map(|(&key, _)| key)
             .collect();
         for key in keys {
@@ -517,6 +583,9 @@ impl Client {
         direction: Option<bool>,
         bookmark: Option<String>,
     ) {
+        if !self.foreground {
+            return;
+        }
         self.board.close();
         self.stats.close();
         if !self.can_navigate() {
@@ -548,11 +617,18 @@ impl Client {
             }
             return;
         }
-        let target = if web {
-            None
-        } else {
-            id.and_then(|id| self.tasks.by_thread(id))
-        };
+        let target = id.and_then(|id| self.tasks.by_chat(web, id));
+        if let Some(key) = target
+            && self.tabs_contain(key)
+        {
+            self.select_tab(key);
+            if let Some(name) = bookmark
+                && self.active.tx.page == key
+            {
+                self.start_bookmark(name);
+            }
+            return;
+        }
         let previous = self.departure();
         let keep = !self.parkable();
         if !keep {
@@ -650,6 +726,12 @@ impl Client {
         }
     }
     pub fn reveal(&mut self, web: bool, id: &str, query: Option<String>) {
+        if let Some(k) = self.tasks.by_chat(web, id)
+            && self.tasks.pages.get(&k).is_some_and(|s| s.host.is_some())
+        {
+            self.select_tab(k);
+            return;
+        }
         self.board.close();
         self.stats.close();
         if !self.can_navigate() {
@@ -718,12 +800,22 @@ impl Client {
         }
     }
     pub fn cycle(&mut self, back: bool) {
+        if self.tasks.order.len() > 1 {
+            if let Some(k) = cycle_key(&self.tasks.order, self.active.tx.page, back) {
+                self.select_tab(k);
+            }
+            return;
+        }
         let mut order: Vec<_> = self.tasks.pages.keys().copied().collect();
         order.push(self.active.tx.page);
         order.sort_unstable();
         let k = cycle_key(&order, self.active.tx.page, back);
         if let Some(slot) = k.and_then(|key| self.tasks.pages.get(&key)) {
-            self.navigate(Some(slot.row()));
+            if slot.host.is_some() || slot.task.id.is_none() {
+                self.select_tab(slot.task.tx.page);
+            } else {
+                self.navigate(Some(slot.row()));
+            }
         }
     }
 
@@ -748,7 +840,9 @@ impl Client {
             include(row);
         }
         for slot in self.tasks.pages.values() {
-            include(slot.row());
+            if slot.task.id.is_some() {
+                include(slot.row());
+            }
         }
         if self.active.id.is_some()
             && (self.active.phase != Phase::Idle
@@ -773,6 +867,9 @@ impl Client {
             .pages
             .values()
             .filter_map(|h| {
+                running += usize::from(
+                    h.web.holding() || (h.task.id.is_none() && h.task.phase != Phase::Idle),
+                );
                 let id = h.task.id.clone()?;
                 let state = h.task.badge(&h.page);
                 running += usize::from(h.task.retain(&h.page));
@@ -802,6 +899,7 @@ impl Client {
         self.ui
             .switcher
             .sync(menu, running + usize::from(self.console.busy()), drafts);
+        self.sync_tabs();
         self.refresh_board();
         self.refresh_activity();
         for (row, badge) in self.chats.iter().zip(&self.tasks.badges) {
@@ -837,9 +935,8 @@ impl Client {
                 .iter()
                 .map(|m| m["displayName"].as_str().unwrap_or(string(&m["model"]))),
         );
-        self.ui.model.set_model(Some(&gtk::StringList::new(&names)));
-        let choice = self.prefs.model_index(&self.models);
-        self.ui.model.set_selected(choice);
+        let choice = self.active.composer.model_index(&self.models);
+        self.ui.set_choice(&self.ui.model, Some(&names), choice);
         self.efforts();
     }
     fn load_row(&mut self, row: Value) {

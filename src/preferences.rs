@@ -5,7 +5,7 @@ use std::{collections::BTreeMap, fs, os::unix::fs::DirBuilderExt, path::PathBuf}
 fn path() -> PathBuf {
     glib::user_config_dir().join("codex-native/composer.json")
 }
-#[derive(Default, PartialEq, Debug)]
+#[derive(Clone, Default, PartialEq, Debug)]
 pub struct Preferences {
     pub manual: bool,
     model: String,
@@ -96,13 +96,36 @@ impl Preferences {
         }
         true
     }
+
+    // Each tab starts with a copy of the defaults. Write back only fields
+    // the user changed here. A model edit in an older tab must not also
+    // change the review policy for future tabs.
+    fn update(
+        &mut self,
+        defaults: &mut Self,
+        manual: bool,
+        models: &[Value],
+        model: u32,
+        efforts: &[String],
+        effort: u32,
+    ) -> bool {
+        let mut changed = false;
+        if self.manual != manual {
+            self.manual = manual;
+            changed = defaults.manual != manual;
+            defaults.manual = manual;
+        }
+        if self.remember(models, model, efforts, effort) {
+            changed |= defaults.remember(models, model, efforts, effort);
+        }
+        changed
+    }
 }
 impl Client {
     pub fn preferences_changed(&mut self) {
-        let manual = self.ui.review.selected() == 1;
-        let mut changed = manual != self.prefs.manual;
-        self.prefs.manual = manual;
-        changed |= self.prefs.remember(
+        let changed = self.active.composer.update(
+            &mut self.prefs,
+            self.ui.review.selected() == 1,
             &self.models,
             self.ui.model.selected(),
             &self.active.efforts,
@@ -117,6 +140,31 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reconnect_restores_each_tabs_ids_without_rewriting_defaults() {
+        let mut defaults = Preferences::parse(&json!({"model":"a","effort":{"a":"high"}}));
+        let mut first = defaults.clone();
+        let mut second = defaults.clone();
+        let models = [json!({"model":"a"}), json!({"model":"b"})];
+        let levels = ["low".into(), "high".into()];
+        assert!(second.update(&mut defaults, true, &models, 2, &levels, 1));
+        let saved = defaults.clone();
+        let reordered = [models[1].clone(), models[0].clone()];
+        let reordered_levels = ["high".into(), "low".into()];
+        assert_eq!(first.model_index(&reordered), 2);
+        assert_eq!(first.effort_index("a", &reordered_levels), 1);
+        assert_eq!(second.model_index(&reordered), 1);
+        assert_eq!(second.effort_index("b", &reordered_levels), 2);
+        assert!(!first.update(&mut defaults, false, &reordered, 2, &reordered_levels, 1));
+        assert!(!first.update(&mut defaults, false, &reordered[..1], 0, &[], 0));
+        assert_eq!(first.model_index(&reordered), 2);
+        assert_eq!(defaults, saved);
+        assert!(first.update(&mut defaults, false, &reordered, 2, &reordered_levels, 2));
+        assert!(defaults.manual);
+        assert_eq!(defaults.model_index(&reordered), 2);
+        assert_eq!(defaults.effort_index("a", &reordered_levels), 2);
+        assert_eq!(second.model_index(&reordered), 1);
+    }
     #[test]
     fn temporary_fallback_preserves_choices_but_explicit_default_clears_them() {
         let mut prefs = Preferences::parse(&json!({"model":"b","effort":{"b":"high"}}));

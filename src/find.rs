@@ -709,10 +709,17 @@ pub fn mount(
         }
     });
     let weak = Rc::downgrade(&f);
+    // Reparenting may remap the search bar before the previous tick runs.
+    let ticking = Rc::new(Cell::new(false));
     f.bar.connect_map(move |_| {
+        if ticking.replace(true) {
+            return;
+        }
+        let ticking = ticking.clone();
         let weak = weak.clone();
         glib::timeout_add_local(Duration::from_millis(115), move || {
             let Some(f) = weak.upgrade().filter(|f| f.bar.is_mapped()) else {
+                ticking.set(false);
                 return glib::ControlFlow::Break;
             };
             if f.typed.get()
@@ -728,11 +735,11 @@ pub fn mount(
     let keys = gtk::EventControllerKey::new();
     keys.set_propagation_phase(gtk::PropagationPhase::Capture);
     let mounted = f.clone();
-    let owner = window.downgrade();
-    keys.connect_key_pressed(move |_, key, _, mods| {
+    keys.connect_key_pressed(move |controller, key, _, mods| {
         if !search_key(key, mods)
-            || owner
-                .upgrade()
+            || controller
+                .widget()
+                .and_downcast::<gtk::ApplicationWindow>()
                 .is_some_and(|win| crate::preview::has_search_focus(&win))
         {
             return glib::Propagation::Proceed;
@@ -760,18 +767,7 @@ pub fn mount(
         }
         glib::Propagation::Stop
     });
-    let target = window.downgrade();
-    let on = keys.clone();
-    col.connect_map(move |_| {
-        if let Some(w) = target.upgrade() {
-            w.add_controller(on.clone());
-        }
-    });
-    col.connect_unmap(move |_| {
-        if let Some(w) = keys.widget() {
-            w.remove_controller(&keys);
-        }
-    });
+    crate::ui::Page::bind_window_keys(col, keys);
     mounted
 }
 

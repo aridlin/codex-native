@@ -114,7 +114,7 @@ impl Alert {
         } else {
             client.active.id.as_deref()
         };
-        let visible = client.foreground
+        let visible = client.visible_page()
             && window.is_active()
             && client.ui.panel.is_mapped()
             && client.web.active == web

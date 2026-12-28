@@ -1,0 +1,15 @@
+.chat-strip { margin: 0 16px 3px; min-height: 31px; }
+.chat-strip .chat-tab { border-left: 2px solid transparent; border-right: 2px solid transparent; }
+.chat-strip .chat-tab.drop-before { border-left-color: #f4f1d9; }
+.chat-strip .chat-tab.drop-last { border-right-color: #f4f1d9; }
+.chat-strip .chat-tab button { min-width: 16px; min-height: 25px; padding: 3px 4px; }
+.chat-strip button.tab-select { padding-left: 10px; }
+.chat-strip button.tab-close { padding-right: 7px; color: #abcbab; }
+.chat-strip .tab-name { font-size: 13px; font-weight: 700; }
+.chat-strip .tab-status { font-size: 10px; color: #86ee76; font-weight: 700; }
+.chat-strip .unread .tab-select, .chat-strip .unread .tab-status { color: #ffac68; }
+.chat-strip .chat-tab button:hover { background: transparent; color: #86ee76; }
+.chat-strip .chat-tab.current button, .chat-strip .chat-tab button:focus, .chat-strip .chat-tab.current .tab-status, .chat-strip .chat-tab:focus-within .tab-status { color: #031c10; }
+.chat-strip .chat-tab .tab-close:hover { background: #ff9281; color: #031c10; }
+.chat-strip button.press-key { min-height: 31px; }
+.chat-strip .tab-action { font-size: 12px; font-weight: 700; margin: 0 15px 0 10px; }

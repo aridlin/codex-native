@@ -16,6 +16,7 @@ pub struct Ui {
     pub notices: gtk::Box,
     pub window: gtk::ApplicationWindow,
     pub switcher: crate::task_menu::Switcher,
+    pub tabs: crate::tabs::Bar,
     pub travel: gtk::Box,
     pub back: gtk::Button,
     pub forward: gtk::Button,
@@ -67,6 +68,7 @@ pub struct Page {
     pub chat_notice: gtk::Label,
     pub connect: gtk::Button,
     pub web_window: gtk::Button,
+    pub web_offline: gtk::Button,
     pub web_refresh: gtk::Button,
     pub disconnect: gtk::Button,
     hero_name: gtk::Label,
@@ -92,6 +94,7 @@ pub struct Page {
     pub picker: crate::palette::Picker,
     pub suggestions: crate::suggestions::Suggestions,
     pub send: gtk::Button,
+    setting_choice: Rc<Cell<bool>>,
     pub model: gtk::DropDown,
     pub live_model: gtk::Button,
     pub settings_hint: gtk::Label,
@@ -102,9 +105,9 @@ pub struct Page {
     pub spinner: gtk::DrawingArea,
     pub progress: crate::progress::Progress,
 
-    header: gtk::Box,
-    footer: gtk::Box,
-    layout: Layout,
+    pub header: gtk::Box,
+    pub footer: gtk::Box,
+    pub layout: Layout,
 }
 impl std::ops::Deref for Ui {
     type Target = Page;
@@ -227,7 +230,11 @@ fn menu_action(
 impl Ui {
     pub fn new(app: &gtk::Application, tx: &Sender) -> Self {
         let css = gtk::CssProvider::new();
-        css.load_from_string(include_str!("style.css"));
+        css.load_from_string(concat!(
+            include_str!("style.css"),
+            "\n",
+            include_str!("tabs/strip.css")
+        ));
         gtk::style_context_add_provider_for_display(
             &gdk::Display::default().unwrap(),
             &css,
@@ -309,6 +316,8 @@ impl Ui {
         handle.set_child(Some(&plate(&header, &header, Style::Header)));
         window.set_titlebar(Some(&handle));
         let body = gtk::Box::new(V, 0);
+        let tabs = crate::tabs::Bar::new(tx);
+        body.append(tabs.widget());
         let connection = crate::connection::Banner::new(tx);
         body.append(&connection.row);
         let root = gtk::Overlay::new();
@@ -605,6 +614,9 @@ impl Ui {
         key.set_propagation_phase(gtk::PropagationPhase::Capture);
         let (keys, bar, find) = (tx.clone(), sidebar.clone(), search.clone());
         key.connect_key_pressed(move |controller, k, _, mods| {
+            if crate::tabs::shortcut(&keys, 0, k, mods) {
+                return glib::Propagation::Stop;
+            }
             if mods.contains(gdk::ModifierType::ALT_MASK)
                 && !mods.intersects(
                     gdk::ModifierType::SHIFT_MASK
@@ -774,6 +786,7 @@ impl Ui {
             notices,
             window,
             switcher,
+            tabs,
             travel,
             back,
             forward,
@@ -934,12 +947,26 @@ impl Ui {
 }
 
 impl Page {
+    // GTK emits notify::selected for both replacement lists and the final
+    // selection. Neither represents a user edit to the saved defaults.
+    pub fn set_choice(&self, menu: &gtk::DropDown, names: Option<&[&str]>, selected: u32) {
+        let previous = self.setting_choice.replace(true);
+        if let Some(names) = names {
+            menu.set_model(Some(&gtk::StringList::new(names)));
+        }
+        menu.set_selected(selected);
+        self.setting_choice.set(previous);
+    }
+
     pub fn new(window: &gtk::ApplicationWindow, account: &gtk::Label, tx: &Sender) -> Self {
         let header = gtk::Box::new(H, 8);
         header.set_hexpand(true);
         let title = short("New chat");
         title.add_css_class("title");
         header.append(&title);
+        let new_tab = icon("list-add-symbolic", "New tab  ·  Ctrl+T");
+        on(&new_tab, tx, || Event::Tab(crate::tabs::Action::New));
+        header.append(&new_tab);
         let footer = gtk::Box::new(H, 8);
         footer.add_css_class("footer");
         footer.append(&crate::icons::icon("avatar-default-symbolic"));
@@ -999,6 +1026,8 @@ impl Page {
         web_bar.append(&chat_notice);
         let connect = gtk::Button::with_label("Connect");
         let web_window = gtk::Button::with_label("Hide browser");
+        let web_offline = gtk::Button::with_label("Go offline");
+        web_offline.set_tooltip_text(Some("Close the temporary browser and keep loaded messages in memory until you clear them, reconnect or quit"));
         let web_refresh = icon("view-refresh-symbolic", "Refresh ChatGPT after signing in");
         let external = icon(
             "web-browser-symbolic",
@@ -1010,10 +1039,18 @@ impl Page {
         );
         on(&connect, tx, || Event::Chat(Input::Connect));
         on(&web_window, tx, || Event::Chat(Input::Window));
+        on(&web_offline, tx, || Event::Chat(Input::Offline));
         on(&web_refresh, tx, || Event::Chat(Input::Refresh));
         on(&external, tx, || Event::Chat(Input::External));
         on(&disconnect, tx, || Event::Chat(Input::Disconnect));
-        for b in [&connect, &web_window, &web_refresh, &external, &disconnect] {
+        for b in [
+            &connect,
+            &web_offline,
+            &web_window,
+            &web_refresh,
+            &external,
+            &disconnect,
+        ] {
             web_bar.append(b);
         }
         web_bar.set_visible(false);
@@ -1195,7 +1232,7 @@ impl Page {
         options.set_always_show_arrow(true);
         options.set_tooltip_text(Some("Project, access, review, model and reasoning"));
         options.set_visible(false);
-        header.insert_child_after(&options, Some(&title));
+        header.insert_child_after(&options, Some(&new_tab));
         let pop = gtk::Popover::new();
         let fields = gtk::Box::new(V, 8);
         fields.set_width_request(264);
@@ -1334,6 +1371,10 @@ impl Page {
                 else {
                     return;
                 };
+                let win = col
+                    .root()
+                    .and_downcast::<gtk::ApplicationWindow>()
+                    .unwrap_or(win);
                 let h = if height > 0 {
                     height
                 } else {
@@ -1457,14 +1498,25 @@ impl Page {
         on(&send, tx, || Event::Action);
         on(&older, tx, || Event::Older);
         let t = tx.clone();
-        model.connect_selected_notify(move |_| emit(&t, Event::Model));
-        let t = tx.clone();
         mode.connect_selected_notify(move |access| {
             emit(&t, Event::Access(access.selected() == 1));
         });
-        for dropdown in [&effort, &review] {
+        let setting_choice = Rc::new(Cell::new(false));
+        for (dropdown, is_model) in [(&model, true), (&effort, false), (&review, false)] {
             let tx = tx.clone();
-            dropdown.connect_selected_notify(move |_| emit(&tx, Event::Preferences));
+            let setting = setting_choice.clone();
+            dropdown.connect_selected_notify(move |_| {
+                if !setting.get() {
+                    emit(
+                        &tx,
+                        if is_model {
+                            Event::Model
+                        } else {
+                            Event::Preferences
+                        },
+                    );
+                }
+            });
         }
         let t = tx.clone();
         let place = placeholder.clone();
@@ -1472,15 +1524,17 @@ impl Page {
             place.set_visible(b.char_count() == 0);
             emit(&t, Event::Edit);
         });
-        let win = window.downgrade();
         let t = tx.clone();
-        folder.connect_clicked(move |_| {
+        folder.connect_clicked(move |button| {
             let dialog = gtk::FileDialog::builder()
                 .title("Choose a project folder")
                 .build();
             let t = t.clone();
             dialog.select_folder(
-                win.upgrade().as_ref(),
+                button
+                    .root()
+                    .and_downcast::<gtk::ApplicationWindow>()
+                    .as_ref(),
                 None::<&gio::Cancellable>,
                 move |result| {
                     if let Ok(file) = result
@@ -1508,6 +1562,7 @@ impl Page {
             chat_notice,
             connect,
             web_window,
+            web_offline,
             web_refresh,
             disconnect,
             hero_name,
@@ -1533,6 +1588,7 @@ impl Page {
             picker,
             suggestions,
             send,
+            setting_choice,
             model,
             live_model,
             settings_hint,

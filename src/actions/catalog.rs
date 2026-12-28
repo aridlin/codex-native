@@ -2,7 +2,7 @@
 //! replace or send the user's text. Do not use it to activate these rows.
 use crate::{
     Event, agents, board, chat_memory, code_review, flow, goal, model_picker, remote, sections,
-    stats, terminals, tools,
+    stats, tabs, terminals, tools,
 };
 
 pub(super) enum Target {
@@ -81,6 +81,9 @@ const ITEMS: &[Item] = &[
     entry("Organize Codex chats", "/sections", "Ctrl Shift O", "filter sidebar", Open(||Event::Sections(sections::Action::Open))),
     entry("Export chat to Markdown or PDF", "/export", "", "save copy conversation codex chatgpt", Open(||Event::ShowExport)),
     entry("New chat", "/new", "Ctrl N", "conversation", Open(||Event::New)),
+    entry("New tab", "", "Ctrl T", "open another chat", Open(||Event::Tab(tabs::Action::New))),
+    entry("Detach tab", "", "Ctrl Shift W", "move chat to a separate window", Open(||Event::Tab(tabs::Action::Detach(0)))),
+    entry("Close tab", "", "Ctrl W", "close current chat tab", Open(||Event::Tab(tabs::Action::Close(0)))),
     entry("Remote and phone access", "", "", "mobile pair devices", Open(||Event::Remote(remote::Action::Open))),
     entry("Settings", "", "", "chat budgets workspace storage disk folder app alerts automatic updates remember last chat restart", Target::Settings),
     entry("Slash command guide", "/help", "", "list plan default compact fork status", Target::Help),
@@ -90,7 +93,7 @@ const ITEMS: &[Item] = &[
     key("Open actions", "F1 or Ctrl .", "palette shortcuts"),
     key("Toggle the sidebar", "Ctrl B", "history"),
     key("Filter chat titles", "Ctrl K", "search sidebar"),
-    key("Cycle through open tasks", "Ctrl Tab / Ctrl Shift Tab", "switch previous next"),
+    key("Cycle through tabs or open tasks", "Ctrl Tab / Ctrl Shift Tab", "switch previous next"),
     key("Focus a question", "Ctrl Shift A", "answer"),
     key("Quote selected text in a reply", "Ctrl R", "message draft selection code"),
     key("Reconnect when offline", "Ctrl Shift L", "server"),
@@ -182,6 +185,8 @@ mod tests {
         assert_eq!(top("reco draft"), "/drafts");
         assert!(find("ctrl k", false, false).is_empty());
         assert_eq!(find("ctrl k", false, true)[0].keys, "Ctrl K");
+        assert_eq!(find("ctrl t", true, false)[0].title, "New tab");
+        assert_eq!(find("move window", false, false)[0].title, "Detach tab");
         assert!(find("/tasks delete", false, false).is_empty());
     }
     #[test]

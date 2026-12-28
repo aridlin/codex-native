@@ -28,6 +28,7 @@ mod skill_manager;
 mod stats;
 mod status;
 mod suggestions;
+mod tabs;
 mod task_menu;
 mod tasks;
 mod terminals;
@@ -97,6 +98,7 @@ impl Sender {
     }
 }
 enum Event {
+    Tab(tabs::Action),
     From(u64, Box<Event>),
     Reveal(bool, String),
     Cycle(bool),
@@ -244,7 +246,10 @@ fn emit(tx: &Sender, e: Event) {
             | Event::Older
             | Event::Send
             | Event::RunCommand(_)
-            | Event::Chat(chat::Input::Switch(_))
+            | Event::FocusAnswer
+            | Event::Viewed
+            | Event::Web(..)
+            | Event::Chat(_)
     );
     let _ = tx.channel.unbounded_send(if local && tx.page != 0 {
         Event::From(tx.page, Box::new(e))
@@ -322,6 +327,7 @@ struct Conversation {
     tx: Sender,
     log: Transcript,
     receipts: receipts::Receipts,
+    composer: preferences::Preferences,
     efforts: Vec<String>,
     picker: model_picker::State,
     older: Value,
@@ -353,6 +359,7 @@ impl Conversation {
         tx: Sender,
         receipts: receipts::Receipts,
         bookmarks: bookmarks::Index,
+        composer: preferences::Preferences,
     ) -> Self {
         let mut log = Transcript::new(page.transcript.clone(), bookmarks);
         log.context(None, &tx);
@@ -373,6 +380,7 @@ impl Conversation {
             flow: flow::State::default(),
             tx,
             log,
+            composer,
             efforts: vec![],
             older: Value::Null,
             path,
@@ -414,6 +422,7 @@ struct Client {
     batch: management::batch::State,
     decisions: reviews::Decisions,
     foreground: bool,
+    popout: bool,
     ui: Ui,
     server: Server,
     serial: u64,
@@ -449,7 +458,7 @@ impl Client {
         let path = String::new();
         ui.project(&path);
         let prefs = preferences::Preferences::load();
-        ui.review.set_selected(u32::from(prefs.manual));
+        ui.set_choice(&ui.review, None, u32::from(prefs.manual));
         let bookmarks = bookmarks::Index::default();
         let mut c = Self {
             active: Conversation::new(
@@ -457,9 +466,11 @@ impl Client {
                 tx.for_page(1),
                 Default::default(),
                 bookmarks.clone(),
+                prefs.clone(),
             ),
             bookmarks,
             foreground: true,
+            popout: false,
             drafts: Default::default(),
             recovery: Default::default(),
             prompts: Default::default(),
@@ -550,8 +561,11 @@ impl Client {
             );
         }
     }
+    fn visible_page(&self) -> bool {
+        self.foreground || self.popout
+    }
     fn sync(&self) {
-        if !self.foreground {
+        if !self.visible_page() {
             return;
         }
         let idle = self.active.phase == Phase::Idle;
@@ -560,34 +574,36 @@ impl Client {
         let available = self.ready && idle;
         let u = &self.ui;
         let enabled = !self.web.active;
-        if self.ready {
+        if self.foreground && self.ready {
             u.connection.status(
                 enabled && self.active.interrupted,
                 self.active.id.is_some(),
                 idle,
             );
         }
-        self.goal_sync();
-        let s = &self.settings;
-        let b = &self.active.budget;
-        u.usage.configure(s.display, b.reserve, enabled);
-        u.explore
-            .set_visible(enabled && !self.active.path.is_empty());
+        if self.foreground {
+            self.goal_sync();
+            let s = &self.settings;
+            let b = &self.active.budget;
+            u.usage.configure(s.display, b.reserve, enabled);
+            u.explore
+                .set_visible(enabled && !self.active.path.is_empty());
+            u.workspaces.set_budget(
+                s,
+                u.usage.meter(),
+                b.limit,
+                b.used,
+                enabled,
+                self.tasks.navigation,
+            );
+            self.sync_visits();
+            u.list.set_sensitive(self.can_navigate());
+            u.new.set_sensitive(self.can_navigate());
+        }
         u.suggestions
             .context(enabled && self.ready && (idle || busy), &self.active.path);
         u.picker
             .enable(enabled && available && !self.branching_current() && !u.expanded());
-        u.workspaces.set_budget(
-            s,
-            u.usage.meter(),
-            b.limit,
-            b.used,
-            enabled,
-            self.tasks.navigation,
-        );
-        self.sync_visits();
-        u.list.set_sensitive(self.can_navigate());
-        u.new.set_sensitive(self.can_navigate());
         u.folder.set_sensitive(idle && self.active.id.is_none());
         u.unpin
             .set_visible(self.active.id.is_none() && !self.active.automatic);
@@ -654,7 +670,9 @@ impl Client {
         self.web_sync();
         self.flow_sync();
         self.picker_sync();
-        self.management_sync();
+        if self.foreground {
+            self.management_sync();
+        }
     }
     fn dismiss_questions(&mut self) {
         for (id, result) in self.ui.questions.drain() {
@@ -738,16 +756,12 @@ impl Client {
             .unwrap_or_default();
         let mut names = vec!["Reasoning"];
         names.extend(self.active.efforts.iter().map(String::as_str));
-        self.ui
-            .effort
-            .set_model(Some(&gtk::StringList::new(&names)));
         let key = self
             .model()
             .and_then(|m| m["model"].as_str())
             .unwrap_or_default();
-        self.ui
-            .effort
-            .set_selected(self.prefs.effort_index(key, &self.active.efforts));
+        let selected = self.active.composer.effort_index(key, &self.active.efforts);
+        self.ui.set_choice(&self.ui.effort, Some(&names), selected);
     }
     fn explore(&self) {
         if self.active.path.is_empty() {
@@ -949,7 +963,7 @@ impl Client {
         true
     }
     fn dictate(&self) {
-        if self.foreground && self.ui.prompt.is_mapped() && self.ui.prompt.is_editable() {
+        if self.visible_page() && self.ui.prompt.is_mapped() && self.ui.prompt.is_editable() {
             dictation::open(&self.ui.window, &self.ui.prompt);
         }
     }
@@ -1141,10 +1155,11 @@ impl Client {
                 &self.ui.attachments.references(&self.active.path),
             );
         }
+        server::apply_app_context(&mut args, self.active.automatic);
         self.request(Request::Turn, "turn/start", args);
     }
     fn show_progress(&self) {
-        if self.foreground
+        if self.visible_page()
             && !self.web.active
             && !self
                 .ui
@@ -1419,6 +1434,7 @@ impl Client {
     }
     fn event(&mut self, e: Event) {
         match e {
+            Event::Tab(action) => self.tab_action(action),
             Event::Access(write) => self.access_changed(write),
             Event::AccessTimeout(token) => self.access_timeout(token),
             Event::Dictate => self.dictate(),
@@ -1433,7 +1449,7 @@ impl Client {
             Event::Skills(action) => self.skill_action(action),
             Event::Console(action) => self.console_action(action),
             Event::ShowExport => self.open_export(),
-            Event::ChatFiles if self.foreground => {
+            Event::ChatFiles if self.visible_page() => {
                 if self.web.active {
                     self.ui
                         .message("Open a Codex chat to browse its files.", false);
@@ -1450,7 +1466,7 @@ impl Client {
             Event::ChoosePreview => self.choose_file(false),
             Event::HistorySearch => self.history_search(),
             Event::HistoryHit(id, query) => self.open_search_hit(id, query),
-            Event::Suggest(n) if self.foreground && self.ready && !self.web.active => {
+            Event::Suggest(n) if self.visible_page() && self.ready && !self.web.active => {
                 if let Some((method, params)) = self.ui.suggestions.query(n) {
                     self.request(Request::Suggest(n), method, params);
                 }
@@ -1465,7 +1481,7 @@ impl Client {
             Event::Jump => self.open_jump(),
             Event::Bookmarks(mark) => self.bookmark_panel(mark),
             Event::OpenBookmark(login, key) => self.open_bookmark(login, key),
-            Event::Quote(text) if self.foreground => self.quote(&text),
+            Event::Quote(text) if self.visible_page() => self.quote(&text),
             Event::PreviewImage(name, bytes) => {
                 if self.foreground {
                     self.ui.preview.image(name, bytes);
@@ -1522,7 +1538,7 @@ impl Client {
                 return;
             }
             Event::FocusAnswer => {
-                if self.foreground && self.ui.questions.focus() {
+                if self.visible_page() && self.ui.questions.focus() {
                     self.ui.dismiss_drawer();
                 }
             }
@@ -1600,10 +1616,7 @@ impl Client {
                                 }
                             }
                             self.ui.history_search.local_changed();
-                            self.render_list();
-                            if self.web.active && !self.web.loaded {
-                                self.web_render(false);
-                            }
+                            self.tasks.refresh_chat_cache = true;
                             self.ui.message(
                                 &format!(
                                     "{} ChatGPT chats imported for this session.",
@@ -1675,7 +1688,7 @@ impl Client {
             Event::Reload => self.reload_interrupted(),
             Event::Acknowledge => self.active.interrupted = false,
             Event::ExpandDraft => {
-                if self.foreground && self.ui.prompt.is_mapped() {
+                if self.visible_page() && self.ui.prompt.is_mapped() {
                     self.ui.dismiss_drawer();
                     self.ui.set_expanded(!self.ui.expanded());
                 }
@@ -1697,7 +1710,7 @@ impl Client {
             }
             Event::Send if self.active.phase == Phase::Running => {
                 use commands::Command;
-                if self.foreground
+                if self.visible_page()
                     && self.ready
                     && !self.web.active
                     && let Some(
@@ -1743,7 +1756,7 @@ impl Client {
                 // A popup selection must never send a draft typed in the
                 // meantime or become a steering message on a running turn.
                 if self.ready
-                    && self.foreground
+                    && self.visible_page()
                     && !self.web.active
                     && self.active.phase == Phase::Idle
                     && !self.branching_current()
@@ -2143,7 +2156,12 @@ impl Client {
                     .filter(|m| m["hidden"] != true)
                     .cloned()
                     .collect();
-                self.fill_models();
+                // Every page indexes the shared catalog. Rebuild all menus
+                // from each page's own stable identifiers before the next event.
+                self.each_page(|c| {
+                    c.fill_models();
+                    c.sync();
+                });
             }
             Request::List(_, more) => {
                 if !more {
@@ -2857,6 +2875,7 @@ fn main() -> glib::ExitCode {
             {
                 client.flush_recovery();
                 client.save_bookmark();
+                client.close_tab_windows();
             }
             glib::Propagation::Proceed
         });

@@ -75,7 +75,7 @@ impl Client {
     }
 
     pub fn access_enabled(&self) -> bool {
-        self.foreground
+        self.visible_page()
             && self.active.phase == Phase::Idle
             && self.active.access.pending.is_none()
             && self.access_ready()

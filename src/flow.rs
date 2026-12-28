@@ -692,7 +692,7 @@ impl Client {
                 if let Some(text) =
                     text.filter(|text| !text.trim().is_empty() && commands::parse(text).is_none())
                     && self.active.flow.manager.is_some()
-                    && self.foreground
+                    && self.visible_page()
                     && !self.active.flow.armed(&id)
                     && !self.active.flow.sending()
                 {
@@ -773,7 +773,7 @@ impl Client {
         }
     }
     fn can_steer_queued(&self) -> bool {
-        self.foreground && self.can_message_turn()
+        self.visible_page() && self.can_message_turn()
     }
     fn can_message_turn(&self) -> bool {
         self.flow_busy()

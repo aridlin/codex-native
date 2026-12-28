@@ -159,6 +159,21 @@ pub fn turn(
     args
 }
 
+// The app-server records application context separately from user input.
+// Supplying it here keeps the configured developer instructions, AGENTS.md,
+// plan preset and the backend's model-specific base instructions intact.
+pub fn apply_app_context(args: &mut Value, projectless: bool) {
+    // Keep host instructions static. Never interpolate workspace paths,
+    // message contents, branch names or attachment names as instructions.
+    const DESKTOP: &str = "## Codex Native desktop\nUse Markdown links for URLs. Link local files by absolute path so the desktop preview can open them. For local images, audio and video use Markdown image syntax with an absolute path. Prefer available local media or media supplied by tools. Respect display restrictions and do not download remote media to work around them.";
+    const PROJECTLESS: &str = "### Projectless chat\nThe working directory is generated automatically. Its name says nothing about the user's language or preferences. Answer in chat when a file would add little. Put temporary files and scripts under work/ and completed deliverables under outputs/ in this workspace. Link only finished deliverables from outputs/ in your final answer. Write directly in the home directory only if explicitly requested.";
+    let mut parts = json!({"codex-native.desktop":{"kind":"application","value":DESKTOP}});
+    if projectless {
+        parts["codex-native.projectless"] = json!({"kind":"application","value":PROJECTLESS});
+    }
+    args["additionalContext"] = parts;
+}
+
 pub fn history(id: &str, cursor: &Value) -> Value {
     json!({"threadId":id,"cursor":cursor,"sortDirection":"desc","limit":10,"itemsView":"full"})
 }
@@ -186,6 +201,25 @@ pub fn check_session(r: &Value, write: bool, reviewer: Reviewer) -> Result<(), &
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn desktop_context_preserves_input_and_has_no_project_paths() {
+        for automatic in [false, true] {
+            let mut args = turn("id", "literal user message", None, None, Reviewer::Manual);
+            let before = args.clone();
+            apply_app_context(&mut args, automatic);
+            let data = args
+                .as_object_mut()
+                .unwrap()
+                .remove("additionalContext")
+                .unwrap();
+            assert_eq!(args, before);
+            assert_eq!(data["codex-native.desktop"]["kind"], "application");
+            assert_eq!(data.get("codex-native.projectless").is_some(), automatic);
+            assert_eq!(data.to_string().contains("outputs/"), automatic);
+            assert!(!data.to_string().contains("literal user message"));
+        }
+    }
+
     #[test]
     fn preserves_project_instructions_and_limits_permissions() {
         let args = start("/project", None, false, Reviewer::Manual);

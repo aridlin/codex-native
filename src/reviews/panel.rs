@@ -77,17 +77,17 @@ pub(super) struct Panel {
 
 impl Client {
     pub fn show_approvals(&mut self) {
-        if !self.foreground || self.web.active {
+        if !self.visible_page() || self.web.active {
             return;
         }
-        if let Some(window) = self
-            .decisions
-            .panel
-            .upgrade()
-            .and_then(|p| p.window.upgrade())
+        if let Some(panel) = self.decisions.panel.upgrade()
+            && let Some(window) = panel.window.upgrade()
         {
-            window.present();
-            return;
+            if panel.tx.page == self.active.tx.page {
+                window.present();
+                return;
+            }
+            window.close();
         }
         let (window, p) = Panel::build(self);
         self.decisions.panel = Rc::downgrade(&p);
@@ -96,7 +96,7 @@ impl Client {
     }
 
     pub fn refresh_approvals(&self) {
-        if !self.foreground || self.web.active {
+        if !self.visible_page() || self.web.active {
             return;
         }
         let Some(p) = self.decisions.panel.upgrade() else {

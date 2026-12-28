@@ -70,7 +70,7 @@ impl Client {
             );
             return;
         }
-        if self.drafts.new_chat_occupied() {
+        if self.drafts.new_chat_occupied(self.active.tx.page) {
             self.ui.message("New chat already has a draft or project. Send or clear it before starting from this plan.",true);
             return;
         }

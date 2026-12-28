@@ -39,7 +39,10 @@ Click the green project strip before sending to work in a particular folder. Use
 | Revisit alerts | Ctrl Shift X or `/activity` |
 | New chat | Ctrl N |
 | Return to the previous chat or go forward | Alt ← or Alt →, or the title bar arrows |
-| Cycle through open Codex tasks | Ctrl Tab or Ctrl Shift Tab |
+| Open a tab | Ctrl T, + in the header, or middle-click a chat in Recent |
+| Cycle through tabs or background Codex tasks | Ctrl Tab or Ctrl Shift Tab |
+| Move the current tab to a new window or dock it | Ctrl Shift W |
+| Close a tab, or dock a detached window | Ctrl W |
 | See which chats need attention | Ctrl Shift K or `/tasks` |
 | Filter conversations | Recent ▾ above the chat list |
 | Mark, archive or restore several chats | F8 or `/manage` |
@@ -161,6 +164,18 @@ While a local task is running, choose **Model → Apply to turn**. You can also 
 
 ![Changing reasoning for the current turn on a laptop](screenshots/model.png)
 
+## Tabs and windows
+
+Open a second tab with **Ctrl T**. Each tab keeps its draft, attachments, model, reasoning level and review choice. Middle-click a conversation in Recent to open it in a tab. **Ctrl Tab** moves forward and **Ctrl Shift Tab** moves back. Scroll the tab row sideways when it fills up. The row disappears when only one chat is open.
+
+![Three chats with independent drafts on an 850 × 565 display](screenshots/tabs.png)
+
+Drag a tab along the row to reorder it. Drag it out to make a separate window. Drag the single tab back onto the main strip to reattach it. **Detach**, **Dock** and **Ctrl Shift W** work even when a window manager intercepts a drag. Closing the detached window docks its chat. Each detached window holds one conversation. The sidebar, app settings and workspace panels stay in the main window.
+
+![Two running tasks with a question in the detached window](screenshots/tab-windows.png)
+
+Click × or middle-click a tab to close it. The app asks before discarding an idle draft. Closing a running task's tab leaves it in Recent. Press **Stop** in that chat to interrupt it. **Ctrl W** still closes a Canvas document when Canvas has focus. Tab arrangements last until you quit.
+
 ## Managing work
 
 Start a task, press **Ctrl N**, and send another request while the first one runs. Both Codex chats use the same local server. Each keeps its own answers, approval requests, queue, browser and limits. The composer’s **Stop** targets the current chat. The window asks before quitting with unfinished work.
@@ -222,7 +237,7 @@ The panel follows plan revisions and shows the latest 40 tool calls and automati
 
 ### Return to a conversation
 
-Use **Alt ←** and **Alt →** or the arrows in the title bar to retrace your visits to Codex, ChatGPT and New chat. Opening a different chat starts a new path forward. When a question has focus, Alt and the arrow keys switch between questions. **Ctrl Tab** still cycles through open Codex tasks.
+Use **Alt ←** and **Alt →** or the arrows in the title bar to retrace your visits to Codex, ChatGPT and New chat. Opening a different chat starts a new path forward. When a question has focus, Alt and the arrow keys switch between questions. **Ctrl Tab** cycles through the tab row when multiple tabs are open. Otherwise it cycles through open tasks.
 
 You can return to a conversation while a sidebar filter hides it. Unsent drafts and running tasks stay with their chats. If you scrolled up in a saved Codex chat, the client tries to restore the visible message, looking up to four additional pages back. A missing message falls back to the latest reply. The window remembers up to 64 visits in each direction and clears them when accounts change.
 
@@ -584,6 +599,7 @@ Use the switch in [New chat](screenshots/chatgpt.png). The recent list combines 
 
 - **••• → Import export** loads text from a [ChatGPT export](https://help.openai.com/en/articles/7260999-exporting-your-chatgpt-history-and-data) ZIP or conversations JSON. This lasts for the session and can be cleared from the same menu.
 - **Connect** opens a separate temporary browser. Sign in yourself and choose **Sync chats**. Sync and Open can expand a collapsed ChatGPT sidebar. If the site layout changes, open the sidebar yourself and sync again. Cached titles and imported history work without the browser.
+- **Go offline** closes the temporary browser and keeps already loaded messages readable in memory. Sending and refreshing require a connection. Select × to clear these copies. They also clear on reconnect, account change or exit. [View offline chat](screenshots/chatgpt-offline.png).
 - **Hide browser** appears after Sync on supported Chromium installations. It reopens the same temporary profile in the background. You can refresh, read and send from the native window. **Show browser** brings back the website. Finish any website draft, close extra tabs and wait for replies before hiding it.
 - A browser process still runs while connected. If the site requires a visible sign-in, the client tries to restore the window. Firefox stays visible. **Disconnect** or quitting the app closes the browser and removes the temporary profile on normal exit. The bridge never imports your usual browser profile.
 - **Attach** or **Ctrl O** in ChatGPT adds whole files. An **Upload** chip identifies each one. Add a message, then press **Send** to upload to the connected conversation. The client accepts up to ten nonempty files with distinct names and 20 MiB combined. ChatGPT may apply additional limits.
@@ -592,6 +608,8 @@ Use the switch in [New chat](screenshots/chatgpt.png). The recent list combines 
 ![An upload attached to the ChatGPT composer using a synthetic site](screenshots/chatgpt-upload.png)
 
 ![ChatGPT in the native client with the temporary browser running in the background](screenshots/chatgpt-background.png)
+
+The [native networking prototype](native-chat/README.md) implements fresh OAuth sign-in, paged history, active branches and text streaming in Rust. It runs against an isolated test provider. It ships as source and has no live ChatGPT registration. The **Connect** button in this release still opens the optional browser.
 
 The website bridge is experimental. The app server handles Codex threads directly. Website tests use an isolated local page and do not establish compatibility with every live ChatGPT account or layout.
 
@@ -807,7 +825,7 @@ Tests with the installed server and a local model checked the next model call af
 
 A local model spawned a child agent on the installed server. An isolated notification service received one completion alert for the parent and none for the child. The agent view showed the child’s saved reply and reopened from the parent history without resuming the child. A separate disposable Codex profile checked memory settings, summary display and delayed replies. Git checks used a temporary repository with staged and unstaged edits and unusual filenames. Tests compared copied patches and the unchanged Git index. Web result and tool progress checks used synthetic events.
 
-The client prefers the installed desktop backend at `/usr/lib/chatgpt/resources/codex`, then `codex` on PATH. Set `CODEX_NATIVE_BIN` to an absolute executable path to override it. The desktop reference was package 26.1218.51550 with Codex 0.180.0-alpha.5.1. The native client identifies itself as `codex_native`. It uses the [Codex app server](https://developers.openai.com/codex/app-server/) via standard input and output, including thread listing, loading, resuming, streaming, steering and interruption. The server loads normal project instructions and configuration. The client supplies no replacement base or developer prompt.
+The client prefers the installed desktop backend at `/usr/lib/chatgpt/resources/codex`, then `codex` on PATH. Set `CODEX_NATIVE_BIN` to an absolute executable path to override it. The desktop reference was package 26.1218.51550 with Codex 0.180.0-alpha.5.1. The native client identifies itself as `codex_native`. It uses the [Codex app server](https://developers.openai.com/codex/app-server/) via standard input and output, including thread listing, loading, resuming, streaming, steering and interruption. The server loads normal project instructions and configuration. On each Codex turn, the Rust client sends separate application context for opening local files and displaying media. In **No project**, it also asks the model to use `work/` for scratch files and `outputs/` for finished work. The server keeps its model instructions, configured developer instructions and project rules. See the [context builder](src/server.rs). This covers the features implemented here. Other desktop integrations can supply different context.
 
 A regular launch requests thread metadata from your Codex profile. Live messages can consume usage, change conversation history and invoke your configured tools. Concurrent Codex tasks share your account allowance and can edit the same files if you give them overlapping projects. Use separate folders for independent edits. Avoid editing the same thread from multiple clients simultaneously. Wait for a ChatGPT browser send to finish before switching conversations. Desktop-specific injected instructions and live voice conversations are outside this build. Dictation uses a separate offline transcription tool.
 
@@ -847,6 +865,8 @@ Separate offscreen tests checked decisions made out of order, a real 30-second t
 On the installed Codex app server, six temporary conversations went through revisioned unread and read changes. Two were also archived and restored by ID. No model turn started. A separate synthetic server changed chats during review to verify that only the unchanged idle chat moved. The question checks included multiline replies, masked answers, keyboard navigation and editing from the review list.
 
 Offscreen tests verified quoting selected text, table cells and code into an existing draft, undo, per-chat muting across restarts, retained orange results and restoring desktop alerts. Workspace text search checks included stale files, nested folders, matching line previews and whole-file attachments. Canvas checks covered selection, undo, switching documents and saving the original Markdown from preview.
+
+Tab tests used Xvfb at 850 × 565. They covered eight drafts, drag reordering, detaching, docking, a canceled drag, live tasks, steering, a question and an approval in a separate window. Wayland drag behavior still needs a live check. A local test service verified that the offline action closes the connection, preserves loaded text and blocks sends. A separate local provider verified desktop guidance and unchanged user messages through the installed Codex app server.
 
 The screenshots were captured from GTK on private offscreen Xvfb displays with synthetic chats, example documents and sample usage data. Tests cover the Dither Press masks, message parsing, attachments, chat budgets, automatic update validation and other client behavior. The GUI checks include a right-edge drag, all three stop modes, choice submission, text entry and file previews. The bundled Codex app server was also exercised with a temporary profile and a local model fixture for Plan and Default questions, token updates, attachments, project instructions, browser calls and delayed approvals.
 

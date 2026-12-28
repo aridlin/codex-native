@@ -6,6 +6,7 @@ use crate::{
     emit,
 };
 struct Job {
+    page: u64,
     id: u64,
     op: Action,
     args: Value,
@@ -20,6 +21,7 @@ use std::{
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Action {
     Connect,
+    Offline,
     List,
     Window(bool),
     Open,
@@ -31,6 +33,7 @@ pub enum Input {
     Connect,
     Refresh,
     Window,
+    Offline,
     Disconnect,
     External,
     Choose,
@@ -61,7 +64,7 @@ impl Web {
     pub fn holding(&self) -> bool {
         matches!(
             self.pending,
-            Some(Action::Connect | Action::Window(_) | Action::Send)
+            Some(Action::Connect | Action::Window(_) | Action::Send | Action::Offline)
         )
     }
     pub fn clear(&mut self) {
@@ -104,6 +107,7 @@ impl Web {
         let id = self.id.as_deref().unwrap_or("");
         let args = match op {
             Action::Connect => json!({"action":"connect"}),
+            Action::Offline => json!({"action":"close"}),
             Action::Window(hidden) => json!({"action":"window","id":id,"hidden":hidden}),
             Action::List => json!({"action":"list"}),
             Action::Read => json!({"action":"read","id":id}),
@@ -114,6 +118,7 @@ impl Web {
         self.pending = Some(op);
         if pipe
             .send(Job {
+                page: tx.page,
                 id: self.serial,
                 op,
                 args,
@@ -162,20 +167,22 @@ fn worker(tx: Sender) -> mpsc::Sender<Job> {
         }
         cmd.env("PATH", "/usr/bin:/bin");
         let Ok(mut child) = cmd.spawn() else {
-            if let Ok(Job { id, op, .. }) = rx.recv() {
-                emit(&tx, Event::Web(id, op, broken()));
+            if let Ok(Job { page, id, op, .. }) = rx.recv() {
+                emit(&tx.for_page(page), Event::Web(id, op, broken()));
             }
             return;
         };
         let mut input = child.stdin.take().unwrap();
         let mut output = BufReader::new(child.stdout.take().unwrap()).lines();
         for Job {
+            page,
             id,
             op,
             mut args,
             files,
         } in rx
         {
+            let tx = tx.for_page(page);
             if !files.is_empty() {
                 match upload::encode(files) {
                     Ok(files) => args["files"] = Value::Array(files),

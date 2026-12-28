@@ -2,7 +2,7 @@
 //! Never record titles, thread IDs, paths, attachments or web conversations.
 //! Recovery always lands in a shelf, never implicitly in a new chat.
 use super::{Drafts, replace_editor};
-use crate::{Client, Event, emit, remote, ui};
+use crate::{Client, Event, chat, emit, remote, ui};
 use gtk::{glib, prelude::*};
 use serde_json::{Value, json};
 use std::{
@@ -51,6 +51,12 @@ struct Snapshot {
     texts: Vec<String>,
     bytes: usize,
     skipped: bool,
+}
+// Filter before reading any editor content, including detached windows.
+fn codex_editors<'a, T>(
+    pages: impl Iterator<Item = (T, &'a chat::Web)>,
+) -> impl Iterator<Item = T> {
+    pages.filter_map(|(page, web)| (!web.active).then_some(page))
 }
 impl Snapshot {
     fn push(&mut self, text: &str) {
@@ -242,14 +248,13 @@ impl Client {
         for row in self.recovery.rows() {
             snapshot.push(row);
         }
-        if !self.web.active {
-            snapshot.editor(&self.ui.page);
-        }
-        for (_, page) in self.other_pages() {
+        let visible = std::iter::once((&self.ui.page, &self.web));
+        let others = self.other_draft_pages().map(|(_, page, web)| (page, web));
+        for page in codex_editors(visible.chain(others)) {
             snapshot.editor(page);
         }
         for (key, s) in self.drafts.0.borrow().iter() {
-            if !key.0 {
+            if !key.web {
                 snapshot.push(&s.text);
             }
         }
@@ -316,6 +321,17 @@ impl Client {
 mod tests {
     use super::*;
     use std::os::unix::fs::symlink;
+
+    #[test]
+    fn recovery_excludes_chatgpt_even_in_hidden_or_detached_tabs() {
+        let native = chat::Web::default();
+        let mut web = chat::Web::default();
+        web.active = true;
+        let visible = std::iter::once(("main", &native));
+        let others = [("hidden", &web), ("second", &native), ("detached", &web)];
+        let included = codex_editors(visible.chain(others)).collect::<Vec<_>>();
+        assert_eq!(included, ["main", "second"]);
+    }
 
     struct TestDir(PathBuf);
     impl TestDir {

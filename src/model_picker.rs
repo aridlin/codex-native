@@ -216,7 +216,7 @@ impl Client {
             }
             return;
         }
-        if !self.foreground {
+        if !self.visible_page() {
             return;
         }
         let Some(scope) = self.picker_scope() else {
@@ -256,7 +256,7 @@ impl Client {
                 if !live {
                     let selected =
                         model_at(&self.models, &choice.model).map_or(0, |i| i as u32 + 1);
-                    self.ui.model.set_selected(selected);
+                    self.ui.set_choice(&self.ui.model, None, selected);
                     self.efforts();
                     let effort = self
                         .active
@@ -264,7 +264,7 @@ impl Client {
                         .iter()
                         .position(|s| *s == choice.effort)
                         .map_or(0, |i| i as u32 + 1);
-                    self.ui.effort.set_selected(effort);
+                    self.ui.set_choice(&self.ui.effort, None, effort);
                     self.ui.message("Composer settings updated", false);
                     self.preferences_changed();
                     self.ui.prompt.grab_focus();
@@ -373,7 +373,7 @@ fn dialog(c: &Client, scope: Scope, current: Choice) -> gtk::Window {
         .iter()
         .map(|m| {
             let opts: Vec<String> = efforts(m).iter().map(|e| effort_id(e).to_owned()).collect();
-            c.prefs.effort_index(string(&m["model"]), &opts)
+            c.active.composer.effort_index(string(&m["model"]), &opts)
         })
         .collect();
     let mut names = vec![

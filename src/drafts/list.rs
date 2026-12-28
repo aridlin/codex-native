@@ -2,9 +2,9 @@
 //! Selection moves the original editor snapshot via ordinary navigation.
 use super::{Action, Key};
 use crate::{
-    Client, Conversation, Event, emit, icons,
+    Client, Conversation, Event, chat, emit, icons,
     press::{self, Style},
-    ui,
+    tabs, ui,
 };
 use gtk::{
     Orientation::{Horizontal as H, Vertical as V},
@@ -48,7 +48,7 @@ fn sample(text: &str, plan: bool) -> String {
 impl Client {
     fn draft_rows(&self) -> Vec<Row> {
         let mut rows = Vec::new();
-        let mut push = |c: &Conversation, p: &ui::Page, here: bool| {
+        let mut push = |c: &Conversation, p: &ui::Page, web: &chat::Web, here: bool| {
             let text = p.prompt.buffer();
             if text.char_count() == 0 && p.attachments.is_empty() && c.proposal.is_none() {
                 return;
@@ -62,11 +62,7 @@ impl Client {
             rows.push(Row {
                 target: Target {
                     login: self.login,
-                    key: if here {
-                        Key::current(self)
-                    } else {
-                        Key(false, c.id.clone())
-                    },
+                    key: Key::visible(c, web),
                     name: p.title.text().into(),
                     cwd: c.path.clone(),
                 },
@@ -75,9 +71,9 @@ impl Client {
                 attachments: !p.attachments.is_empty() || c.proposal.is_some(),
             });
         };
-        push(&self.active, &self.ui.page, true);
-        for (c, p) in self.other_pages() {
-            push(c, p, false)
+        push(&self.active, &self.ui.page, &self.web, true);
+        for (c, p, web) in self.other_draft_pages() {
+            push(c, p, web, false)
         }
         let saved = self.drafts.0.borrow();
         for (key, s) in saved.iter().filter(|(_, s)| s.content()) {
@@ -96,8 +92,8 @@ impl Client {
         rows.sort_by_cached_key(|row| {
             (
                 !row.here,
-                row.target.key.1.is_some(),
-                row.target.key.0,
+                row.target.key.id.is_some(),
+                row.target.key.web,
                 row.target.name.to_lowercase(),
             )
         });
@@ -107,25 +103,49 @@ impl Client {
         if !self.foreground || self.login != t.login || !self.can_navigate() {
             return;
         }
-        let Key(web, id) = &t.key;
         if t.key == Key::current(self) {
             self.ui.dismiss_drawer();
             self.ui.prompt.grab_focus();
             return;
         }
-        let open_page = !web && id.as_ref().is_some_and(|id| self.has_background_task(id));
-        if !open_page && !self.drafts.has(*web, id.as_deref()) {
+        let other = self
+            .other_draft_pages()
+            .find_map(|(c, _, web)| (Key::visible(c, web) == t.key).then_some(c.tx.page));
+        if other.is_none()
+            && !self
+                .drafts
+                .0
+                .borrow()
+                .get(&t.key)
+                .is_some_and(super::Saved::content)
+        {
             self.ui.message("This draft is no longer available.", false);
             return;
         }
         self.ui.preview.widget().set_visible(false);
-        if let Some(id) = id {
-            self.navigate(Some(json!({"product":if *web{"chatgpt"}else{"codex"},"id":id,"name":t.name,"cwd":t.cwd})));
+        if let Some(id) = &t.key.id {
+            self.navigate(Some(json!({"product":if t.key.web{"chatgpt"}else{"codex"},"id":id,"name":t.name,"cwd":t.cwd})));
+        } else if let Some(page) = other {
+            // Blank tabs have no history row. A live one owns its editor.
+            self.tab_action(tabs::Action::Select(page));
+        } else if t.key.page == Some(self.active.tx.page)
+            && self.active.id.is_none()
+            && self.web.id.is_none()
+        {
+            self.ui.switch.set_active(t.key.web);
         } else {
-            self.navigate(None);
-            if *web && self.active.id.is_none() && self.web.id.is_none() && !self.web.active {
-                self.ui.switch.set_active(true);
+            // A parked blank can outlive its original tab. Open the selected
+            // snapshot in a fresh tab without replacing another unsent draft.
+            let previous = self.active.tx.page;
+            self.tab_action(tabs::Action::New);
+            if self.active.tx.page == previous {
+                return;
             }
+            self.web.clear();
+            self.set_product(t.key.web);
+            self.drafts.clone().restore_from(self, t.key);
+            self.sync();
+            self.refresh_badges();
         }
     }
     pub fn show_drafts(&mut self) {
@@ -196,8 +216,8 @@ impl Client {
             b.add_css_class("catalog-tool");
             let col = gtk::Box::new(V, 4);
             let line = gtk::Box::new(H, 8);
-            line.append(&ui::product_icon(r.target.key.0));
-            let name = ui::short(if r.target.key.1.is_some() {
+            line.append(&ui::product_icon(r.target.key.web));
+            let name = ui::short(if r.target.key.id.is_some() {
                 &r.target.name
             } else {
                 "New chat"
@@ -211,7 +231,7 @@ impl Client {
                 line.append(&ui::label("CURRENT", "minor"));
             }
             line.append(&ui::label(
-                if r.target.key.0 { "CHATGPT" } else { "CODEX" },
+                if r.target.key.web { "CHATGPT" } else { "CODEX" },
                 "section",
             ));
             col.append(&line);

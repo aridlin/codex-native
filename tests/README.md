@@ -12,6 +12,7 @@ python3 -B tests/approvals.py target/debug/codex-native
 python3 -B tests/last_chat.py target/debug/codex-native
 python3 -B tests/bookmarks.py target/debug/codex-native
 python3 -B tests/chat_access.py target/debug/codex-native
+python3 -B tests/tabs.py target/debug/codex-native
 ```
 
 Set `XVFB` to an executable path if Xvfb is outside `PATH`. If the system temporary directory forbids execution, set `TMPDIR` to a writable directory that permits it.
@@ -51,6 +52,10 @@ The test also checks orange unread markers through the outgoing read receipts. D
 ## Approvals
 
 `approvals.py` runs for about 35 seconds. It answers the second request first, waits for the real 30-second timeout and checks the negative reply and steering target. It then requests one retry. A different command must still require review. A matching command can use the grant only once. The server records decisions without running commands.
+
+## Chat tabs
+
+`tabs.py` opens three drafts with Ctrl+T and cycles through them with Ctrl+Tab and Ctrl+Shift+Tab. It uses Ctrl+Shift+W to pop out the third draft, edits it in the new window and docks it with the same shortcut. The test reads the selected text through the private X11 clipboard and verifies that all three drafts survive on a single backend connection without starting or resuming any chats.
 
 ## Concurrent chats
 

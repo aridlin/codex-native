@@ -2,7 +2,7 @@
 //! one owner. Restoring moves it into the live editor and consumes its slot.
 mod list;
 mod recovery;
-use crate::{Client, Phase, attachments, budget, ui, usage};
+use crate::{Client, Conversation, Phase, attachments, budget, chat, ui, usage};
 use gtk::prelude::*;
 pub use list::Target;
 pub use recovery::{Action, Recovery};
@@ -15,14 +15,27 @@ const MAX_HELD: usize = 128 * 1024 * 1024;
 pub struct Drafts(Rc<RefCell<HashMap<Key, Saved>>>);
 
 #[derive(Clone, Hash, PartialEq, Eq)]
-struct Key(bool, Option<String>);
+struct Key {
+    web: bool,
+    id: Option<String>,
+    // A real thread can move between pages. Until a thread exists, only
+    // its original page may implicitly take its draft, files and setup.
+    page: Option<u64>,
+}
 impl Key {
-    fn current(c: &Client) -> Self {
-        if c.web.active {
-            Self(true, c.web.id.clone())
-        } else {
-            Self(false, c.active.id.clone())
+    fn new(web: bool, id: Option<String>, page: u64) -> Self {
+        Self {
+            web,
+            page: id.is_none().then_some(page),
+            id,
         }
+    }
+    fn visible(c: &Conversation, web: &chat::Web) -> Self {
+        let id = if web.active { &web.id } else { &c.id };
+        Self::new(web.active, id.clone(), c.tx.page)
+    }
+    fn current(c: &Client) -> Self {
+        Self::visible(&c.active, &c.web)
     }
 }
 
@@ -70,27 +83,33 @@ fn replace_editor(view: &gtk::TextView, text: &str, cursor: i32, anchor: i32) {
 }
 
 impl Drafts {
-    pub fn new_chat_occupied(&self) -> bool {
+    pub fn new_chat_occupied(&self, page: u64) -> bool {
         // A budget alone is restored when navigating to New chat and can
         // safely apply to the plan. Don't replace a chosen project or text.
-        self.0.borrow().get(&Key(false, None)).is_some_and(|s| {
-            s.content()
-                || s.setup
-                    .as_ref()
-                    .is_some_and(|n| !n.automatic || !n.project.is_empty())
-        })
+        self.0
+            .borrow()
+            .get(&Key::new(false, None, page))
+            .is_some_and(|s| {
+                s.content()
+                    || s.setup
+                        .as_ref()
+                        .is_some_and(|n| !n.automatic || !n.project.is_empty())
+            })
     }
     pub fn clear(&self) {
         self.0.borrow_mut().clear();
     }
-    pub fn forget(&self, web: bool, id: Option<&str>) {
-        self.0.borrow_mut().remove(&Key(web, id.map(str::to_owned)));
-    }
     pub fn has(&self, web: bool, id: Option<&str>) -> bool {
-        self.0
-            .borrow()
-            .get(&Key(web, id.map(str::to_owned)))
-            .is_some_and(Saved::content)
+        let parked = self.0.borrow();
+        if let Some(id) = id {
+            parked
+                .get(&Key::new(web, Some(id.to_owned()), 0))
+                .is_some_and(Saved::content)
+        } else {
+            parked
+                .iter()
+                .any(|(key, s)| key.web == web && key.id.is_none() && s.content())
+        }
     }
     pub fn count(&self) -> usize {
         self.0.borrow().values().filter(|s| s.content()).count()
@@ -109,7 +128,12 @@ impl Drafts {
             .borrow()
             .iter()
             .filter_map(|(key, saved)| {
-                let Key(false, Some(id)) = key else {
+                let Key {
+                    web: false,
+                    id: Some(id),
+                    ..
+                } = key
+                else {
                     return None;
                 };
                 (saved.empty_thread && saved.content())
@@ -152,8 +176,8 @@ impl Drafts {
             );
             return false;
         }
-        let setup = (!key.0
-            && key.1.is_none()
+        let setup = (!key.web
+            && key.id.is_none()
             && (!c.active.automatic
                 || !c.active.path.is_empty()
                 || c.active.budget.limit.is_some()
@@ -171,7 +195,7 @@ impl Drafts {
             anchor: b.iter_at_mark(&b.selection_bound()).offset(),
             files: a.take(),
             file_bytes,
-            plan: !key.0 && c.ui.plan.is_active(),
+            plan: !key.web && c.ui.plan.is_active(),
             proposal: c.active.proposal.clone(),
             setup,
             empty_thread: Self::empty_thread(c),
@@ -179,23 +203,36 @@ impl Drafts {
             cwd: c.active.path.clone(),
         };
         replace_editor(&c.ui.prompt, "", 0, 0);
+        self.store(key, saved);
+        true
+    }
+    fn store(&self, key: Key, saved: Saved) {
         if saved.content() || saved.plan || saved.setup.is_some() {
             self.0.borrow_mut().insert(key, saved);
         } else {
-            self.forget(key.0, key.1.as_deref());
+            self.0.borrow_mut().remove(&key);
         }
-        true
     }
     /// Restore only after assigning the destination product and thread. A late
     /// callback must never overwrite freshly typed text or a running turn.
     pub fn restore(&self, c: &mut Client) -> bool {
+        let key = Key::current(c);
+        self.restore_from(c, key)
+    }
+    fn restore_from(&self, c: &mut Client, key: Key) -> bool {
+        let id = if c.web.active {
+            &c.web.id
+        } else {
+            &c.active.id
+        };
         if !matches!(c.active.phase, Phase::Idle | Phase::Loading)
             || c.web.holding()
             || Self::live(c)
+            || key.web != c.web.active
+            || &key.id != id
         {
             return false;
         }
-        let key = Key::current(c);
         let parked = self.0.borrow_mut().remove(&key);
         let found = parked.is_some();
         let saved = parked.unwrap_or_default();
@@ -203,9 +240,9 @@ impl Drafts {
             c.ui.browser.set_active(false);
             c.ui.mode.set_selected(0);
         }
-        c.ui.plan.set_active(!key.0 && saved.plan);
+        c.ui.plan.set_active(!key.web && saved.plan);
         c.proposal(saved.proposal);
-        if key.1.is_none() {
+        if key.id.is_none() {
             c.active.automatic = true;
             c.active.path.clear();
             c.active.budget = budget::Budget::draft();
@@ -235,7 +272,7 @@ mod tests {
     use super::*;
     fn insert(d: &Drafts, web: bool, id: Option<&str>, text: &str) {
         d.0.borrow_mut().insert(
-            Key(web, id.map(str::to_owned)),
+            Key::new(web, id.map(str::to_owned), 1),
             Saved {
                 text: text.into(),
                 ..Saved::default()
@@ -252,7 +289,7 @@ mod tests {
         assert!(!d.has(true, None));
         assert!(!d.has(false, Some("b")));
         let other = d.clone();
-        other.forget(false, Some("a"));
+        other.store(Key::new(false, Some("a".into()), 2), Saved::default());
         assert!(!d.has(false, Some("a")));
         assert!(d.has(true, Some("a")));
         assert!(d.has(false, None));
@@ -261,12 +298,34 @@ mod tests {
         assert!(!d.has(false, None));
     }
     #[test]
+    fn clearing_a_blank_tab_never_drops_another_tabs_draft() {
+        let d = Drafts::default();
+        for web in [false, true] {
+            for (page, text) in [(7, "first"), (9, "second")] {
+                d.store(
+                    Key::new(web, None, page),
+                    Saved {
+                        text: text.into(),
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+        assert_eq!(d.count(), 4);
+        d.store(Key::new(false, None, 9), Saved::default());
+        let parked = d.0.borrow();
+        assert_eq!(parked.len(), 3);
+        assert_eq!(parked[&Key::new(false, None, 7)].text, "first");
+        assert_eq!(parked[&Key::new(true, None, 7)].text, "first");
+        assert_eq!(parked[&Key::new(true, None, 9)].text, "second");
+    }
+    #[test]
     fn empty_threads_keep_only_the_row_until_the_draft_is_gone() {
         let drafts = Drafts::default();
         for key in [
-            Key(false, Some("fork".into())),
-            Key(true, Some("web".into())),
-            Key(false, None),
+            Key::new(false, Some("fork".into()), 1),
+            Key::new(true, Some("web".into()), 1),
+            Key::new(false, None, 1),
         ] {
             drafts.0.borrow_mut().insert(
                 key,
@@ -300,7 +359,7 @@ mod tests {
         let drafts = Drafts::default();
         for automatic in [false, true] {
             drafts.0.borrow_mut().insert(
-                Key(false, None),
+                Key::new(false, None, 1),
                 Saved {
                     setup: Some(NewChat {
                         project: String::new(),
@@ -311,20 +370,26 @@ mod tests {
                     ..Saved::default()
                 },
             );
-            assert_eq!(drafts.new_chat_occupied(), !automatic);
+            assert_eq!(drafts.new_chat_occupied(1), !automatic);
+            assert!(!drafts.new_chat_occupied(2));
         }
     }
     #[test]
     fn plan_only_is_not_a_message_badge() {
         let d = Drafts::default();
         d.0.borrow_mut().insert(
-            Key(false, None),
+            Key::new(false, None, 1),
             Saved {
                 plan: true,
                 ..Saved::default()
             },
         );
         assert!(!d.has(false, None));
-        assert!(d.0.borrow_mut().remove(&Key(false, None)).unwrap().plan);
+        assert!(
+            d.0.borrow_mut()
+                .remove(&Key::new(false, None, 1))
+                .unwrap()
+                .plan
+        );
     }
 }

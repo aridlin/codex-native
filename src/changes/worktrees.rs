@@ -113,7 +113,7 @@ impl Client {
             return;
         }
         if self.active.id.is_some() {
-            if self.drafts.new_chat_occupied() {
+            if self.drafts.new_chat_occupied(self.active.tx.page) {
                 self.ui.message("New chat already has a draft or project. Send or clear it before opening a worktree.",true);
                 return;
             }

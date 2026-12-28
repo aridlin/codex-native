@@ -90,6 +90,11 @@ def exercise(app, screen, home, _mock):
     key("Return")
     wait(lambda: requests("turn/start"), "first turn")
     assert requests("thread/start")[0]["sandbox"] == "read-only"
+    turn = requests("turn/start")[0]
+    assert turn["input"][0]["text"] == "a"
+    context = turn["additionalContext"]
+    assert context["codex-native.desktop"]["kind"] == "application"
+    assert "outputs/" in context["codex-native.projectless"]["value"]
 
     for n, draft in enumerate("bcd", 1):
         write = n != 2

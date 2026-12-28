@@ -769,8 +769,10 @@ impl Attachments {
             }
         });
         let weak = Rc::downgrade(&draft);
-        let parent = window.downgrade();
-        button.connect_clicked(move |_| {
+        button.connect_clicked(move |button| {
+            let Some(parent) = button.root().and_downcast::<gtk::ApplicationWindow>() else {
+                return;
+            };
             let Some(d) = weak.upgrade() else {
                 return;
             };
@@ -779,29 +781,25 @@ impl Attachments {
                 .title("Attach files")
                 .accept_label("Attach")
                 .build();
-            dialog.open_multiple(
-                parent.upgrade().as_ref(),
-                None::<&gio::Cancellable>,
-                move |result| {
-                    if d.epoch.get() != epoch {
-                        return;
+            dialog.open_multiple(Some(&parent), None::<&gio::Cancellable>, move |result| {
+                if d.epoch.get() != epoch {
+                    return;
+                }
+                match result {
+                    Ok(model) => d.load(Source::Files(
+                        (0..model.n_items())
+                            .filter_map(|i| model.item(i)?.downcast::<gio::File>().ok())
+                            .collect(),
+                    )),
+                    Err(e)
+                        if e.matches(gtk::DialogError::Dismissed)
+                            || e.matches(gtk::DialogError::Cancelled) => {}
+                    Err(e) => {
+                        d.error.replace(Some(e.to_string()));
+                        d.render();
                     }
-                    match result {
-                        Ok(model) => d.load(Source::Files(
-                            (0..model.n_items())
-                                .filter_map(|i| model.item(i)?.downcast::<gio::File>().ok())
-                                .collect(),
-                        )),
-                        Err(e)
-                            if e.matches(gtk::DialogError::Dismissed)
-                                || e.matches(gtk::DialogError::Cancelled) => {}
-                        Err(e) => {
-                            d.error.replace(Some(e.to_string()));
-                            d.render();
-                        }
-                    }
-                },
-            );
+                }
+            });
         });
         let drop = gtk::DropTarget::new(gdk::FileList::static_type(), gdk::DragAction::COPY);
         drop.set_types(&[
@@ -845,23 +843,7 @@ impl Attachments {
             }
             glib::Propagation::Proceed
         });
-        let parent = window.downgrade();
-        let control = keys.clone();
-        if button.is_mapped() {
-            window.add_controller(control.clone());
-        }
-        button.connect_map(move |_| {
-            if let Some(window) = parent.upgrade()
-                && control.widget().is_none()
-            {
-                window.add_controller(control.clone());
-            }
-        });
-        button.connect_unmap(move |_| {
-            if let Some(widget) = keys.widget() {
-                widget.remove_controller(&keys);
-            }
-        });
+        crate::ui::Page::bind_window_keys(&button, keys);
         // Handle paste on the editor itself. The toplevel can lack active focus
         // while this view still receives Ctrl+V, Shift+Insert or menu paste.
         let weak = Rc::downgrade(&draft);

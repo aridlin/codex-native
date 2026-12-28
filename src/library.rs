@@ -13,7 +13,19 @@ mod filter;
 pub use filter::RecentFilter;
 
 impl Client {
+    pub fn clear_chat_copies(&mut self) {
+        self.inbox.site.clear();
+        self.inbox.live.clear();
+        self.ui.history_search.local_changed();
+        // Wait until dispatch restores the primary page, including requests
+        // made in a detached window. Purge stale messages from every tab.
+        self.tasks.refresh_chat_cache = true;
+    }
     pub fn render_list(&mut self) {
+        if !self.foreground {
+            self.tasks.refresh_recent = true;
+            return;
+        }
         self.ui.section_bar.set_visible(self.inbox.scope.is_some());
         if let Some(scope) = &self.inbox.scope {
             self.ui.section_label.set_text(&scope.name);
@@ -93,6 +105,7 @@ impl Client {
                 row["canMoveFirst"] = json!(true);
             }
             crate::management::row_menu(&line, &when, row, self, &badge);
+            crate::tabs::middle_click(&line, &self.active.tx, self.row_key(row));
             self.ui.list.append(&line);
             self.paint_receipt(index, web, string(&row["id"]));
             let selected = if web {
@@ -223,15 +236,19 @@ impl Client {
         let segments = u.switch.parent().unwrap();
         segments.set_sensitive(idle && !holding && !u.attachments.pending());
         segments.set_tooltip_text(Some("Switch new chat and keep each draft"));
-        u.import.set_sensitive(!self.importing);
+        if self.foreground {
+            u.import.set_sensitive(!self.importing);
+        }
         if !self.web.active {
             return;
         }
         u.attachments.set_sensitive(!sending);
         u.spinner
             .set_visible(self.web.busy || self.web.pending.is_some());
-        u.new.set_sensitive(!holding);
-        u.list.set_sensitive(!holding);
+        if self.foreground {
+            u.new.set_sensitive(!holding);
+            u.list.set_sensitive(!holding);
+        }
         u.older
             .set_visible(self.web.id.as_deref().is_some_and(|id| {
                 self.web
@@ -260,7 +277,16 @@ impl Client {
         }));
         u.web_refresh.set_visible(started);
         u.web_refresh.set_sensitive(available);
-        u.disconnect.set_visible(started);
+        let copies = !self.inbox.site.is_empty() || !self.inbox.live.is_empty();
+        let offline = !started && copies && !self.has_other_chat_connection();
+        u.web_offline.set_visible(started && self.web.signed);
+        u.web_offline.set_sensitive(available);
+        u.disconnect.set_visible(started || offline);
+        u.disconnect.set_tooltip_text(Some(if started {
+            "Disconnect, close the temporary browser and clear session copies"
+        } else {
+            "Clear offline ChatGPT copies from this session"
+        }));
         u.disconnect
             .set_sensitive(!holding || self.web.pending == Some(Action::Connect));
         u.connect.set_visible(!live);
@@ -275,6 +301,8 @@ impl Client {
         u.chat_notice
             .set_text(if matches!(self.web.pending, Some(Action::Window(_))) {
                 "Switching browser…"
+            } else if self.web.pending == Some(Action::Offline) {
+                "Closing browser…"
             } else if sending && !u.attachments.is_empty() {
                 "Uploading to ChatGPT…"
             } else if self.web.busy {
@@ -352,11 +380,7 @@ impl Client {
             Input::Forget => {
                 self.inbox.imported.clear();
                 self.ui.history_search.local_changed();
-                if self.web.active && !self.web.loaded {
-                    self.web.window_end = None;
-                    self.web_render(false);
-                }
-                self.render_list();
+                self.tasks.refresh_chat_cache = true;
                 self.ui
                     .message("Cleared imported history for this session.", false);
             }
@@ -376,14 +400,29 @@ impl Client {
                 }
             }
             Input::Disconnect => {
+                if !self.web.started() && self.has_other_chat_connection() {
+                    return;
+                }
+                let connected = self.web.started();
                 self.web.disconnect();
-                self.inbox.site.clear();
-                self.inbox.live.clear();
-                self.ui.history_search.local_changed();
-                self.web.window_end = None;
-                self.web_render(false);
-                self.render_list();
-                self.ui.message("Disconnected from ChatGPT.", false);
+                self.clear_chat_copies();
+                self.ui.message(
+                    if connected {
+                        "Disconnected from ChatGPT."
+                    } else {
+                        "Cleared offline ChatGPT copies."
+                    },
+                    false,
+                );
+            }
+            Input::Offline
+                if self.web.active
+                    && self.web.started()
+                    && self.web.signed
+                    && self.web.pending.is_none()
+                    && !self.web.busy =>
+            {
+                self.web.run(Action::Offline, "", &tx);
             }
             Input::Window
                 if self.web.active
@@ -397,7 +436,14 @@ impl Client {
                 self.web.run(Action::Window(!self.web.hidden), "", &tx);
             }
             Input::Connect | Input::Refresh => {
+                if !self.web.started() && self.has_other_chat_connection() {
+                    self.ui.message("ChatGPT is connected in another tab. Disconnect there before switching accounts.",true);
+                    return;
+                }
                 let op = if !self.web.started() {
+                    if !self.inbox.site.is_empty() || !self.inbox.live.is_empty() {
+                        self.clear_chat_copies();
+                    }
                     Action::Connect
                 } else if self.web.signed && self.web.id.is_some() {
                     Action::Open
@@ -604,6 +650,15 @@ impl Client {
                 self.web.loaded = false;
             }
             self.ui.message(string(&r["error"]), true);
+            return;
+        }
+        if op == Action::Offline {
+            self.web.disconnect();
+            self.tasks.refresh_chat_cache = true;
+            self.ui.message(
+                "Offline · Loaded chats stay in memory. Reconnect to send or refresh.",
+                false,
+            );
             return;
         }
         if op == Action::Connect {
