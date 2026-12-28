@@ -1,7 +1,7 @@
 //! Transcript attachments. A missing working directory is a hard boundary:
 //! imported or web conversations can never cause a local file lookup.
 use super::{inline, items, selectable, string};
-use crate::{Event, Sender, emit};
+use crate::{Event, Sender, emit, preview::image_format};
 use gtk::{gdk, gio, glib, prelude::*};
 use serde_json::Value;
 use std::cell::{Cell, RefCell};
@@ -273,22 +273,6 @@ fn image_data(encoded: &str) -> Option<Vec<u8>> {
     (bytes.len() <= MAX_BYTES).then_some(bytes)
 }
 
-fn image_format(data: &[u8]) -> Option<&'static str> {
-    // Whitelist raster decoders. SVG and arbitrary document loaders are excluded.
-    let format = if data.starts_with(b"\x89PNG\r\n\x1a\n") {
-        "png"
-    } else if data.starts_with(&[255, 216, 255]) {
-        "jpeg"
-    } else if data.starts_with(b"GIF89a") || data.starts_with(b"GIF87a") {
-        "gif"
-    } else if data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP") {
-        "webp"
-    } else {
-        return None;
-    };
-    Some(format)
-}
-
 fn decode(data: &[u8], small: bool) -> Option<Pixels> {
     let loader = gtk::gdk_pixbuf::PixbufLoader::with_type(image_format(data)?).ok()?;
     let rejected = Rc::new(Cell::new(false));
@@ -340,8 +324,10 @@ fn raster(
     path: Option<PathBuf>,
     data: Option<String>,
     small: bool,
-    slot: Option<artifacts::Slot>,
+    slot: artifacts::Slot,
+    tx: Option<Sender>,
 ) {
+    let target = path.clone();
     let weak = holder.downgrade();
     glib::MainContext::default().spawn_local(async move {
         if weak.upgrade().is_none() {
@@ -379,7 +365,7 @@ fn raster(
             holder.append(&hint("Inline image unavailable"));
             return;
         };
-        if let (Some(slot), Some(bytes)) = (slot, original) {
+        if let Some(bytes) = original {
             slot.image(bytes);
         }
         let height = p.height;
@@ -391,7 +377,32 @@ fn raster(
         } else {
             gtk::Align::Start
         });
-        bounded_widget(&holder, &image, height.min(if small { 140 } else { 320 }));
+        let height = height.min(if small { 140 } else { 320 });
+        if let Some(tx) = tx {
+            let button = gtk::Button::new();
+            button.set_halign(image.halign());
+            button.set_child(Some(&image));
+            button.add_css_class("preview-image");
+            button.set_cursor_from_name(Some("zoom-in"));
+            button.set_tooltip_text(Some("Open image in Preview"));
+            button.connect_clicked(move |button| {
+                if let Some(event) = slot
+                    .embedded()
+                    .or_else(|| target.clone().map(Event::Preview))
+                {
+                    emit(&tx, event);
+                } else if let Some(parent) = button.root().and_downcast::<gtk::Window>() {
+                    gtk::AlertDialog::builder()
+                        .message("Original image no longer in memory")
+                        .detail("Reopen this chat to reload recently attached images.")
+                        .build()
+                        .show(Some(&parent));
+                }
+            });
+            bounded_widget(&holder, &button, height);
+        } else {
+            bounded_widget(&holder, &image, height);
+        }
     });
 }
 
@@ -593,18 +604,24 @@ impl Context {
         line.append(&gtk::Label::new(Some("Preview  ›")));
         button.set_child(Some(&line));
         let target = path.clone();
+        let source = slot.clone();
         button.connect_clicked(move |b| {
             if matches!(kind(&target), Kind::Audio | Kind::Video)
                 && let Some(parent) = b.root().and_downcast::<gtk::Window>()
             {
                 playback_window(&parent, &target);
             } else {
-                emit(&tx, Event::Preview(target.clone()));
+                emit(
+                    &tx,
+                    source
+                        .embedded()
+                        .unwrap_or_else(|| Event::Preview(target.clone())),
+                );
             }
         });
         card.append(&button);
         match kind(&path) {
-            Kind::Image => raster(&card, Some(path), fallback, small, Some(slot)),
+            Kind::Image => raster(&card, Some(path), fallback, small, slot, self.tx.clone()),
             Kind::Audio => player(&card, path, false, false),
             Kind::Video => player(&card, path, true, false),
             Kind::File => {}
@@ -618,7 +635,14 @@ impl Context {
             return;
         }
         let box_ = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        raster(&box_, None, Some(encoded.to_owned()), small, Some(slot));
+        raster(
+            &box_,
+            None,
+            Some(encoded.to_owned()),
+            small,
+            slot,
+            self.tx.clone(),
+        );
         rows.append(&box_);
     }
     fn saved(&self, rows: &gtk::Box, id: &str, index: u32, small: bool) {

@@ -1,4 +1,5 @@
 pub(crate) mod inline;
+mod jump;
 #[path = "media.rs"]
 mod media;
 pub(crate) use media::thumbnail;
@@ -118,7 +119,8 @@ fn bubble(text: &str, files: &[String], edit: Option<gtk::Button>) -> gtk::Box {
     }
     let background = gtk::DrawingArea::new();
     background.set_can_target(false);
-    background.set_draw_func(|_, c, width, height| {
+    background.set_draw_func(|area, c, width, height| {
+        let highlighted = area.has_css_class("jump-target");
         let (w, h) = (width as f64, height as f64);
         c.set_antialias(gtk::cairo::Antialias::None);
         c.move_to(0.5, 0.5);
@@ -130,8 +132,13 @@ fn bubble(text: &str, files: &[String], edit: Option<gtk::Button>) -> gtk::Box {
         c.close_path();
         c.set_source_rgb(0.063, 0.259, 0.157);
         let _ = c.fill_preserve();
-        c.set_source_rgb(0.161, 0.471, 0.271);
-        c.set_line_width(1.);
+        if highlighted {
+            c.set_source_rgb(1., 0.824, 0.451);
+            c.set_line_width(3.);
+        } else {
+            c.set_source_rgb(0.161, 0.471, 0.271);
+            c.set_line_width(1.);
+        }
         let _ = c.stroke();
         c.set_source_rgb(0.525, 0.933, 0.463);
         c.rectangle(w - 3., h - 15., 3., 15.);
@@ -411,6 +418,7 @@ impl Reply {
 
 pub struct Transcript {
     rows: gtk::Box,
+    navigator: jump::Navigator,
     media: media::Context,
     thread: Option<String>,
     first_prompt: bool,
@@ -444,6 +452,7 @@ impl Transcript {
     }
     fn page(rows: gtk::Box) -> Self {
         Self {
+            navigator: jump::Navigator::new(&rows),
             rows,
             media: media::Context::default(),
             thread: None,
@@ -569,6 +578,7 @@ impl Transcript {
         }
     }
     pub fn reset(&mut self) {
+        self.navigator.close();
         self.media.clear();
         self.thread = None;
         self.first_prompt = false;

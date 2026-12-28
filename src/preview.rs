@@ -1,7 +1,9 @@
 //! Local read-only preview and a separate, unsaved text canvas. No document is
 //! executed. All converters consume an open file descriptor, never a shell or
 //! a filename interpreted as a command, URL, wildcard or archive destination.
+mod image;
 mod pdf;
+pub(crate) use image::image_format;
 mod search;
 use crate::{explorer, patch, press, ui};
 use gtk::{
@@ -24,7 +26,8 @@ const TEXT_MAX: usize = 512 * 1024;
 const MB: usize = 1024 * 1024;
 enum Page {
     Text(String, String),
-    Picture(Vec<u8>, u32),
+    Pdf(Vec<u8>, u32),
+    Image(image::Raster),
 }
 
 fn bounded(mut input: impl Read, limit: usize) -> Result<Vec<u8>, String> {
@@ -42,6 +45,15 @@ fn bounded(mut input: impl Read, limit: usize) -> Result<Vec<u8>, String> {
 
 fn run(file: &mut File, program: &str, args: &[&str], limit: usize) -> Result<Vec<u8>, String> {
     file.rewind().map_err(|e| e.to_string())?;
+    convert(
+        Stdio::from(file.try_clone().map_err(|e| e.to_string())?),
+        program,
+        args,
+        limit,
+    )
+}
+
+fn convert(input: Stdio, program: &str, args: &[&str], limit: usize) -> Result<Vec<u8>, String> {
     let mut proc = Command::new("/usr/bin/timeout")
         .current_dir("/")
         .env_clear()
@@ -62,7 +74,7 @@ fn run(file: &mut File, program: &str, args: &[&str], limit: usize) -> Result<Ve
             program,
         ])
         .args(args)
-        .stdin(Stdio::from(file.try_clone().map_err(|e| e.to_string())?))
+        .stdin(input)
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
@@ -201,7 +213,7 @@ fn load(path: &Path, page: u32, workspace: Option<explorer::Selection>) -> Resul
             ],
             12 * MB,
         )?;
-        return Ok(Page::Picture(data, count));
+        return Ok(Page::Pdf(data, count));
     }
     if sig.starts_with(b"PK\x03\x04") {
         let part = match ext.as_str() {
@@ -218,45 +230,9 @@ fn load(path: &Path, page: u32, workspace: Option<explorer::Selection>) -> Resul
         )?;
         return Ok(Page::Text(office_text(&xml)?, "Document text".into()));
     }
-    let decoder = if sig.starts_with(b"\x89PNG\r\n\x1a\n") {
-        Some("png:-[0]")
-    } else if sig.starts_with(&[255, 216, 255]) {
-        Some("jpeg:-[0]")
-    } else if sig.starts_with(b"GIF87a") || sig.starts_with(b"GIF89a") {
-        Some("gif:-[0]")
-    } else if sig.starts_with(b"RIFF") && &sig[8..12] == b"WEBP" {
-        Some("webp:-[0]")
-    } else {
-        None
-    };
-    if let Some(decoder) = decoder {
-        let data = run(
-            &mut file,
-            "/usr/bin/magick",
-            &[
-                "-limit",
-                "memory",
-                "96MiB",
-                "-limit",
-                "map",
-                "128MiB",
-                "-limit",
-                "disk",
-                "0",
-                "-limit",
-                "thread",
-                "1",
-                decoder,
-                "-auto-orient",
-                "-thumbnail",
-                "1440x1440>",
-                "-depth",
-                "8",
-                "png:-",
-            ],
-            12 * MB,
-        )?;
-        return Ok(Page::Picture(data, 0));
+    if let Some(format) = image_format(&sig) {
+        file.rewind().map_err(|e| e.to_string())?;
+        return image::decode(file.into(), format).map(Page::Image);
     }
     file.rewind().map_err(|e| e.to_string())?;
     let raw = bounded(file, TEXT_MAX)?;
@@ -297,7 +273,6 @@ struct State {
     status_row: gtk::Box,
     editor: gtk::TextView,
     search: search::Search,
-    picture: gtk::Picture,
     scroll: gtk::ScrolledWindow,
     toolbar: gtk::Box,
     review: gtk::Box,
@@ -309,7 +284,6 @@ struct State {
     save: gtk::Button,
     copy: gtk::Button,
     pdf: pdf::Viewer,
-    zoom: gtk::ToggleButton,
     edit: gtk::Button,
     external: gtk::Button,
     file: RefCell<Option<PathBuf>>,
@@ -381,9 +355,6 @@ impl Preview {
         editor.buffer().set_max_undo_levels(120);
         let search = search::Search::new(&editor);
         root.append(&search.bar);
-        let picture = gtk::Picture::new();
-        picture.set_can_shrink(true);
-        picture.set_content_fit(gtk::ContentFit::Contain);
         root.append(&scroll);
         let info = ui::short("");
         info.add_css_class("minor");
@@ -394,11 +365,6 @@ impl Preview {
         let pdf = pdf::Viewer::new();
         line.append(&pdf.pages);
         toolbar.append(&pdf.tools);
-        let zoom = gtk::ToggleButton::new();
-        zoom.add_css_class("image-button");
-        zoom.set_child(Some(&crate::icons::icon("zoom-in-symbolic")));
-        zoom.set_tooltip_text(Some("Toggle full resolution"));
-        toolbar.append(&zoom);
         let undo = icon("edit-undo-symbolic", "Undo · Ctrl Z");
         let redo = icon("edit-redo-symbolic", "Redo · Ctrl Shift Z");
         let save = action("SAVE AS");
@@ -424,7 +390,6 @@ impl Preview {
             status_row: line,
             editor,
             search,
-            picture,
             scroll,
             toolbar,
             review,
@@ -436,7 +401,6 @@ impl Preview {
             save,
             copy,
             pdf,
-            zoom,
             edit,
             external,
             file: RefCell::default(),
@@ -497,12 +461,6 @@ impl Preview {
                     }
                 },
             );
-        });
-        let weak = Rc::downgrade(&s);
-        s.zoom.connect_toggled(move |z| {
-            if let Some(s) = weak.upgrade() {
-                s.picture.set_can_shrink(!z.is_active());
-            }
         });
         let buffer = s.editor.buffer();
         let weak = Rc::downgrade(&s);
@@ -592,6 +550,22 @@ impl Preview {
             s.clear_browser();
             s.file.replace(Some(path));
             s.render(None, line);
+        });
+    }
+    pub fn image(&self, name: String, data: std::sync::Arc<[u8]>) {
+        let ticket = self.0.workspace_id.get();
+        self.0.guard(move |s| {
+            if s.workspace_id.get() != ticket {
+                return;
+            }
+            s.clear_browser();
+            s.file.take();
+            let epoch = s.prepare(&name, false);
+            s.external.set_visible(false);
+            s.editor.grab_focus();
+            s.load_page(epoch, None, 0, true, move || {
+                image::embedded(data).map(Page::Image)
+            });
         });
     }
     pub fn canvas(&self, language: String, text: String) {
@@ -765,9 +739,6 @@ impl State {
             .set_text(if canvas { "CANVAS" } else { "PREVIEW" });
         self.name.set_text(name);
         self.name.set_tooltip_text(Some(name));
-        self.picture.set_paintable(gdk::Paintable::NONE);
-        self.zoom.set_active(false);
-        self.zoom.set_visible(false);
         self.pdf.clear();
         for b in [&self.edit, &self.copy] {
             b.set_visible(false);
@@ -823,9 +794,21 @@ impl State {
         let scoped = selection.is_some();
         self.external.set_visible(!scoped);
         self.name.set_tooltip_text(Some(&path.to_string_lossy()));
+        self.load_page(epoch, turn_page, line, scoped, move || {
+            load(&path, page, selection)
+        });
+    }
+    fn load_page(
+        self: &Pane,
+        epoch: u64,
+        turn_page: Option<u32>,
+        line: usize,
+        scoped: bool,
+        worker: impl FnOnce() -> Result<Page, String> + Send + 'static,
+    ) {
         let weak = Rc::downgrade(self);
         glib::MainContext::default().spawn_local(async move {
-            let result = gio::spawn_blocking(move || load(&path, page, selection))
+            let result = gio::spawn_blocking(worker)
                 .await
                 .unwrap_or_else(|_| Err("Preview worker stopped.".into()));
             let Some(s) = weak.upgrade().filter(|s| s.epoch.get() == epoch) else {
@@ -836,8 +819,8 @@ impl State {
             }
             match result {
                 Err(e) => s.status(&e),
-                Ok(Page::Picture(data, count)) if count > 0 => {
-                    if let Err(message) = pdf::show(&s, data, page, count) {
+                Ok(Page::Pdf(data, count)) => {
+                    if let Err(message) = pdf::show(&s, data, turn_page.unwrap_or(1), count) {
                         s.status(message);
                     }
                 }
@@ -854,15 +837,9 @@ impl State {
                     s.copy.set_visible(true);
                     s.edit.set_visible(!scoped);
                 }
-                Ok(Page::Picture(data, _)) => {
-                    match gdk::Texture::from_bytes(&glib::Bytes::from_owned(data)) {
-                        Ok(image) => {
-                            s.picture.set_paintable(Some(&image));
-                            s.scroll.set_child(Some(&s.picture));
-                            s.zoom.set_visible(true);
-                            s.status("Image · select + to magnify");
-                        }
-                        Err(_) => s.status("Could not display this image."),
+                Ok(Page::Image(data)) => {
+                    if let Err(message) = pdf::show_image(&s, data) {
+                        s.status(message);
                     }
                 }
             }

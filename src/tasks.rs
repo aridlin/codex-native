@@ -193,10 +193,12 @@ impl Client {
         self.active.git_changes.reset();
         self.active.agents.reset();
         self.active.memory.reset();
+        self.active.flow.close_manager();
         self.active.tools.reset();
         self.retire_requests(page);
     }
     pub fn change_account(&mut self) {
+        self.board.close();
         self.export.reset();
         self.sections.reset();
         self.ui.history_search.reset();
@@ -252,7 +254,7 @@ impl Client {
 
     // Handling an event for a hidden turn never remounts widgets or changes
     // the selected conversation, ChatGPT browser, or foreground usage rail.
-    fn with_hidden(&mut self, key: u64, f: impl FnOnce(&mut Client)) {
+    pub(crate) fn with_hidden(&mut self, key: u64, f: impl FnOnce(&mut Client)) {
         let Some(mut slot) = self.tasks.pages.remove(&key) else {
             return;
         };
@@ -424,6 +426,7 @@ impl Client {
         self.active.git_changes.reset();
         self.active.agents.reset();
         self.active.memory.reset();
+        self.active.flow.close_manager();
         self.active.tools.reset();
         self.ui.preview.leave_workspace();
         self.ui.suggestions.reset();
@@ -460,6 +463,7 @@ impl Client {
         }
     }
     pub fn navigate(&mut self, row: Option<Value>) {
+        self.board.close();
         if !self.can_navigate() {
             self.reselect();
             return;
@@ -571,6 +575,7 @@ impl Client {
         }
     }
     pub fn reveal(&mut self, web: bool, id: &str, query: Option<String>) {
+        self.board.close();
         if !self.can_navigate() {
             self.tasks.reveal_pending = Some((web, id.into(), query));
             return;
@@ -713,6 +718,7 @@ impl Client {
                 })
                 .count();
         self.ui.switcher.sync(menu, running, drafts);
+        self.refresh_board();
         for (row, badge) in self.chats.iter().zip(&self.tasks.badges) {
             let web = inbox::web(row);
             let id = string(&row["id"]);

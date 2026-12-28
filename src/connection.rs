@@ -129,12 +129,14 @@ impl Client {
         self.active.git_changes.reset();
         self.active.agents.reset();
         self.active.memory.reset();
+        self.active.flow.close_manager();
         self.active.tools.reset();
         self.active.reviews.clear();
         self.active.retrying = None;
         self.finish();
     }
     pub fn disconnected(&mut self, reason: &str) {
+        self.board.close();
         self.children = Default::default();
         self.export.reset();
         self.sections.reset();

@@ -344,6 +344,9 @@ impl Ui {
                 "Drafts  ·  Ctrl Shift D",
                 (|| Event::Drafts) as fn() -> Event,
             ),
+            ("Tasks  ·  Ctrl Shift K", || {
+                Event::Board(crate::board::Action::Open)
+            }),
             ("Sections  ·  Ctrl Shift O", || {
                 Event::Sections(crate::sections::Action::Open)
             }),
@@ -560,6 +563,15 @@ impl Ui {
                     }
                     gdk::Key::G if mods.contains(gdk::ModifierType::SHIFT_MASK) => {
                         emit(&keys, Event::Goal(crate::goal::Action::Open))
+                    }
+                    gdk::Key::K if mods.contains(gdk::ModifierType::SHIFT_MASK) => {
+                        emit(&keys, Event::Board(crate::board::Action::Open))
+                    }
+                    gdk::Key::Q if mods.contains(gdk::ModifierType::SHIFT_MASK) => {
+                        emit(&keys, Event::Flow(crate::flow::Action::Open))
+                    }
+                    gdk::Key::N if mods.contains(gdk::ModifierType::SHIFT_MASK) => {
+                        emit(&keys, Event::Jump)
                     }
                     gdk::Key::B if mods.contains(gdk::ModifierType::SHIFT_MASK) => {
                         emit(&keys, Event::Agents(crate::agents::Action::Open))

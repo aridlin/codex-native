@@ -2,6 +2,7 @@
 //! own queue even after failures, before the client can apply usage limits.
 //! Keep these jobs in this window. Start via the normal checked turn/start
 //! path or explicitly steer one job into the current local turn.
+mod manager;
 use crate::{
     Client, Event, Phase, Request, Sender, commands, emit,
     press::{self, Style},
@@ -13,6 +14,8 @@ use serde_json::{Value, json};
 use std::{cell::RefCell, collections::HashMap, os::unix::fs::MetadataExt, path::Path, rc::Rc};
 
 pub enum Action {
+    Open,
+    Manage(u64, manager::Intent),
     Steer,
     Queue,
     Previous,
@@ -71,9 +74,13 @@ impl Controls {
         let strip = gtk::Box::new(Horizontal, 3);
         strip.add_css_class("reviews");
         let counter = ui::label("", "section");
-        counter.set_tooltip_text(Some(
-            "Queued messages stay in this window. Stop or a usage limit pauses them.",
-        ));
+        counter.set_tooltip_text(Some("Manage the queue  ·  Ctrl+Shift+Q"));
+        counter.set_cursor_from_name(Some("pointer"));
+        let open = gtk::GestureClick::new();
+        open.set_button(1);
+        let t = tx.clone();
+        open.connect_released(move |_, _, _, _| emit(&t, Event::Flow(Action::Open)));
+        counter.add_controller(open);
         strip.append(&counter);
         let icon = |name, hint, act| button(tx, crate::icons::button(name), hint, act);
         let previous = icon(
@@ -324,6 +331,7 @@ impl Queue {
 #[derive(Default)]
 pub struct State {
     queues: HashMap<String, Queue>,
+    manager: Option<manager::Panel>,
     armed: Option<String>,
     pub launch: Option<u64>,
     pending: Option<Pending>,
@@ -331,6 +339,26 @@ pub struct State {
     editing: Option<u64>,
 }
 impl State {
+    pub fn count(&self, thread: &str) -> usize {
+        self.queue(thread).map_or(0, |q| q.jobs.len())
+    }
+    pub fn armed(&self, thread: &str) -> bool {
+        self.armed.as_deref() == Some(thread) && self.queued(thread)
+    }
+    pub fn close_manager(&mut self) {
+        if self.manager.take().is_some() {
+            self.editing = None;
+        }
+    }
+    fn enqueue(&mut self, thread: String, draft: Draft) {
+        let q = self.queues.entry(thread.clone()).or_default();
+        // Adding to a paused queue never unpauses the older jobs.
+        if q.jobs.is_empty() {
+            self.armed = Some(thread);
+        }
+        q.jobs.push(draft);
+        q.index = q.jobs.len() - 1;
+    }
     pub fn queued(&self, id: &str) -> bool {
         self.queue(id).is_some()
     }
@@ -390,7 +418,7 @@ impl State {
 const FULL: &str = "The window’s queue is full (128 MiB). Remove a queued message to free space.";
 const CHANGED: &str =
     "Queued attachment changed or disappeared. Remove the message and attach the file again.";
-fn edit(parent: &gtk::ApplicationWindow, tx: &Sender, draft: &Draft) {
+fn edit(parent: &impl IsA<gtk::Window>, tx: &Sender, draft: &Draft) {
     let w = gtk::Window::builder()
         .transient_for(parent)
         .destroy_with_parent(true)
@@ -509,6 +537,9 @@ impl Client {
             && (!self.ui.attachments.is_empty() || !content(&self.ui.prompt).trim().is_empty())
     }
     pub fn flow_sync(&self) {
+        if let Some(panel) = &self.active.flow.manager {
+            panel.sync(self);
+        }
         let u = &self.ui;
         let bar = &u.flow;
         bar.target.take();
@@ -531,7 +562,7 @@ impl Client {
         };
         let i = q.index;
         let count = q.jobs.len();
-        let running = self.active.flow.armed.as_deref() == Some(id) && !self.blocked();
+        let running = self.active.flow.armed(id) && !self.blocked();
         let steering = self.active.flow.queued_steer.is_some();
         let state = if steering {
             "SENDING"
@@ -572,6 +603,11 @@ impl Client {
         bar.strip.set_visible(true);
     }
     pub fn flow_action(&mut self, action: Action) {
+        match action {
+            Action::Open => return self.open_queue(),
+            Action::Manage(generation, intent) => return self.manage_queue(generation, intent),
+            _ => {}
+        }
         if let Action::SteeringExpired(token) = action {
             self.settle_queued_steer(token, None);
             return;
@@ -645,7 +681,11 @@ impl Client {
             Action::Edit => {
                 let draft = &q.jobs[q.index];
                 self.active.flow.editing = Some(draft.id);
-                edit(&self.ui.window, &self.active.tx, draft);
+                if let Some(panel) = &self.active.flow.manager {
+                    edit(&panel.window, &self.active.tx, draft);
+                } else {
+                    edit(&self.ui.window, &self.active.tx, draft);
+                }
             }
             Action::Start => {
                 let key = q.jobs[q.index].id;
@@ -742,16 +782,18 @@ impl Client {
                 self.ui.message(FULL, true);
                 return;
             }
-            let q = self.active.flow.queues.entry(thread.clone()).or_default();
-            if q.jobs.is_empty() {
-                self.active.flow.armed = Some(thread);
-            }
-            q.jobs.push(draft);
-            q.index = q.jobs.len() - 1;
+            self.active.flow.enqueue(thread.clone(), draft);
             self.ui.attachments.clear();
             self.ui.prompt.buffer().set_text("");
             self.ui.prompt.grab_focus();
-            self.ui.message("Queued in this window", false);
+            self.ui.message(
+                if self.active.flow.armed(&thread) {
+                    "Queued in this window"
+                } else {
+                    "Added to paused queue  ·  Ctrl+Shift+Q to manage"
+                },
+                false,
+            );
         } else {
             let mut args = server::steer(&thread, &turn, "");
             args["input"] = draft.input();
@@ -1051,6 +1093,36 @@ mod tests {
             job: 2,
         });
         s
+    }
+
+    #[test]
+    fn appending_to_a_paused_queue_never_rearms_it() {
+        let mut s = State::default();
+        s.enqueue("a".into(), draft(1));
+        assert!(s.armed("a"));
+        s.pause();
+        s.enqueue("a".into(), draft(2));
+        assert_eq!(s.count("a"), 2);
+        assert!(!s.armed("a"));
+        assert_eq!(s.count("b"), 0);
+        assert!(!s.armed("b"));
+        s.enqueue("b".into(), draft(3));
+        assert!(s.armed("b"));
+        assert!(!s.armed("a"));
+        s.finish();
+        s.enqueue("b".into(), draft(4));
+        assert_eq!(s.count("b"), 2);
+        assert!(!s.armed("b"));
+    }
+
+    #[test]
+    fn unconfirmed_steer_stays_paused_after_another_job_is_added() {
+        let mut s = steering();
+        assert!(matches!(s.settle(42, None), Some(Err(()))));
+        s.enqueue("a".into(), draft(4));
+        assert!(!s.armed("a"));
+        assert_eq!(s.count("a"), 4);
+        assert_eq!(s.queue("a").unwrap().jobs[1].id, 2);
     }
 
     #[test]

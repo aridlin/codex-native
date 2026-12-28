@@ -170,3 +170,37 @@ label.web-address {
 .chat-files .file-row .press-icon {color:#86ee76;}
 .chat-files .file-row:hover {background:#0b321f;}
 .chat-files .file-row .action {font-size:12px;}
+
+entry.jump-search {
+    padding: 3px 12px;
+}
+entry.jump-search placeholder {
+    opacity: 1;
+    color: #abcbab;
+}
+label.jump-count {
+    background: #031c10;
+    padding: 4px 8px;
+}
+listview.prompt-index {
+    color: #f4f1d9;
+    background: #041d12;
+}
+listview.prompt-index row {
+    padding: 9px 12px;
+    border-bottom: 1px solid #164d32;
+    color: #f4f1d9;
+}
+listview.prompt-index row label.prompt-number {
+    font-weight: bold;
+    color: #86ee76;
+}
+listview.prompt-index row:hover {
+    background: #104228;
+}
+listview.prompt-index row:selected {
+    background: #86ee76;
+}
+listview.prompt-index row:selected label {
+    color: #031c10;
+}

@@ -106,6 +106,7 @@ pub(super) struct Files {
     index: Rc<RefCell<Index>>,
     page: u64,
 }
+#[derive(Clone)]
 pub(super) struct Slot {
     index: Weak<RefCell<Index>>,
     key: Key,
@@ -115,6 +116,17 @@ fn safe(s: &str) -> bool {
     !s.chars().any(|c|c.is_control() || matches!(c,'\u{061c}'|'\u{200e}'..='\u{200f}'|'\u{2028}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
 }
 impl Slot {
+    // Resolve bytes only on click. Retaining them on every thumbnail would
+    // defeat the transcript's 40 MiB eviction policy.
+    pub fn embedded(&self) -> Option<Event> {
+        let index = self.index.upgrade()?;
+        let index = index.borrow();
+        let entry = index.items.get(&self.key)?;
+        match &entry.source {
+            Source::Embedded(data) => Some(Event::PreviewImage(entry.name.clone(), data.clone())),
+            Source::Local(_) => None,
+        }
+    }
     pub fn path(&self, path: &Path, caption: &str) {
         let Some(index) = self.index.upgrade() else {
             return;
@@ -142,7 +154,7 @@ impl Slot {
     }
     // A worker can finish after a conversation was reset or after an older
     // history page arrived. Preserve the position assigned before decoding.
-    pub fn image(self, data: Vec<u8>) {
+    pub fn image(&self, data: Vec<u8>) {
         let (Some(index), Some(ext)) = (self.index.upgrade(), image_format(&data)) else {
             return;
         };
@@ -466,32 +478,17 @@ fn row(
             let data = data.clone();
             let title = e.name.clone();
             open.set_tooltip_text(Some("Preview embedded image"));
-            open.connect_clicked(move |_| {
-                if let Some(parent) = weak.upgrade() {
-                    let window = gtk::Window::builder()
-                        .title(&title)
-                        .transient_for(&parent)
-                        .modal(true)
-                        .destroy_with_parent(true)
-                        .default_width(650)
-                        .default_height(440)
-                        .build();
-                    escape(&window);
-                    let picture = gtk::Picture::new();
-                    picture.set_content_fit(gtk::ContentFit::Contain);
-                    window.set_child(Some(&picture));
-                    let bytes = data.clone();
-                    let pic = picture.downgrade();
-                    glib::MainContext::default().spawn_local(async move {
-                        let decoded =
-                            gio::spawn_blocking(move || super::decode(&bytes, false)).await;
-                        if let (Ok(Some(p)), Some(pic)) = (decoded, pic.upgrade()) {
-                            pic.set_paintable(Some(&super::texture(p)));
-                        }
-                    });
-                    window.present();
-                }
-            });
+            if let Some(tx) = tx {
+                let tx = tx.clone();
+                open.connect_clicked(move |_| {
+                    if let Some(parent) = weak.upgrade() {
+                        parent.close();
+                        emit(&tx, Event::PreviewImage(title.clone(), data.clone()));
+                    }
+                });
+            } else {
+                open.set_sensitive(false);
+            }
         }
     }
     let save = gtk::Button::new();

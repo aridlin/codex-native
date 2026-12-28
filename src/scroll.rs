@@ -13,6 +13,7 @@ struct State {
     previous_end: Cell<f64>,
     restore: Cell<Option<(f64, f64)>>,
 }
+#[derive(Clone)]
 pub struct Follow(Rc<State>);
 fn end(a: &gtk::Adjustment) -> f64 {
     (a.upper() - a.page_size()).max(a.lower())
@@ -110,6 +111,26 @@ impl Follow {
     pub fn seek(&self) {
         self.0.restore.set(None);
         self.0.following.set(false);
+    }
+    pub fn jump(&self, history: &gtk::ScrolledWindow, row: &gtk::Widget) {
+        // Locate the message against the unscrolled document. Its offset may
+        // have changed since the picker opened (older pages, media, reflow).
+        let Some(document) = history
+            .child()
+            .and_downcast::<gtk::Viewport>()
+            .and_then(|v| v.child())
+        else {
+            return;
+        };
+        let Some(origin) = row.compute_point(&document, &gtk::graphene::Point::new(0., 0.)) else {
+            return;
+        };
+        self.seek();
+        let a = history.vadjustment();
+        let limit = end(&a);
+        let top = f64::from(origin.y()) - (a.page_size() * 0.1).round();
+        a.set_value(top.clamp(a.lower(), limit));
+        self.0.following.set(at_end(limit, a.value()));
     }
     pub fn bottom(&self, history: &gtk::ScrolledWindow) {
         self.0.restore.set(None);

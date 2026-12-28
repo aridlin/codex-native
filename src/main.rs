@@ -2,6 +2,7 @@ mod activity;
 mod agents;
 mod alerts;
 mod app_icon;
+mod board;
 mod changes;
 mod chat_memory;
 mod code_review;
@@ -94,6 +95,9 @@ enum Event {
     Catalog(u64, Result<Vec<Value>, String>),
     Imported(u64, Result<Vec<Value>, String>),
     Preview(PathBuf),
+    PreviewImage(String, std::sync::Arc<[u8]>),
+    Board(board::Action),
+    Jump,
     PreviewLine(PathBuf, u32),
     CodeReview(code_review::Action),
     Diff(String),
@@ -180,6 +184,7 @@ fn emit(tx: &Sender, e: Event) {
             | Event::Review(..)
             | Event::BrowserDone(..)
             | Event::ReadImage(..)
+            | Event::PreviewImage(..)
             | Event::BudgetExpired(_)
             | Event::Flow(_)
             | Event::Model
@@ -333,6 +338,7 @@ impl Conversation {
 struct Client {
     active: Conversation,
     tasks: tasks::Tasks,
+    board: board::State,
     drafts: drafts::Drafts,
     export: export::State,
     sections: sections::State,
@@ -380,6 +386,7 @@ impl Client {
             export: Default::default(),
             sections: Default::default(),
             tasks: Default::default(),
+            board: Default::default(),
             ui,
             prefs,
             server: Server::default(),
@@ -558,6 +565,7 @@ impl Client {
         self.active.git_changes.reset();
         self.active.agents.reset();
         self.active.memory.reset();
+        self.active.flow.close_manager();
         self.active.tools.reset();
         self.active.picker.reset();
         self.ui.recall.reset();
@@ -701,6 +709,14 @@ impl Client {
             Command::Skills => {
                 self.ui.prompt.grab_focus();
                 self.ui.prompt.buffer().set_text("$");
+            }
+            Command::Queue | Command::Tasks | Command::Jump => {
+                self.ui.prompt.buffer().set_text("");
+                match cmd {
+                    Command::Queue => self.flow_action(flow::Action::Open),
+                    Command::Jump => self.open_jump(),
+                    _ => self.board_action(board::Action::Open),
+                }
             }
             Command::Changes => {
                 self.ui.prompt.buffer().set_text("");
@@ -1250,6 +1266,13 @@ impl Client {
                     self.ui.attachments.workspace(selection);
                 }
             }
+            Event::Board(action) => self.board_action(action),
+            Event::Jump => self.open_jump(),
+            Event::PreviewImage(name, bytes) => {
+                if self.foreground {
+                    self.ui.preview.image(name, bytes);
+                }
+            }
             Event::Preview(path) => self.ui.preview.open(path),
             Event::PreviewLine(path, line) => self.ui.preview.open_line(path, line as usize),
             Event::Diff(text) if self.foreground => self.ui.preview.diff(text),
@@ -1433,7 +1456,10 @@ impl Client {
                     && self.ready
                     && !self.web.active
                     && let Some(
-                        cmd @ (Command::Terminals
+                        cmd @ (Command::Queue
+                        | Command::Tasks
+                        | Command::Jump
+                        | Command::Terminals
                         | Command::Changes
                         | Command::Memory
                         | Command::Agents

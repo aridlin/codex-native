@@ -35,6 +35,9 @@ Click the green project strip before sending to work in a particular folder. Use
 | --- | --- |
 | New chat | Ctrl N |
 | Cycle through open Codex tasks | Ctrl Tab or Ctrl Shift Tab |
+| See which chats need attention | Ctrl Shift K or `/tasks` |
+| Manage queued follow-ups | Ctrl Shift Q or `/queue` |
+| Jump to one of your messages | Ctrl Shift N or `/jump` |
 | Choose a model and reasoning level | Ctrl Shift I or `/model` |
 | Find an unsent draft | Ctrl Shift D or `/drafts` |
 | Filter or organize Codex chats | Ctrl Shift O or `/sections` |
@@ -81,9 +84,19 @@ While a local task is running, choose **Model → Apply to turn**. You can also 
 
 ## Managing work
 
-Start a task, press **Ctrl N**, and send another request while the first one runs. Both Codex chats use the same local server. Each keeps its own answers, approval requests, queue, browser and limits. **Stop** targets the chat you are looking at. The window asks before quitting with unfinished work.
+Start a task, press **Ctrl N**, and send another request while the first one runs. Both Codex chats use the same local server. Each keeps its own answers, approval requests, queue, browser and limits. The composer’s **Stop** targets the current chat. The window asks before quitting with unfinished work.
 
 ![Two running tasks with a third completed chat marked orange](screenshots/tasks.png)
+
+Open **Tasks** with **Ctrl Shift K**, `/tasks`, or **Recent → ••• → Tasks**. It lists open Codex chats in this window and unread results in the loaded history, including ChatGPT. **Needs you** puts live questions and approvals first, followed by deferred decisions, interrupted chats and paused queues. A running task can also be unread. Type a title, model or status and press Enter to visit the first match. Opening the list keeps unread marks intact.
+
+![Tasks with a waiting question, an active chat and an unread result](screenshots/task-overview.png)
+
+To stop a background turn, choose **Stop** beside its title, then **Stop turn**. This pauses its queue and leaves your current chat in place. If that turn ends while you decide, the confirmation expires. A follow-up requires a fresh confirmation.
+
+**Ctrl Shift Q** or `/queue` opens the current chat’s message queue. Select a follow-up to edit, move, remove or send it. While the task runs, **Pause** holds the queue without interrupting the current turn. Adding another follow-up keeps the queue paused. **Resume** allows automatic delivery after the turn succeeds. When the chat is idle, **Start** sends the selected message.
+
+![A paused queue with one file attachment and four follow-ups](screenshots/queue.png)
 
 - [**Other chats**](screenshots/switcher.png) in the title bar lists background tasks. The count button works with the sidebar folded away. Select a task or use **Ctrl Tab**. **Answer** means a question is waiting. **Review** means a decision is available.
 - [**Unsent drafts**](screenshots/drafts.png) lists the Codex and ChatGPT drafts in this window. Press **Ctrl Shift D** or use the menu beside Recent. Select a row to restore the text, selection, attachments and Plan choice without sending anything. The client checks local attachments for changes before sending. Parked drafts share a 128 MiB limit in memory. The window warns before you quit with unsent work. Switching accounts or quitting discards drafts.
@@ -128,6 +141,10 @@ Choose **Branch here** under a reply to include the whole turn in the new chat. 
 
 ### Find text
 
+Use **Ctrl Shift N** in a Codex or ChatGPT transcript, or type `/jump` in Codex, to search your own loaded messages and attachment names. Each result points to its original bubble, even when two prompts are identical. Use ↑ or ↓ and Enter to jump, or choose **Latest** to return to the bottom. To search further back, load earlier messages and reopen the picker.
+
+![Choosing between matching messages in a conversation](screenshots/jump.png)
+
 ![Find matches in messages and code](screenshots/search.png)
 
 Use **Ctrl Shift F** or the magnifying glass in the sidebar to search message text. Enter a phrase and press Enter. Use Page Up and Page Down to browse results, then the arrow keys and Enter to open a chat. This uses the server’s `thread/search` for the current account’s unarchived Codex chats. It requires a compatible backend. The client keeps no separate search index.
@@ -162,6 +179,9 @@ Type `/` at the start of an idle Codex message. Filter by typing more letters. C
 | `/status` | Inspect the folder, model, reasoning, permissions, token counts, account allowance and chat limits |
 | `/diff` | Open the most recent available patch in the loaded conversation |
 | `/changes` | Browse staged, unstaged and untracked files in the current Git working tree |
+| `/tasks` | View waiting, running and unread chats |
+| `/queue` | Pause, resume or rearrange this chat’s follow-ups |
+| `/jump` | Find one of your messages in the current transcript |
 | `/agents` | Check agents spawned directly by this chat and inspect their saved messages |
 | `/memory` | Show memory status or change whether this chat can contribute to memory |
 | `/files` | Browse the current chat folder |
@@ -304,6 +324,10 @@ Open **Ctrl Shift E** or **/files** to browse the current folder without leaving
 
 Codex can display generated images, local image links, audio and video in the conversation. Play media with the inline controls or click **Preview** on an audio or video card for a separate player. Remote media links do not trigger background downloads. A document link or **Ctrl P** opens a side preview. ODT, DOCX and supported office documents show extracted text, so layout can differ. The preview can take the full width on small screens.
 
+Click a generated image, an embedded attachment or an image in **Chat files** to open Preview. Drag to pan. With Preview focused, use **+** and **−** to zoom, **0** for Fit, **W** for Width, **1** for 1:1 and **R** to rotate. Rotation affects only the preview. PNG, JPEG, GIF and WebP previews use the first frame and a maximum edge of 2,560 pixels. The 1:1 view uses preview pixels. Hover over the size for original dimensions when scaled down. Use **Save as** in Chat files for the original.
+
+![A generated poster open beside the chat with zoom and rotation controls](screenshots/image-preview.png)
+
 With the PDF pane focused, use **Page Up** and **Page Down**, **Home** and **End**, or **Ctrl L** to enter a page number. Press **+** or **−** to zoom, **0** to fit the page, **W** to fit the width or **R** to rotate clockwise. Drag to pan. Zoom and rotation carry over to the next page. Zoom enlarges the existing 1,440-pixel rendering, so fine print may soften at high magnification.
 
 Fenced code blocks offer copy and **Canvas** actions. Open a code block or start an empty local Canvas with **Ctrl Shift C**. Edit text with syntax highlighting, undo, redo and Save As. This editor does not run code or synchronize to hosted ChatGPT Canvas.
@@ -422,5 +446,7 @@ Tests with the installed server covered branching before and after a turn, resto
 The installed server stored and reordered synthetic chats in sections, returned filtered search results and kept the chats when a section was deleted. An export check saved 12 turns from two history pages. Another compared copied Markdown with a private file and checked that a sample command appeared only after opting in. A fixture plugin supplied a skill to the local model on Send. Canvas checks covered selection, case matching, replacement, undo and redo at 1120 × 700 and 850 × 565.
 
 An isolated notification service checked questions, approval requests and completed tasks with a full-width Canvas. Alerts opened the correct chat without answering a question or granting permission. Returning to the latest message cleared the orange row and sent a single read receipt. File checks covered original image bytes, private copies, attachment changes, video playback and a six-page PDF.
+
+The Tasks check opened a question in another chat, let a simulated approval expire and verified that an old Stop confirmation could not interrupt the next turn. A separate local model check covered queue edits with attachments, pause and resume, cross-page reordering and rejected steering. Laptop tests checked duplicate prompts, older messages, generated images, pan, zoom and rotation.
 
 This is an independent project. OpenAI does not publish or support this client.

@@ -193,3 +193,16 @@ button.goal-card:hover,button.goal-card:focus-visible {background:#12432a; color
 .connection button {min-height:20px; padding:3px 8px; border:1px solid #a3693c;}
 .connection button:hover,.connection button:focus-visible {background:#ffa35d;color:#031c10;}
 .connection button label {font-size:13px;font-weight:700;}
+.task-footnote {background:#031c10; padding:2px 6px;}
+entry.task-search {border-bottom:1px solid #216c41; padding:3px 8px; background:#092c1a;}
+entry.task-search:focus-within {border-color:#86ee76;}
+button.task-filter {border:1px solid #216c41; color:#abcbab;}
+button.task-filter:checked {background:#86ee76; color:#031c10; font-weight:700;}
+button.task-entry {padding:8px 10px; background:#092c1a; border-left:3px solid #216c41;}
+button.task-entry:hover,button.task-entry:focus-visible {background:#155835;}
+button.task-entry.task-waiting {border-left-color:#ffe5a0;}
+button.task-entry.task-waiting .section {color:#ffe5a0;}
+button.task-entry.unread-task {background:#382617; border-left-color:#ffa35d;}
+button.task-entry.unread-task:hover,button.task-entry.unread-task:focus-visible {background:#57371e;}
+button.task-interrupt {border:1px solid #754632; color:#ff9281;}
+button.task-interrupt:hover,button.task-interrupt:focus-visible {background:#57371e;}

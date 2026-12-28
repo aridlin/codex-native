@@ -1,5 +1,5 @@
-//! A single, bounded PDF raster. Zoom, fit and rotation operate on the current
-//! page without rerunning Poppler. Only page changes start a preview worker.
+//! Shared controls for a single bounded image or PDF page. Zoom, fit and
+//! rotation reuse the raster. Only page changes start a preview worker.
 use super::{H, Pane, click, icon};
 use gtk::{cairo, gdk, glib, prelude::*};
 use std::{
@@ -52,6 +52,8 @@ pub(super) struct Viewer {
     plus: gtk::Button,
     fit: gtk::Button,
     width: gtk::Button,
+    actual: gtk::Button,
+    original: Cell<Option<(u32, u32)>>,
     rotate: gtk::Button,
     viewport: gtk::Viewport,
     area: gtk::DrawingArea,
@@ -89,8 +91,10 @@ impl Viewer {
         fit.set_tooltip_text(Some("Fit page · 0"));
         let width = gtk::Button::with_label("Fit width");
         width.set_tooltip_text(Some("Fit width · W"));
+        let actual = gtk::Button::with_label("1∶1");
+        actual.set_tooltip_text(Some("One preview pixel per logical pixel · 1"));
         let rotate = icon("view-refresh-symbolic", "Rotate clockwise · R");
-        for button in [&minus, &plus, &fit, &width, &rotate] {
+        for button in [&minus, &plus, &fit, &width, &actual, &rotate] {
             tools.append(button);
         }
         let area = gtk::DrawingArea::new();
@@ -113,6 +117,8 @@ impl Viewer {
             plus,
             fit,
             width,
+            actual,
+            original: Cell::new(None),
             rotate,
             viewport,
             area,
@@ -130,6 +136,7 @@ impl Viewer {
         self.pages.set_sensitive(true);
         self.tools.set_visible(false);
         self.raster.take();
+        self.original.set(None);
         self.zoom.set(Zoom::Page);
         self.rotation.set(0);
         self.total.set(0);
@@ -150,7 +157,18 @@ impl Viewer {
     fn draw(&self, cr: &cairo::Context, width: i32, height: i32) {
         let raster = self.raster.borrow();
         let Some(image) = raster.as_ref() else { return };
-        cr.translate(f64::from(width) * 0.5, f64::from(height) * 0.5);
+        // Snap the image edge, not its center, to the pixel grid. At 1:1,
+        // odd-sized screenshots stay sharp in even-sized viewports.
+        let (w, h) = if self.rotation.get() % 2 == 1 {
+            (image.height(), image.width())
+        } else {
+            (image.width(), image.height())
+        };
+        let center = |viewport, size| {
+            let half = f64::from(size) * self.scale.get() * 0.5;
+            (f64::from(viewport) * 0.5 - half).round() + half
+        };
+        cr.translate(center(width, w), center(height, h));
         cr.rotate(f64::from(self.rotation.get()) * std::f64::consts::FRAC_PI_2);
         cr.scale(self.scale.get(), self.scale.get());
         cr.translate(
@@ -158,7 +176,12 @@ impl Viewer {
             f64::from(image.height()) * (-0.5),
         );
         if cr.set_source_surface(image, 0.0, 0.0).is_ok() {
-            cr.source().set_filter(cairo::Filter::Good);
+            let filter = if self.original.get().is_some() && self.scale.get() >= 1. {
+                cairo::Filter::Nearest
+            } else {
+                cairo::Filter::Good
+            };
+            cr.source().set_filter(filter);
             let _ = cr.paint();
         }
     }
@@ -188,7 +211,14 @@ fn layout(s: &Pane) {
     v.area.queue_draw();
     v.plus.set_sensitive(scale < MAX);
     v.minus.set_sensitive(scale > MIN);
-    for (mode, b) in [(Zoom::Page, &v.fit), (Zoom::Width, &v.width)] {
+    let overflow =
+        w as f64 * scale > viewport.0 as f64 + 0.5 || h as f64 * scale > viewport.1 as f64 + 0.5;
+    v.area.set_cursor_from_name(overflow.then_some("grab"));
+    for (mode, b) in [
+        (Zoom::Page, &v.fit),
+        (Zoom::Width, &v.width),
+        (Zoom::Manual(1.), &v.actual),
+    ] {
         if mode == v.zoom.get() {
             b.add_css_class("active");
         } else {
@@ -196,7 +226,20 @@ fn layout(s: &Pane) {
         }
     }
     let degrees = u16::from(rotation) * 90;
-    s.status(&format!("PDF · {:.0}% · {degrees}°", scale * 100.0));
+    let zoom = format!("{:.0}% · {degrees}°", scale * 100.0);
+    if let Some((ow, oh)) = v.original.get() {
+        let (pw, ph) = dimensions;
+        if dimensions == (ow as i32, oh as i32) {
+            s.status(&format!("{pw} × {ph} px · {zoom}"));
+        } else {
+            s.status(&format!("Preview {pw} × {ph} · {zoom}"));
+            s.info.set_tooltip_text(Some(&format!(
+                "Original {ow} × {oh} px\nPreview {pw} × {ph} px · {zoom}"
+            )));
+        }
+    } else {
+        s.status(&format!("PDF · {zoom}"));
+    }
 }
 
 pub(super) fn show(s: &Pane, bytes: Vec<u8>, page: u32, total: u32) -> Result<(), &'static str> {
@@ -212,15 +255,51 @@ pub(super) fn show(s: &Pane, bytes: Vec<u8>, page: u32, total: u32) -> Result<()
     let surface = cairo::ImageSurface::create_for_data(buffer, cairo::Format::ARgb32, w, h, 4 * w)
         .map_err(|_| error)?;
     let v = &s.pdf;
-    v.raster.replace(Some(surface));
     v.page.set(page);
     v.total.set(total);
     v.number.set_text(&page.to_string());
     v.count.set_text(&format!("/ {total}"));
     v.previous.set_sensitive(page > 1);
     v.next.set_sensitive(page < total);
+    display(s, surface, None);
+    Ok(())
+}
+
+pub(super) fn show_image(s: &Pane, image: super::image::Raster) -> Result<(), &'static str> {
+    let surface = cairo::ImageSurface::create_for_data(
+        image.pixels,
+        cairo::Format::ARgb32,
+        image.width,
+        image.height,
+        4 * image.width,
+    )
+    .map_err(|_| "Could not display this image.")?;
+    display(s, surface, Some(image.original));
+    Ok(())
+}
+
+fn display(s: &Pane, surface: cairo::ImageSurface, original: Option<(u32, u32)>) {
+    let v = &s.pdf;
+    v.raster.replace(Some(surface));
+    v.original.set(original);
+    v.fit.set_label(if original.is_some() {
+        "Fit"
+    } else {
+        "Fit page"
+    });
+    v.width.set_label(if original.is_some() {
+        "Width"
+    } else {
+        "Fit width"
+    });
+    v.fit.set_tooltip_text(Some(if original.is_some() {
+        "Fit image · 0"
+    } else {
+        "Fit page · 0"
+    }));
+    v.actual.set_visible(original.is_some());
     v.tools.set_visible(true);
-    v.pages.set_visible(true);
+    v.pages.set_visible(original.is_none());
     if v.viewport.parent().is_none() {
         let move_focus = s.editor.is_focus();
         s.scroll.set_child(Some(&v.viewport));
@@ -231,7 +310,6 @@ pub(super) fn show(s: &Pane, bytes: Vec<u8>, page: u32, total: u32) -> Result<()
     layout(s);
     s.scroll.hadjustment().set_value(0.0);
     s.scroll.vadjustment().set_value(0.0);
-    Ok(())
 }
 
 pub(super) fn connect(s: &Pane) {
@@ -286,7 +364,11 @@ pub(super) fn connect(s: &Pane) {
     // Measure against the stationary viewport. The page itself moves under
     // the pointer as the adjustments change.
     v.viewport.add_controller(drag);
-    for (b, mode) in [(&v.fit, Zoom::Page), (&v.width, Zoom::Width)] {
+    for (b, mode) in [
+        (&v.fit, Zoom::Page),
+        (&v.width, Zoom::Width),
+        (&v.actual, Zoom::Manual(1.)),
+    ] {
         click(s, b, move |s| {
             s.pdf.zoom.set(mode);
             layout(s);
@@ -347,9 +429,10 @@ pub(super) fn connect(s: &Pane) {
             return pass;
         }
         let ctrl = mods.contains(gdk::ModifierType::CONTROL_MASK);
-        let typing = v.number.focus_child().is_some();
+        let pdf = v.original.get().is_none();
+        let typing = pdf && v.number.focus_child().is_some();
         let button = match key {
-            gdk::Key::l if ctrl => {
+            gdk::Key::l if ctrl && pdf => {
                 v.number.grab_focus();
                 v.number.select_region(0, -1);
                 return glib::Propagation::Stop;
@@ -362,11 +445,12 @@ pub(super) fn connect(s: &Pane) {
             gdk::Key::plus | gdk::Key::equal | gdk::Key::KP_Add => &v.plus,
             gdk::Key::minus | gdk::Key::KP_Subtract => &v.minus,
             gdk::Key::_0 | gdk::Key::KP_0 => &v.fit,
+            gdk::Key::_1 | gdk::Key::KP_1 if !ctrl && !pdf => &v.actual,
             gdk::Key::r if !ctrl => &v.rotate,
             gdk::Key::w if !ctrl => &v.width,
-            gdk::Key::Page_Up => &v.previous,
-            gdk::Key::Page_Down => &v.next,
-            gdk::Key::Home | gdk::Key::End => {
+            gdk::Key::Page_Up if pdf => &v.previous,
+            gdk::Key::Page_Down if pdf => &v.next,
+            gdk::Key::Home | gdk::Key::End if pdf => {
                 s.render(
                     Some(if key == gdk::Key::Home {
                         1

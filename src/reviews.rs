@@ -130,6 +130,10 @@ pub struct Queue {
     grants: Vec<Value>,
 }
 impl Queue {
+    pub fn counts(&self) -> (usize, usize) {
+        let late = self.entries.iter().filter(|r| r.late).count();
+        (self.entries.len() - late, late)
+    }
     pub fn take_pending(&mut self) -> Vec<Review> {
         self.grants.clear();
         self.entries.extract_if(.., |r| !r.late).collect()

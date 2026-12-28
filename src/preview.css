@@ -61,3 +61,5 @@
 .preview .pdf button.text-button.active { background:#86ee76; }
 .preview .pdf button.text-button.active label { color:#031c10; }
 .preview .pdf button.text-button:hover, .preview .pdf button.text-button:focus-visible { border-color:#f4f1d9; }
+.transcript button.preview-image { padding:0; min-height:0; min-width:0; }
+.transcript button.preview-image:hover, .transcript button.preview-image:focus-visible { outline:2px solid #86ee76; outline-offset:-2px; }

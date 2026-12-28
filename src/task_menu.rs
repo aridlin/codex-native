@@ -40,6 +40,15 @@ impl Switcher {
             .hscrollbar_policy(gtk::PolicyType::Never)
             .build();
         body.append(&scroller);
+        let all = gtk::Button::with_label("All tasks   ·   Ctrl Shift K");
+        let (menu, events) = (button.downgrade(), tx.clone());
+        all.connect_clicked(move |_| {
+            if let Some(menu) = menu.upgrade() {
+                menu.popdown();
+            }
+            emit(&events, Event::Board(crate::board::Action::Open));
+        });
+        body.append(&all);
         pop.set_child(Some(&body));
         button.set_popover(Some(&pop));
         // Closing the window also closes the only server transport. Protect

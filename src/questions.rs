@@ -211,6 +211,9 @@ impl Questions {
     pub fn widget(&self) -> &gtk::Box {
         &self.pane
     }
+    pub fn count(&self) -> usize {
+        self.requests.len()
+    }
     pub fn focus(&self) -> bool {
         self.requests.front().is_some_and(|r| {
             if let Some(form) = &r.form {
