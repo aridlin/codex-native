@@ -108,6 +108,7 @@ enum Event {
     Jump,
     Quote(String),
     SavedPrompts,
+    Approvals,
     InsertPrompt(prompts::Insert),
     PreviewLine(PathBuf, u32),
     CodeReview(code_review::Action),
@@ -191,6 +192,7 @@ fn emit(tx: &Sender, e: Event) {
     let local = matches!(
         e,
         Event::Edit
+            | Event::Approvals
             | Event::Progress
             | Event::ExpandDraft
             | Event::Suggest(_)
@@ -383,6 +385,7 @@ struct Client {
     export: export::State,
     sections: sections::State,
     batch: management::batch::State,
+    decisions: reviews::Decisions,
     foreground: bool,
     ui: Ui,
     server: Server,
@@ -429,6 +432,7 @@ impl Client {
             export: Default::default(),
             sections: Default::default(),
             batch: Default::default(),
+            decisions: Default::default(),
             tasks: Default::default(),
             board: Default::default(),
             stats: Default::default(),
@@ -609,6 +613,9 @@ impl Client {
         }
     }
     fn reset(&mut self) {
+        if self.foreground {
+            self.decisions.close();
+        }
         self.ui.progress.reset();
         self.ui.set_expanded(false);
         self.active.interrupted = false;
@@ -752,6 +759,10 @@ impl Client {
             Command::Prompts => {
                 self.ui.prompt.buffer().set_text("");
                 self.saved_prompts();
+            }
+            Command::Approvals => {
+                self.ui.prompt.buffer().set_text("");
+                self.show_approvals();
             }
             Command::Progress => {
                 self.ui.prompt.buffer().set_text("");
@@ -1144,6 +1155,8 @@ impl Client {
         self.enforce();
     }
     fn finish(&mut self) {
+        self.decisions
+            .end_turn(self.active.id.as_deref(), self.active.turn.as_deref());
         self.ui.progress.finish("ENDED");
         self.active.picker.reset();
         self.active.code_review = None;
@@ -1416,6 +1429,7 @@ impl Client {
             Event::Drafts => self.show_drafts(),
             Event::Actions => self.show_actions(),
             Event::Activity => self.show_activity(),
+            Event::Approvals => self.show_approvals(),
             Event::Progress => self.show_progress(),
             Event::SavedPrompts => self.saved_prompts(),
             Event::InsertPrompt(value) => self.insert_prompt(value),
@@ -1618,6 +1632,7 @@ impl Client {
                         | Command::Tasks
                         | Command::Actions
                         | Command::Activity
+                        | Command::Approvals
                         | Command::Prompts
                         | Command::Progress
                         | Command::Drafts
@@ -1725,6 +1740,9 @@ impl Client {
                     if review.late {
                         if action == Choice::Allow {
                             self.retry(review);
+                        } else {
+                            self.decisions
+                                .manual(self.active.id.as_deref(), &review, "Dismissed");
                         }
                     } else if matches!(action, Choice::Expire | Choice::Defer) {
                         self.answer(&mut review, false, true);
@@ -2425,9 +2443,11 @@ impl Client {
                 self.ui.message("Working…", false);
             }
             "item/autoApprovalReview/started" => {
+                self.auto_review(p, false);
                 self.ui.message("Codex is reviewing a request…", false)
             }
             "item/autoApprovalReview/completed" => {
+                self.auto_review(p, true);
                 let status = string(&p["review"]["status"]);
                 self.ui
                     .message(&format!("Auto review · {status}"), status != "approved");
@@ -2603,6 +2623,7 @@ impl Client {
         self.offer(r);
     }
     fn draw_reviews(&self) {
+        self.refresh_approvals();
         // GTK must release the focused button before its ancestors are removed.
         if self.ui.approvals.focus_child().is_some() {
             self.ui.prompt.grab_focus();
@@ -2635,6 +2656,14 @@ impl Client {
                 "The patch changed during review. Ask Codex to retry it.",
                 true,
             );
+        }
+        if !delayed {
+            self.decisions.manual(
+                self.active.id.as_deref(),
+                r,
+                if allow { "Allowed" } else { "Declined" },
+            );
+            self.refresh_approvals();
         }
         if r.call.is_some() {
             if allow {

@@ -279,6 +279,12 @@ impl Client {
             let Some(d) = link.upgrade() else {
                 return glib::Propagation::Proceed;
             };
+            if weak
+                .upgrade()
+                .is_some_and(|w| crate::patch::captures(&w, key))
+            {
+                return glib::Propagation::Proceed;
+            }
             match key {
                 gdk::Key::Escape => {
                     if let Some(w) = weak.upgrade() {

@@ -1,15 +1,15 @@
 //! A diff is a document, never a set of filesystem instructions. File names
 //! are inert labels, including absolute paths, URLs and traversal components.
+mod pages;
+mod reader;
 use crate::{icons, syntax, ui};
 use gtk::{
     Orientation::{Horizontal as H, Vertical as V},
     prelude::*,
 };
-use std::{
-    cell::{Cell, RefCell},
-    ops::Range,
-    rc::Rc,
-};
+use pages::{Display, Pages};
+pub(crate) use reader::captures;
+use std::{ops::Range, rc::Rc};
 
 pub const MAX_BYTES: usize = 2 * 1024 * 1024;
 const MAX_FILES: usize = 512;
@@ -192,65 +192,7 @@ enum Ink {
     Context,
 }
 
-#[derive(Default)]
-struct Display {
-    text: String,
-    bands: Vec<(Ink, i32, i32)>,
-    hunks: Vec<i32>,
-    short: bool,
-    controls: bool,
-}
-
-fn display(raw: &str) -> Display {
-    let mut out = Display::default();
-    let mut body = false;
-    for (i, line) in raw.lines().enumerate() {
-        if i >= VIEW_LINES || out.text.len() + line.len() > VIEW_BYTES {
-            out.short = true;
-            break;
-        }
-        let ink = if line.starts_with("@@") {
-            body = true;
-            out.hunks.push(i as i32);
-            Ink::Hunk
-        } else if !body || line.starts_with('\\') {
-            Ink::Header
-        } else if line.starts_with('+') {
-            Ink::Insert
-        } else if line.starts_with('-') {
-            Ink::Remove
-        } else {
-            Ink::Context
-        };
-        if let Some((last, _, end)) = out.bands.last_mut()
-            && *last == ink
-        {
-            *end += 1;
-        } else {
-            out.bands.push((ink, i as i32, i as i32 + 1));
-        }
-        let mut end = LINE_BYTES.min(line.len());
-        while !line.is_char_boundary(end) {
-            end -= 1;
-        }
-        for c in line[..end].chars() {
-            if unsafe_char(c) {
-                out.controls = true;
-                out.text.push('�');
-            } else {
-                out.text.push(c);
-            }
-        }
-        if end < line.len() {
-            out.short = true;
-            out.text.push('…');
-        }
-        out.text.push('\n');
-    }
-    out
-}
-
-fn fill(view: &gtk::TextView, data: &Display, name: &str, headers: bool) {
+fn fill(view: &gtk::TextView, data: &Display, name: &str) {
     // Replace the buffer so tags and language styling can't leak across files.
     let b = gtk::TextBuffer::new(None::<&gtk::TextTagTable>);
     b.set_enable_undo(false);
@@ -280,18 +222,6 @@ fn fill(view: &gtk::TextView, data: &Display, name: &str, headers: bool) {
         if let (Some(a), Some(z)) = (b.iter_at_line(first), b.iter_at_line(end)) {
             b.apply_tag(style, &a, &z);
         }
-    }
-    // Long absolute names and Git object IDs can occupy a laptop's entire
-    // viewport. Keep the metadata accessible without hiding actual edits.
-    if let Some(first) = data.hunks.first()
-        && let Some(stop) = b.iter_at_line(*first)
-    {
-        let metadata = gtk::TextTag::builder()
-            .name("patch-headers")
-            .invisible(!headers)
-            .build();
-        b.tag_table().add(&metadata);
-        b.apply_tag(&metadata, &b.start_iter(), &stop);
     }
     b.place_cursor(&b.start_iter());
     view.set_buffer(Some(&b));
@@ -336,7 +266,12 @@ impl Review {
         panel.add_css_class("patch");
         panel.set_vexpand(true);
         let menu = selector(&self.files);
-        panel.append(&menu);
+        let top = gtk::Box::new(H, 4);
+        menu.set_hexpand(true);
+        top.append(&menu);
+        let find = reader::button("edit-find-symbolic", "Find in file diff  ·  Ctrl F");
+        top.append(&find);
+        panel.append(&top);
 
         let row = gtk::Box::new(H, 6);
         let status = ui::short("");
@@ -344,10 +279,8 @@ impl Review {
         let plus = ui::label("", "patch-plus");
         let minus = ui::label("", "patch-minus");
         let position = ui::label("", "minor");
-        let up = icons::button("go-up-symbolic");
-        let down = icons::button("go-down-symbolic");
-        up.set_tooltip_text(Some("Previous hunk"));
-        down.set_tooltip_text(Some("Next hunk"));
+        let up = reader::button("go-up-symbolic", "Previous hunk  ·  Alt ↑");
+        let down = reader::button("go-down-symbolic", "Next hunk  ·  Alt ↓");
         for l in [&status, &plus, &minus] {
             row.append(l);
         }
@@ -374,6 +307,7 @@ impl Review {
             .vexpand(true)
             .hexpand(true)
             .build();
+        let reader = reader::Reader::mount(&panel, &view, &position, &status, &find, &up, &down);
         panel.append(&scroll);
         let warning = ui::label("", "patch-warning");
         warning.set_wrap(true);
@@ -396,10 +330,10 @@ impl Review {
         headers.set_tooltip_text(Some("Show file headers and revision information"));
         headers.set_hexpand(true);
         headers.set_halign(gtk::Align::Start);
-        let editor = view.clone();
+        let weak = Rc::downgrade(&reader);
         headers.connect_toggled(move |check| {
-            if let Some(tag) = editor.buffer().tag_table().lookup("patch-headers") {
-                tag.set_invisible(!check.is_active());
+            if let Some(reader) = weak.upgrade() {
+                reader.headers(check.is_active());
             }
         });
         foot.append(&headers);
@@ -437,57 +371,28 @@ impl Review {
             foot.append(&button);
         }
         panel.append(&foot);
-        let hunks = Rc::new(RefCell::new(Vec::<i32>::new()));
-        let current = Rc::new(Cell::new(0usize));
-        for (button, back) in [(&up, true), (&down, false)] {
-            let offsets = hunks.clone();
-            let pos = current.clone();
-            let label = position.clone();
-            let view = view.clone();
-            button.connect_clicked(move |_| {
-                let offsets = offsets.borrow();
-                let n = offsets.len();
-                if n == 0 {
-                    return;
-                }
-                let i = (pos.get() + if back { n - 1 } else { 1 }) % n;
-                pos.set(i);
-                label.set_text(&format!("{} / {n}", i + 1));
-                let buffer = view.buffer();
-                if let Some(iter) = buffer.iter_at_line(offsets[i]) {
-                    buffer.place_cursor(&iter);
-                    view.scroll_to_mark(&buffer.get_insert(), 0., true, 0., 0.08);
-                }
-            });
-        }
+        let weak = Rc::downgrade(&reader);
         let select = move |menu: &gtk::DropDown| {
             let Some(file) = doc.files.get(menu.selected() as usize) else {
                 return;
             };
-            status.set_text(file.status);
+            let Some(reader) = weak.upgrade() else { return };
             plus.set_text(&format!("+{}", file.added));
             minus.set_text(&format!("−{}", file.removed));
-            let shown = display(&doc.source[file.range.clone()]);
+            let shown = Pages::new(&doc.source[file.range.clone()], headers.is_active());
             let n = shown.hunks.len();
             up.set_visible(n > 1);
             down.set_visible(n > 1);
-            position.set_text(&match n {
-                0 => String::new(),
-                1 => "1 hunk".into(),
-                _ => format!("1 / {n}"),
-            });
-            warning.set_visible(shown.short || shown.controls);
-            warning.set_text(match (shown.short, shown.controls) {
+            warning.set_visible(shown.split || shown.controls);
+            warning.set_text(match (shown.split, shown.controls) {
                 (true, true) => {
-                    "Shortened preview with control characters hidden. Copy includes the original."
+                    "Long lines split and controls replaced. Copy retains the original."
                 }
-                (true, false) => "Preview shortened. Copy includes the full diff.",
-                _ => "Control characters replaced for display. Copy includes the original.",
+                (true, false) => "Long lines split for display. Copy retains the original.",
+                _ => "Control characters replaced for display. Copy retains the original.",
             });
             headers.set_sensitive(shown.hunks.first().is_some_and(|&n| n > 0));
-            fill(&view, &shown, &file.name, headers.is_active());
-            hunks.replace(shown.hunks);
-            current.set(0);
+            reader.load(shown, &file.name, file.status);
         };
         select(&menu);
         menu.connect_selected_notify(select);
@@ -513,11 +418,12 @@ mod tests {
         assert_eq!(b.status, "Added");
         assert_eq!(&doc.source[a.range.clone()], RUST);
         assert_eq!(&doc.source[b.range.clone()], NEW);
-        let shown = display(RUST);
-        assert_eq!(shown.hunks, [4, 8]);
+        let doc = Pages::new(RUST, true);
+        assert_eq!(doc.hunks, [4, 8]);
+        let shown = doc.display(0);
         assert!(shown.bands.contains(&(Ink::Insert, 6, 8)));
         assert!(shown.bands.contains(&(Ink::Header, 11, 12)));
-        assert!(!display(NEW).controls);
+        assert!(!Pages::new(NEW, true).controls);
     }
 
     #[test]
@@ -546,8 +452,8 @@ mod tests {
         let raw = "--- a/x\n+++ b/../../<b>\u{202e}name\n@@ -1 +1 @@\n-a\n+\u{1b}[41mb\n";
         let doc = Review::parse(raw.into()).unwrap();
         assert_eq!(doc.files[0].name, "../../<b>�name");
-        assert!(display(raw).controls);
-        assert!(!display(raw).text.contains('\u{1b}'));
+        assert!(Pages::new(raw, true).controls);
+        assert!(!Pages::new(raw, true).display(0).text.contains('\u{1b}'));
         assert_eq!(doc.source, raw);
         assert!(Review::parse(format!("{RUST}\0")).is_err());
     }
@@ -558,9 +464,13 @@ mod tests {
         assert!(Review::parse("diff --git a/x b/x\n".repeat(MAX_FILES + 1)).is_err());
         assert!(Review::parse(format!("{RUST}{}", "a".repeat(MAX_BYTES))).is_err());
         assert!(Review::parse(format!("{RUST}{}", "\n".repeat(MAX_LINES))).is_err());
-        let shown = display(&format!("@@ -0,0 +1 @@\n+{}", "猫".repeat(LINE_BYTES)));
-        assert!(shown.short);
-        assert!(shown.text.ends_with("…\n"));
-        assert!(display(&"+x\n".repeat(VIEW_LINES + 1)).short);
+        let raw = format!("@@ -0,0 +1 @@\n+{}", "猫".repeat(LINE_BYTES));
+        let p = Pages::new(&raw, false);
+        assert!(p.split);
+        assert_eq!(p.display(0).text.replace('\n', ""), raw.replace('\n', ""));
+        assert_eq!(
+            Pages::new(&"+x\n".repeat(VIEW_LINES + 1), true).starts,
+            [0, VIEW_LINES]
+        );
     }
 }

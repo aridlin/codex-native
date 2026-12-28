@@ -21,6 +21,7 @@ pub enum Alert {
     GoalLimit,
     Question,
     Approval,
+    Denied,
     Disconnected,
     Done,
     Failed,
@@ -53,6 +54,11 @@ impl Alert {
                 "approvals",
                 "Permission requested",
                 "Review the request in Codex Native.",
+            ),
+            Self::Denied => (
+                "approvals",
+                "Auto review denied a request",
+                "Open Approvals with F7 to see the decision.",
             ),
             Self::Done => ("results", "Task completed", "Your reply is ready."),
             Self::Disconnected => (

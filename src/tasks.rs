@@ -212,6 +212,7 @@ impl Client {
         self.prompts.reset();
         self.sections.reset();
         self.batch.reset();
+        self.decisions.reset();
         self.ui.history_search.reset();
         self.tasks.visits = Default::default();
         self.tasks.reveal_pending = None;
@@ -453,6 +454,7 @@ impl Client {
         !self.active.retain(&self.ui.page)
     }
     fn enter_page(&mut self, mut target: Hidden, keep_current: bool) {
+        self.decisions.close();
         self.ui.progress.dismiss();
         self.active.picker.close();
         self.active.terminals.reset();

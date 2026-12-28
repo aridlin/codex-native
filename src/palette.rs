@@ -28,6 +28,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("/plugins", "Browse installed plugins and skills"),
     ("/actions", "Find actions and keyboard shortcuts"),
     ("/activity", "Revisit alerts in this window"),
+    ("/approvals", "Check requests and Auto review decisions"),
     (
         "/progress",
         "View elapsed time, task steps and recent tools",

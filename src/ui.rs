@@ -566,6 +566,7 @@ impl Ui {
             }
         });
         let page = Page::new(&window, &account, &tx.for_page(1));
+        preview.bind_prompt(&page.prompt);
         head.append(&page.header);
         main.append(&page.col);
         foot.append(&page.footer);
@@ -627,17 +628,20 @@ impl Ui {
                 );
                 return glib::Propagation::Stop;
             }
-            if matches!(k, gdk::Key::F1 | gdk::Key::F4 | gdk::Key::F6 | gdk::Key::F8)
-                && !mods.intersects(
-                    gdk::ModifierType::CONTROL_MASK
-                        | gdk::ModifierType::ALT_MASK
-                        | gdk::ModifierType::SHIFT_MASK,
-                )
-            {
+            if matches!(
+                k,
+                gdk::Key::F1 | gdk::Key::F4 | gdk::Key::F6 | gdk::Key::F7 | gdk::Key::F8
+            ) && !mods.intersects(
+                gdk::ModifierType::CONTROL_MASK
+                    | gdk::ModifierType::ALT_MASK
+                    | gdk::ModifierType::SHIFT_MASK,
+            ) {
                 emit(
                     &keys,
                     if k == gdk::Key::F8 {
                         crate::management::batch::open()
+                    } else if k == gdk::Key::F7 {
+                        Event::Approvals
                     } else if k == gdk::Key::F6 {
                         Event::SavedPrompts
                     } else if k == gdk::Key::F4 {
@@ -815,6 +819,7 @@ impl Ui {
             slot.append(child);
         }
         self.layout.replace(self.page.layout.clone());
+        self.preview.bind_prompt(&self.page.prompt);
         if let Some(surface) = self.window.surface() {
             (self.page.layout)(surface.width(), surface.height());
         }

@@ -143,6 +143,7 @@ impl Client {
         self.export.reset();
         self.sections.reset();
         self.batch.reset();
+        self.decisions.reset();
         self.server.disconnect();
         self.close_console();
         self.ready = false;

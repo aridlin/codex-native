@@ -306,6 +306,7 @@ impl Panel {
         let (category, text) = match e.alert {
             Alert::Question => (1, "Question received"),
             Alert::Approval => (2, "Permission requested"),
+            Alert::Denied => (2, "Auto review denied a request"),
             _ => (3, e.alert.message().1),
         };
         if category != 3 {
@@ -337,6 +338,7 @@ impl Panel {
             text,
             match e.alert {
                 Alert::Failed
+                | Alert::Denied
                 | Alert::Disconnected
                 | Alert::GoalBlocked
                 | Alert::GoalLimit

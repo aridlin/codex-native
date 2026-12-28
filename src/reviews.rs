@@ -6,6 +6,9 @@ use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 
 const WINDOW: Duration = Duration::from_secs(30);
+mod history;
+mod panel;
+pub use history::Decisions;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Action {
@@ -222,6 +225,10 @@ impl Queue {
             b
         };
         let count = self.entries.len();
+        let all = gtk::Button::with_label("All  ·  F7");
+        all.set_tooltip_text(Some("Review approvals in this chat"));
+        let sender = tx.clone();
+        all.connect_clicked(move |_| emit(&sender, Event::Approvals));
         if r.late && !self.expanded {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
             let msg = if count == 1 {
@@ -230,6 +237,7 @@ impl Queue {
                 format!("{count} deferred approvals")
             };
             row.append(&ui::short(&msg));
+            row.append(&all);
             row.append(&button("REVIEW", Action::Toggle, press::Style::Key));
             container.append(&row);
             return;
@@ -243,6 +251,7 @@ impl Queue {
         }
         let clock = ui::label("", "minor");
         row.append(&clock);
+        row.append(&all);
         if r.late {
             clock.set_text("Skipped earlier · approval requests a retry");
         } else {

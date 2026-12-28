@@ -205,6 +205,7 @@ fn letter(col: usize) -> String {
 
 pub(super) struct Sheet {
     pub header: gtk::Box,
+    pub number: Cell<Option<usize>>,
     pane: gtk::Box,
     pub button: gtk::Button,
     label: gtk::Label,
@@ -226,6 +227,7 @@ impl Sheet {
         line.append(&button);
         Self {
             header,
+            number: Cell::new(None),
             pane,
             button,
             label,
@@ -234,6 +236,7 @@ impl Sheet {
     }
 
     pub fn clear(&self) {
+        self.number.set(None);
         self.header.set_visible(false);
         while let Some(child) = self.header.first_child() {
             self.header.remove(&child);
@@ -318,6 +321,7 @@ impl State {
                 return;
             };
             count.set_text(&format!("SHEET {}/{}", n + 1, tables.len()));
+            s.sheet.number.set(Some(n + 1));
             previous.set_sensitive(n > 0);
             next.set_sensitive(n + 1 < tables.len());
             s.search.close();
@@ -589,6 +593,13 @@ impl View {
         self.grid
             .clipboard()
             .set_text(&self.data.clipboard(self.selection.get()));
+    }
+
+    pub fn passage(&self) -> (String, String) {
+        (
+            self.address.text().to_string(),
+            self.data.clipboard(self.selection.get()),
+        )
     }
 
     fn key(&self, key: gdk::Key, mods: gdk::ModifierType) -> bool {

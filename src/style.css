@@ -220,6 +220,7 @@ entry.task-search:focus-within {border-color:#86ee76;}
 button.task-filter {border:1px solid #216c41; color:#abcbab;}
 button.task-filter:checked {background:#86ee76; color:#031c10; font-weight:700;}
 button.task-entry {padding:8px 10px; background:#092c1a; border-left:3px solid #216c41;}
+button.task-entry.review-selection {background:#155835;border-left-color:#86ee76;}
 button.task-entry:hover,button.task-entry:focus-visible {background:#155835;}
 button.task-entry.task-waiting {border-left-color:#ffe5a0;}
 button.task-entry.task-waiting .section {color:#ffe5a0;}

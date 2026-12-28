@@ -3,7 +3,7 @@
 use crate::{Client, Event, Sender, emit};
 use gtk::{gdk, gio, glib, prelude::*};
 
-pub(super) const LIMIT: usize = 64 * 1024;
+pub(crate) const LIMIT: usize = 64 * 1024;
 thread_local! {
     static MENU: gio::Menu = {
         let menu = gio::Menu::new();
@@ -32,8 +32,8 @@ fn slice(text: &str, a: i32, b: i32) -> Option<String> {
 }
 
 // A menu can take keyboard focus. Walk up from the focus widget to its
-// owner. Do not copy selections from another page, the composer or Preview.
-fn selection(rows: &gtk::Box) -> Option<String> {
+// owner. Only inspect the requesting transcript or rendered Markdown view.
+pub(crate) fn selection(rows: &impl IsA<gtk::Widget>) -> Option<String> {
     let w = rows.root()?.focus()?;
     if !w.is_ancestor(rows) {
         return None;
@@ -107,46 +107,47 @@ fn format_quote(raw: &str, has_draft: bool) -> Result<String, &'static str> {
 
 impl Client {
     pub fn quote(&self, raw: &str) {
-        let prompt = &self.ui.prompt;
-        if !prompt.is_editable() || !prompt.is_mapped() {
-            self.ui
-                .message("Wait until the message field is available.", false);
-            return;
+        if let Err(message) = append(&self.ui.prompt, raw) {
+            self.ui.message(message, false);
         }
-        let buffer = prompt.buffer();
-        let text = match format_quote(raw, buffer.char_count() != 0) {
-            Ok(text) => text,
-            Err(error) => return self.ui.message(error, false),
-        };
-        // Always append, even if an earlier draft selection is still active.
-        // Quoting preserves file mention positions and undo history.
-        buffer.begin_user_action();
-        buffer.end_user_action();
-        buffer.begin_user_action();
-        let mut end = buffer.end_iter();
-        buffer.insert(&mut end, &text);
-        buffer.place_cursor(&end);
-        buffer.end_user_action();
-        prompt.grab_focus();
-        // The composer may grow several lines on the next allocation. An
-        // immediate scroll would still be targeting a single-line viewport.
-        let first = std::cell::Cell::new(true);
-        prompt.add_tick_callback(move |view, _| {
-            if first.replace(false) {
-                return glib::ControlFlow::Continue;
-            }
-            let b = view.buffer();
-            if b.cursor_position() == b.char_count()
-                && view.has_focus()
-                && let Some(adj) = view.vadjustment()
-            {
-                let (top, h) = view.line_yrange(&b.end_iter());
-                let y = top + h + view.top_margin() + view.bottom_margin();
-                adj.set_value((f64::from(y) - adj.page_size()).max(adj.lower()));
-            }
-            glib::ControlFlow::Break
-        });
     }
+}
+
+pub(crate) fn append(prompt: &gtk::TextView, raw: &str) -> Result<(), &'static str> {
+    if !prompt.is_editable() || !prompt.is_mapped() {
+        return Err("Wait until the message field is available.");
+    }
+    let buffer = prompt.buffer();
+    let text = format_quote(raw, buffer.char_count() != 0)?;
+    // Always append, even if an earlier draft selection is still active.
+    // Quoting preserves file mention positions and undo history.
+    buffer.begin_user_action();
+    buffer.end_user_action();
+    buffer.begin_user_action();
+    let mut end = buffer.end_iter();
+    buffer.insert(&mut end, &text);
+    buffer.place_cursor(&end);
+    buffer.end_user_action();
+    prompt.grab_focus();
+    // The composer may grow several lines on the next allocation. An
+    // immediate scroll would still be targeting a single-line viewport.
+    let first = std::cell::Cell::new(true);
+    prompt.add_tick_callback(move |view, _| {
+        if first.replace(false) {
+            return glib::ControlFlow::Continue;
+        }
+        let b = view.buffer();
+        if b.cursor_position() == b.char_count()
+            && view.has_focus()
+            && let Some(adj) = view.vadjustment()
+        {
+            let (top, h) = view.line_yrange(&b.end_iter());
+            let y = top + h + view.top_margin() + view.bottom_margin();
+            adj.set_value((f64::from(y) - adj.page_size()).max(adj.lower()));
+        }
+        glib::ControlFlow::Break
+    });
+    Ok(())
 }
 
 #[cfg(test)]

@@ -6,6 +6,7 @@ mod image;
 mod markdown;
 mod office;
 mod pdf;
+mod quote;
 pub(crate) use image::image_format;
 mod search;
 mod sheet;
@@ -295,6 +296,7 @@ type Pane = Rc<State>;
 pub struct Preview(Pane);
 struct State {
     window: glib::WeakRef<gtk::ApplicationWindow>,
+    prompt: glib::WeakRef<gtk::TextView>,
     root: gtk::Box,
     heading: gtk::Label,
     name: gtk::Label,
@@ -463,6 +465,8 @@ impl Preview {
         for b in [&undo, &redo, &copy, &search.button] {
             toolbar.append(b);
         }
+        let add = action("QUOTE");
+        toolbar.append(&add);
         toolbar.append(&spacer);
         for b in [&external, &edit, &save] {
             toolbar.append(b);
@@ -470,6 +474,7 @@ impl Preview {
         root.append(&toolbar);
         let s = Rc::new(State {
             window: window.downgrade(),
+            prompt: glib::WeakRef::new(),
             root,
             heading,
             name,
@@ -502,12 +507,8 @@ impl Preview {
         });
         search::connect(&s, window);
         pdf::connect(&s);
-        click(&s, &close, |s| {
-            s.search.close();
-            s.clear_browser();
-            s.review_id.set(s.review_id.get().wrapping_add(1));
-            s.root.set_visible(false);
-        });
+        quote::connect(&s, &add);
+        click(&s, &close, |s| s.hide());
         click(&s, &s.undo, |s| s.editor.buffer().undo());
         click(&s, &s.redo, |s| s.editor.buffer().redo());
         click(&s, &s.copy, |s| {
@@ -588,6 +589,9 @@ impl Preview {
     }
     pub fn widget(&self) -> &gtk::Box {
         &self.0.root
+    }
+    pub fn bind_prompt(&self, prompt: &gtk::TextView) {
+        self.0.prompt.set(Some(prompt));
     }
     pub fn reopen(&self) {
         self.0.reopen();
@@ -703,6 +707,13 @@ impl Preview {
 }
 
 impl State {
+    fn hide(&self) {
+        self.search.close();
+        self.clear_browser();
+        self.review_id.set(self.review_id.get().wrapping_add(1));
+        self.root.set_visible(false);
+    }
+
     fn clear_browser(&self) {
         self.workspace_id
             .set(self.workspace_id.get().wrapping_add(1));
@@ -780,7 +791,9 @@ impl State {
             b.set_visible(canvas);
         }
         self.editor.set_editable(canvas);
-        self.editor.set_cursor_visible(canvas);
+        // A visible caret enables keyboard selection even on read-only
+        // sources. Editing itself remains limited to Canvas buffers.
+        self.editor.set_cursor_visible(true);
         self.scroll.set_child(Some(&self.editor));
         if !canvas {
             self.set_text("");

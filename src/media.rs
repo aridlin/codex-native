@@ -11,6 +11,8 @@ use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[path = "transcript/animation.rs"]
+mod animation;
 #[path = "transcript/artifacts.rs"]
 mod artifacts;
 
@@ -273,8 +275,14 @@ fn image_data(encoded: &str) -> Option<Vec<u8>> {
     (bytes.len() <= MAX_BYTES).then_some(bytes)
 }
 
-fn decode(data: &[u8], small: bool) -> Option<Pixels> {
-    let loader = gtk::gdk_pixbuf::PixbufLoader::with_type(image_format(data)?).ok()?;
+fn decode(data: &[u8], small: bool) -> Option<(Pixels, Option<animation::Info>)> {
+    let format = image_format(data)?;
+    let gif = if format == "gif" {
+        Some(animation::inspect(data)?)
+    } else {
+        None
+    };
+    let loader = gtk::gdk_pixbuf::PixbufLoader::with_type(format).ok()?;
     let rejected = Rc::new(Cell::new(false));
     let check = rejected.clone();
     loader.connect_size_prepared(move |loader, w, h| {
@@ -290,20 +298,30 @@ fn decode(data: &[u8], small: bool) -> Option<Pixels> {
             (f64::from(h) * scale).round().max(1.) as i32,
         );
     });
-    let written = loader.write(data);
+    // Load only the first frame into the transcript, even if a decoder
+    // normally expands the entire sequence to extract a thumbnail.
+    let written = match gif {
+        Some(info) => loader
+            .write(&data[..info.first_end])
+            .and_then(|_| loader.write(b";")),
+        None => loader.write(data),
+    };
     loader.close().ok()?;
     written.ok()?;
     if rejected.get() {
         return None;
     }
     let pixbuf = loader.pixbuf()?;
-    Some(Pixels {
-        bytes: pixbuf.read_pixel_bytes(),
-        width: pixbuf.width(),
-        height: pixbuf.height(),
-        stride: pixbuf.rowstride() as usize,
-        alpha: pixbuf.has_alpha(),
-    })
+    Some((
+        Pixels {
+            bytes: pixbuf.read_pixel_bytes(),
+            width: pixbuf.width(),
+            height: pixbuf.height(),
+            stride: pixbuf.rowstride() as usize,
+            alpha: pixbuf.has_alpha(),
+        },
+        gif,
+    ))
 }
 
 fn texture(p: Pixels) -> gdk::Texture {
@@ -316,7 +334,7 @@ fn texture(p: Pixels) -> gdk::Texture {
 }
 
 pub(crate) fn thumbnail(data: &[u8]) -> Option<gdk::Texture> {
-    decode(data, true).map(texture)
+    decode(data, true).map(|(p, _)| texture(p))
 }
 
 fn raster(
@@ -361,7 +379,7 @@ fn raster(
         let Some(holder) = weak.upgrade() else {
             return;
         };
-        let Some((p, original)) = pixels else {
+        let Some(((p, gif), original)) = pixels else {
             holder.append(&hint("Inline image unavailable"));
             return;
         };
@@ -369,7 +387,8 @@ fn raster(
             slot.image(bytes);
         }
         let height = p.height;
-        let image = gtk::Picture::for_paintable(&texture(p));
+        let poster = texture(p);
+        let image = gtk::Picture::for_paintable(&poster);
         image.set_can_shrink(true);
         image.set_content_fit(gtk::ContentFit::Contain);
         image.set_halign(if small {
@@ -378,6 +397,8 @@ fn raster(
             gtk::Align::Start
         });
         let height = height.min(if small { 140 } else { 320 });
+        let preview_slot = slot.clone();
+        let preview_path = target.clone();
         if let Some(tx) = tx {
             let button = gtk::Button::new();
             button.set_halign(image.halign());
@@ -386,9 +407,9 @@ fn raster(
             button.set_cursor_from_name(Some("zoom-in"));
             button.set_tooltip_text(Some("Open image in Preview"));
             button.connect_clicked(move |button| {
-                if let Some(event) = slot
+                if let Some(event) = preview_slot
                     .embedded()
-                    .or_else(|| target.clone().map(Event::Preview))
+                    .or_else(|| preview_path.clone().map(Event::Preview))
                 {
                     emit(&tx, event);
                 } else if let Some(parent) = button.root().and_downcast::<gtk::Window>() {
@@ -402,6 +423,9 @@ fn raster(
             bounded_widget(&holder, &button, height);
         } else {
             bounded_widget(&holder, &image, height);
+        }
+        if let Some(info) = gif {
+            animation::mount(&holder, &image, poster, info, slot, target);
         }
     });
 }

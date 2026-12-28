@@ -8,6 +8,7 @@ python3 tests/concurrent_chats.py target/debug/codex-native
 python3 tests/reconnect.py target/debug/codex-native
 python3 -B tests/remote.py target/debug/codex-native
 python3 -B tests/select_chats.py target/debug/codex-native
+python3 -B tests/approvals.py target/debug/codex-native
 ```
 
 Set `XVFB` to an executable path if Xvfb is outside `PATH`. If the system temporary directory forbids execution, set `TMPDIR` to a writable directory that permits it.
@@ -27,6 +28,10 @@ The test also checks orange unread markers through the outgoing read receipts. D
 ## Select chats
 
 `select_chats.py` opens the batch archive dialog. It cancels during review and then tests Stop while the backend is checking a selected conversation. In the final pass the backend returns renamed, updated, busy and mismatched threads. Only the unchanged, idle conversation can be archived.
+
+## Approvals
+
+`approvals.py` runs for about 35 seconds. It answers the second request first, waits for the real 30-second timeout and checks the negative reply and steering target. It then requests one retry. A different command must still require review. A matching command can use the grant only once. The server records decisions without running commands.
 
 ## Concurrent chats
 

@@ -111,6 +111,12 @@ impl Dialog {
         let nav = gtk::EventControllerKey::new();
         nav.set_propagation_phase(gtk::PropagationPhase::Capture);
         nav.connect_key_pressed(move |_, k, _, state| {
+            if weak
+                .upgrade()
+                .is_some_and(|w| crate::patch::captures(&w, k))
+            {
+                return glib::Propagation::Proceed;
+            }
             if k == gdk::Key::Escape {
                 if let Some(w) = weak.upgrade() {
                     w.close();

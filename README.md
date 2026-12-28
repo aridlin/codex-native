@@ -53,6 +53,7 @@ Click the green project strip before sending to work in a particular folder. Use
 | Filter or organize Codex chats | Ctrl Shift O or `/sections` |
 | Export a Codex or ChatGPT chat | Recent → ••• → Export chat to Markdown, or `/export` in Codex |
 | Focus a question | Ctrl Shift A |
+| Review pending and deferred requests or see Auto review decisions | F7 or `/approvals` |
 | Reconnect when offline | Ctrl Shift L |
 | Filter Codex and ChatGPT titles | Ctrl K |
 | Search Codex or local ChatGPT messages across chats | Ctrl Shift F |
@@ -246,6 +247,10 @@ Select text in a message, table cell or code block and press **Ctrl R** or right
 
 ![A selected code passage quoted after an existing draft](screenshots/quote.png)
 
+In Canvas or a text preview, select a passage and choose **Quote** or press **Ctrl R**. The draft includes the document name and, where available, the language, line numbers or selected spreadsheet range. A table selection uses tab-separated text. On a small screen the preview steps aside so you can continue writing. **Ctrl A** selects the whole source before quoting. The 64 KiB limit includes the reference.
+
+![Quoting selected Rust lines from Preview into a draft with an attachment](screenshots/preview-quote.png)
+
 ### Edit or branch from a message
 
 Select the pencil beside your message to start a new chat just before that turn. Change the text in the new composer, reattach any files you still want, and press **Send**. Only the plain text is copied. The original conversation and its draft stay intact. If you edit the very first turn, the empty branch stays in Recent while its draft is in this window.
@@ -314,6 +319,7 @@ Type `/` at the start of an idle Codex message. Filter by typing more letters. C
 | `/files` | Browse the current chat folder |
 | `/artifacts` | Search file cards in loaded messages and save one or more files |
 | `/activity` | Revisit questions, permissions and task results |
+| `/approvals` | Review requests and Auto review decisions in the current Codex chat |
 | `/progress` | See elapsed time, the latest checklist and recent tools for the current Codex turn |
 | `/actions` | Search actions or view keyboard shortcuts |
 | `/drafts` | Open unsent drafts and optional text recovery |
@@ -450,6 +456,12 @@ Click the file and line in a finding to jump to the highlighted source in Previe
 
 Select **Review changes** below a turn. Pick a file, jump between hunks with the arrows and toggle wrapping or patch headers. **Copy diff** copies the selected file. **Copy all** copies the whole patch. The viewer is read-only and never opens file paths from a patch.
 
+Click the magnifier or press **Ctrl F** with the patch focused to search the selected file. **Enter** or **F3** advances to the next match, **Shift F3** goes back and **Esc** closes search. Search spans all pages and includes patch headers when **Headers** is on. The viewer shows up to 10,000 hits for a query of up to 512 characters.
+
+**Alt ↑ / ↓** jumps between hunks and shows the old and new starting line numbers. **Alt Page Up / Page Down** steps through long patches, including changes within one large hunk. Pages hold up to 2,500 displayed lines or 192 KiB. Long lines can split for display. Copy preserves the original text.
+
+![Finding a change on the second page of a large patch at 850 × 565](screenshots/patch-search.png)
+
 ![Two-file change with additions and deletions in the side preview](screenshots/review.png)
 
 Live review uses the server’s combined diff when available. Reopened chats show the recorded edits in order, so repeated changes can count more than once. Patches over 2 MiB exceed the viewer limit. Use **Ctrl Shift H** to stage files. Reverting a patch still requires a separate tool.
@@ -534,6 +546,10 @@ Click a generated image, an embedded attachment or an image in **Chat files** to
 
 ![A generated poster open beside the chat with zoom and rotation controls](screenshots/image-preview.png)
 
+Choose **Play GIF** on an animated image in the conversation. Pause, resume, loop or stop it without opening a separate player. Playback starts on demand and only one GIF plays at a time. Preview shows the first frame. Inline animation supports up to 512 frames and 32 million pixels across all full frames within the 20 MiB image limit. Larger animations can show a still image. Saving a GIF keeps the original animation.
+
+![An animated orbit with playback controls in a compact chat](screenshots/gif-playback.png)
+
 Open a UTF-8 CSV or TSV file to see a read-only table. Choose a cell, move with the arrow keys and press **Ctrl C** to copy its full value. Hold **Shift** and click or use the arrow keys to select a range. Click a row number to select that row or press **Ctrl A** for the whole table. Copying a range puts tab-separated values on the clipboard. **Ctrl F** searches the cells. **Ctrl M** switches between the table and source. Formula text stays literal. A workspace search result opens at the matching source line.
 
 ![Selecting a range in a local CSV in the side preview](screenshots/table-preview.png)
@@ -593,6 +609,16 @@ Markdown tables have selectable text, column alignment and local file links that
 ![Generated artwork displayed inside a message](screenshots/image.png)
 
 ## Approvals without a blocked chat
+
+Press **F7** or use **/approvals** in a Codex conversation to see all its waiting and deferred requests together. Select a row to inspect it. You can decide on requests in any order. Opening this window keeps the 30-second timer running. If a request expires while you read, select it under **Deferred** to request a retry.
+
+![A command and a separate permission request awaiting review](screenshots/approval-list.png)
+
+**Auto review** in the filter shows the server’s decision, risk assessment, review time and explanation when supplied. A denial can trigger a permission notification. Past decisions are read-only. Check the conversation to see whether an allowed action succeeded.
+
+![A network request denied by Auto review, with the reason and risk level](screenshots/auto-review.png)
+
+This window keeps up to 100 recent decisions across chats in memory. It shows only the current chat’s entries. The log clears on disconnect, account change or exit. It omits raw commands, browser form values and patches. Server explanations can still contain sensitive details.
 
 **Auto review** is selected by default. Codex reviews supported tool requests using `approvalsReviewer=auto_review` and `approvalPolicy=on-request`. Choose **Ask me** for manual decisions. The independent sandbox control starts in **Read only**. Choose **Workspace write** before sending if Codex needs to edit your project. The app checks the sandbox and reviewer returned by the server before starting work.
 
@@ -692,6 +718,8 @@ The multiline draft test adds a line with a file mention and a skill attached, c
 The document checks compared PDF, ODT and DOCX text and UTF-8 byte ranges with the submitted input. A modified PDF paused the queued item and preserved a separate draft. The table checks covered quoted multiline cells, original line endings and searching a 1,729-row file.
 
 The formatted document checks covered headings, emphasis, lists, tables, Find, plain text fallback and Edit copy. Saving a group of seven files exercised two missing sources, existing names and a symbolic link. Retrying just the two missing files after restoring them preserved the earlier copies.
+
+Separate offscreen tests checked decisions made out of order, a real 30-second timeout, an expired button, a changed command and a single matching retry. Auto review notifications were simulated using the installed server’s schema. The document tests checked quotes from Rust, Markdown, ODT, CSV and the second worksheet of an ODS workbook. GIF checks compared saved bytes with local and embedded originals. A temporary Git repository exercised patch navigation and search beyond the first 2,500 lines without changing the index.
 
 On the installed Codex app server, six temporary conversations went through revisioned unread and read changes. Two were also archived and restored by ID. No model turn started. A separate synthetic server changed chats during review to verify that only the unchanged idle chat moved. The question checks included multiline replies, masked answers, keyboard navigation and editing from the review list.
 
