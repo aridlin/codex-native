@@ -3,6 +3,7 @@
 //! Keep these jobs in this window. Start via the normal checked turn/start
 //! path or explicitly steer one job into the current local turn.
 mod manager;
+mod saved;
 use crate::{
     Client, Event, Phase, Request, Sender, commands, emit,
     press::{self, Style},
@@ -23,7 +24,7 @@ pub enum Action {
     Earlier,
     Later,
     Edit,
-    Edited(u64, Option<String>),
+    Edited(u64, Option<String>, bool),
     Remove,
     Start,
     SteerQueued(u64, String),
@@ -441,12 +442,16 @@ impl State {
 const FULL: &str = "The window’s queue is full (128 MiB). Remove a queued message to free space.";
 const CHANGED: &str =
     "Queued attachment changed or disappeared. Remove the message and attach the file again.";
-fn edit(parent: &impl IsA<gtk::Window>, tx: &Sender, draft: &Draft) {
+fn edit(parent: &impl IsA<gtk::Window>, tx: &Sender, draft: &Draft, adding: bool) {
     let w = gtk::Window::builder()
         .transient_for(parent)
         .destroy_with_parent(true)
         .modal(true)
-        .title("Edit queued message")
+        .title(if adding {
+            "Add queued message"
+        } else {
+            "Edit queued message"
+        })
         .default_width(510)
         .default_height(270)
         .build();
@@ -455,7 +460,14 @@ fn edit(parent: &impl IsA<gtk::Window>, tx: &Sender, draft: &Draft) {
     body.set_margin_bottom(16);
     body.set_margin_start(16);
     body.set_margin_end(16);
-    body.append(&ui::label("EDIT QUEUED MESSAGE", "section"));
+    body.append(&ui::label(
+        if adding {
+            "ADD TO PAUSED QUEUE"
+        } else {
+            "EDIT QUEUED MESSAGE"
+        },
+        "section",
+    ));
     let editor = gtk::TextView::builder()
         .wrap_mode(gtk::WrapMode::WordChar)
         .vexpand(true)
@@ -487,7 +499,13 @@ fn edit(parent: &impl IsA<gtk::Window>, tx: &Sender, draft: &Draft) {
     let cancel = gtk::Button::new();
     let save = gtk::Button::new();
     press::key(&cancel, &ui::label("CANCEL", "action"), Style::Key);
-    press::key(&save, &ui::label("SAVE", "action"), Style::Primary);
+    press::key(
+        &save,
+        &ui::label(if adding { "ADD" } else { "SAVE" }, "action"),
+        Style::Primary,
+    );
+    save.set_tooltip_text(Some("Save  ·  Ctrl+Enter"));
+    save.set_sensitive(!adding);
     buttons.append(&cancel);
     buttons.append(&save);
     let weak = w.downgrade();
@@ -509,17 +527,30 @@ fn edit(parent: &impl IsA<gtk::Window>, tx: &Sender, draft: &Draft) {
         let weak = save.downgrade();
         editor.buffer().connect_changed(move |b| {
             if let Some(button) = weak.upgrade() {
-                button.set_sensitive(
-                    !b.text(&b.start_iter(), &b.end_iter(), false)
-                        .trim()
-                        .is_empty(),
-                );
+                let text = b.text(&b.start_iter(), &b.end_iter(), false);
+                let command = commands::parse(&text).is_some();
+                button.set_sensitive(!text.trim().is_empty() && !command);
+                button.set_tooltip_text(Some(if command {
+                    "Use slash commands in the chat."
+                } else {
+                    "Save  ·  Ctrl+Enter"
+                }));
             }
         });
     }
     let key = gtk::EventControllerKey::new();
+    key.set_propagation_phase(gtk::PropagationPhase::Capture);
     let weak = w.downgrade();
-    key.connect_key_pressed(move |_, k, _, _| {
+    let accept = save.downgrade();
+    key.connect_key_pressed(move |_, k, _, state| {
+        if matches!(k, gtk::gdk::Key::Return | gtk::gdk::Key::KP_Enter)
+            && state.contains(gtk::gdk::ModifierType::CONTROL_MASK)
+        {
+            if let Some(b) = accept.upgrade().filter(|b| b.is_sensitive()) {
+                b.emit_clicked();
+            }
+            return glib::Propagation::Stop;
+        }
         if k == gtk::gdk::Key::Escape
             && let Some(w) = weak.upgrade()
         {
@@ -529,12 +560,13 @@ fn edit(parent: &impl IsA<gtk::Window>, tx: &Sender, draft: &Draft) {
         glib::Propagation::Proceed
     });
     w.add_controller(key);
-    w.set_child(Some(&body));
+    w.set_child(Some(&press::plate(&body, &body, Style::Paper)));
+    editor.grab_focus();
     let id = draft.id;
     let tx = tx.clone();
     w.connect_close_request(move |_| {
         let text = ok.get().then(|| content(&editor));
-        emit(&tx, Event::Flow(Action::Edited(id, text)));
+        emit(&tx, Event::Flow(Action::Edited(id, text, adding)));
         glib::Propagation::Proceed
     });
     w.present();
@@ -651,11 +683,32 @@ impl Client {
         if self.active.flow.launch.is_some() || self.active.flow.queued_steer.is_some() {
             return;
         }
-        if let Action::Edited(key, text) = action {
+        if let Action::Edited(key, text, adding) = action {
             if self.active.flow.editing != Some(key) {
                 return;
             }
             self.active.flow.editing = None;
+            if adding {
+                if let Some(text) =
+                    text.filter(|text| !text.trim().is_empty() && commands::parse(text).is_none())
+                    && self.active.flow.manager.is_some()
+                    && self.foreground
+                    && !self.active.flow.armed(&id)
+                    && !self.active.flow.sending()
+                {
+                    if self
+                        .active
+                        .flow
+                        .room(self.other_queue_bytes().saturating_add(text.len()), None)
+                    {
+                        self.active.flow.enqueue(id, Draft::plain(key, text, false));
+                        self.active.flow.pause();
+                    } else {
+                        self.ui.message(FULL, true);
+                    }
+                }
+                return;
+            }
             if let Some(text) = text
                 && let Some(q) = self.active.flow.queue(&id)
                 && let Some(i) = q.jobs.iter().position(|d| d.id == key)
@@ -704,14 +757,14 @@ impl Client {
                 let draft = &q.jobs[q.index];
                 self.active.flow.editing = Some(draft.id);
                 if let Some(panel) = &self.active.flow.manager {
-                    edit(&panel.window, &self.active.tx, draft);
+                    edit(&panel.window, &self.active.tx, draft, false);
                 } else {
-                    edit(&self.ui.window, &self.active.tx, draft);
+                    edit(&self.ui.window, &self.active.tx, draft, false);
                 }
             }
             Action::Start => {
                 let key = q.jobs[q.index].id;
-                self.flow_start(key);
+                self.flow_start(key, true);
             }
             Action::SteerQueued(job, turn) if q.jobs[q.index].id == job => {
                 self.steer_queued(id, turn, job);
@@ -966,7 +1019,7 @@ impl Client {
             false,
         );
     }
-    fn flow_start(&mut self, key: u64) {
+    fn flow_start(&mut self, key: u64, continue_queue: bool) {
         if self.active.phase != Phase::Idle
             || !self.ready
             || self.web.active
@@ -999,7 +1052,7 @@ impl Client {
         }
         self.active.staged = draft.text.clone();
         self.active.flow.launch = Some(key);
-        self.active.flow.armed = Some(id);
+        self.active.flow.armed = continue_queue.then_some(id);
         self.begin_turn();
     }
     pub fn flow_prepare(&mut self, args: &mut Value) -> bool {
@@ -1074,7 +1127,7 @@ impl Client {
         if may_continue && continuing_goal {
             self.active.flow.armed = self.active.id.clone();
         } else if may_continue && let Some(key) = next {
-            self.flow_start(key);
+            self.flow_start(key, true);
         }
     }
 }

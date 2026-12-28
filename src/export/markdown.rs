@@ -4,7 +4,7 @@ use crate::{
     transcript::{items, string},
 };
 use serde_json::Value;
-use std::{borrow::Cow, collections::HashSet};
+use std::{borrow::Cow, collections::HashSet, ops::Range};
 
 const HEADER: &str = "# Codex conversation\n";
 const MAX_FILE: usize = 8 * 1024 * 1024;
@@ -15,7 +15,10 @@ const TOO_BIG: &str = "Export limit reached (10,000 turns or 8 MiB).";
 
 #[derive(Default)]
 pub(super) struct Document {
+    // Both sources are newest first. One unit is a Codex turn (including
+    // any opt-in tools) or one visible ChatGPT message.
     turns: Vec<Vec<Entry>>,
+    web_note: Option<&'static str>,
     ids: HashSet<String>,
     cursors: HashSet<String>,
     reviews: HashSet<String>,
@@ -131,23 +134,23 @@ fn user_text(content: &Value) -> String {
 
 /// Use the same session snapshot as the transcript, including older messages
 /// outside the current view. Never merge an import with a newer partial copy.
-pub(super) fn chatgpt(
-    inbox: &crate::inbox::Inbox,
-    id: &str,
-) -> Result<(String, usize), &'static str> {
+pub(super) fn chatgpt(inbox: &crate::inbox::Inbox, id: &str) -> Result<Document, &'static str> {
     const EMPTY: &str =
         "No local messages to export. Load the chat or import a ChatGPT export first.";
     const LARGE: &str = "Export limit reached (10,000 messages or 8 MiB).";
     if !crate::inbox::valid_id(id) {
         return Err(EMPTY);
     }
-    let mut output = String::from("# ChatGPT conversation\n\n");
-    if inbox.live.contains_key(id) {
-        output.push_str("> Only messages loaded in this session are included. Earlier messages may be missing.\n");
+    let note = if inbox.live.contains_key(id) {
+        "\n> Only messages loaded in this session are included. Earlier messages may be missing.\n"
     } else {
-        output.push_str("> Imported conversation · Visible messages on the selected branch.\n");
-    }
-    let mut count = 0;
+        "\n> Imported conversation · Visible messages on the selected branch.\n"
+    };
+    let mut doc = Document {
+        web_note: Some(note),
+        bytes: "# ChatGPT conversation\n".len() + note.len(),
+        ..Document::default()
+    };
     for m in inbox.messages(id) {
         let role = string(&m["role"]);
         if !matches!(role, "user" | "assistant") || !recall::visible(m) {
@@ -157,33 +160,30 @@ pub(super) fn chatgpt(
         if text.trim().is_empty() {
             continue;
         }
-        count += 1;
-        if count > 10_000 || text.len() > MAX_FILE - output.len() {
+        if doc.turns.len() >= MAX_TURNS || text.len() > MAX_FILE - doc.bytes {
             return Err(LARGE);
         }
-        if role == "user" {
-            output.push_str("\n## You\n\n");
+        let body = if role == "user" {
             let visible = redact(m, text);
-            output.push_str(&fence(visible.as_deref().unwrap_or(OMITTED)));
+            format!(
+                "\n## You\n\n{}\n",
+                fence(visible.as_deref().unwrap_or(OMITTED))
+            )
         } else {
-            output.push_str("\n## ChatGPT\n\n");
-            output.push_str(text);
-        }
-        output.push('\n');
-        if output.len() > MAX_FILE {
+            format!("\n## ChatGPT\n\n{text}\n")
+        };
+        let text = body.replace('\0', "�");
+        doc.bytes += text.len();
+        if doc.bytes > MAX_FILE {
             return Err(LARGE);
         }
+        doc.turns.push(vec![Entry { text, tool: false }]);
     }
-    if count == 0 {
+    if doc.turns.is_empty() {
         return Err(EMPTY);
     }
-    if output.contains('\0') {
-        output = output.replace('\0', "�");
-        if output.len() > MAX_FILE {
-            return Err(LARGE);
-        }
-    }
-    Ok((output, count))
+    doc.turns.reverse();
+    Ok(doc)
 }
 
 fn field(i: &Value) -> Option<Entry> {
@@ -343,21 +343,58 @@ impl Document {
         Ok(cursor)
     }
 
-    pub fn render(&self, tools: bool) -> String {
-        let mut text = String::from(HEADER);
-        for e in self.turns.iter().rev().flatten() {
-            if !e.tool || (tools && self.tools()) {
-                text.push_str(&e.text);
+    /// Bounds use original chronological positions, never indices into a
+    /// previously narrowed preview. An invalid selection cannot fall back
+    /// to exporting the entire conversation.
+    pub fn render(&self, span: Range<usize>, tools: bool) -> Option<Excerpt> {
+        let total = self.turns();
+        if span.is_empty() || span.end > total {
+            return None;
+        }
+        let whole = span == (0..total);
+        let mut text = String::from(match (self.web_note.is_some(), whole) {
+            (false, true) => HEADER,
+            (false, false) => "# Codex excerpt\n",
+            (true, true) => "# ChatGPT conversation\n",
+            (true, false) => "# ChatGPT excerpt\n",
+        });
+        if let Some(note) = self.web_note {
+            text.push_str(note);
+        }
+        let mut offset = text.chars().count();
+        let mut entries = Vec::new();
+        for index in span {
+            let start = text.len();
+            for entry in &self.turns[total - index - 1] {
+                if !entry.tool || (tools && self.tools()) {
+                    text.push_str(&entry.text);
+                }
+            }
+            if text.len() > start {
+                let end = offset + text[start..].chars().count();
+                // Skip the separator newline between successive groups.
+                entries.push((index, offset + 1..end));
+                offset = end;
             }
         }
-        text
+        (!entries.is_empty()).then_some(Excerpt { text, entries })
     }
+}
+
+pub(super) struct Excerpt {
+    pub text: String,
+    // GtkTextBuffer offsets count Unicode characters, not bytes.
+    pub entries: Vec<(usize, Range<usize>)>,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn full(d: &Document, tools: bool) -> String {
+        d.render(0..d.turns(), tools).unwrap().text
+    }
 
     fn turn(id: &str, text: &str) -> Value {
         json!({"id":id,"itemsView":"full","items":[{"type":"agentMessage","text":text}]})
@@ -378,7 +415,7 @@ mod tests {
         );
         assert_eq!(d.page(&a).unwrap().as_deref(), Some("older"));
         assert_eq!(d.page(&b), Ok(None));
-        let out = d.render(false);
+        let out = full(&d, false);
         let mut pos = 0;
         for needle in [
             "first user",
@@ -390,6 +427,74 @@ mod tests {
             pos += out[pos..].find(needle).unwrap() + needle.len();
         }
         assert_eq!(d.turns(), 3);
+    }
+
+    #[test]
+    fn excerpt_addresses_real_turns_across_pages_even_with_embedded_headings() {
+        let mut d = Document::default();
+        let with_command = |id: &str, body: &str| {
+            json!({"id": id, "items":[
+                {"type":"commandExecution","command": format!("command-{id}"),"exitCode":0},
+                {"type":"agentMessage","text":body},
+            ]})
+        };
+        d.page(&reply(
+            vec![with_command("4", "private"), with_command("3", "świt")],
+            Some("older"),
+        ))
+        .unwrap();
+        d.page(&reply(
+            vec![
+                with_command("2", "Łódź\n## You\n\n🦉"),
+                with_command("1", "private"),
+            ],
+            None,
+        ))
+        .unwrap();
+        let selection = d.render(1..3, false).unwrap();
+        assert_eq!(
+            selection.text,
+            "# Codex excerpt\n\n## Codex\n\nŁódź\n## You\n\n🦉\n\n## Codex\n\nświt\n"
+        );
+        let (index, span) = &selection.entries[1];
+        assert_eq!(*index, 2);
+        assert_eq!(
+            selection
+                .text
+                .chars()
+                .skip(span.start)
+                .take(span.len())
+                .collect::<String>(),
+            "## Codex\n\nświt\n"
+        );
+        let detailed = d.render(1..3, true).unwrap().text;
+        assert!(detailed.contains("command-2") && detailed.contains("command-3"));
+        assert!(
+            !detailed.contains("private")
+                && !detailed.contains("command-1")
+                && !detailed.contains("command-4")
+        );
+        assert!(d.render(0..0, true).is_none());
+        assert!(d.render(1..5, false).is_none());
+        let all = full(&d, true);
+        assert!(all.starts_with(HEADER));
+        assert!(all.contains("command-1") && all.contains("command-4"));
+    }
+
+    #[test]
+    fn a_tool_only_range_does_not_export_other_messages() {
+        let mut d = Document::default();
+        d.page(&reply(
+            vec![
+                turn("2", "private"),
+                json!({"id":"1","items":[{"type":"commandExecution","command":"echo 1"}]}),
+            ],
+            None,
+        ))
+        .unwrap();
+        assert!(d.render(0..1, false).is_none());
+        let detail = d.render(0..1, true).unwrap().text;
+        assert!(detail.contains("echo 1") && !detail.contains("private"));
     }
     #[test]
     fn failure_or_repeated_history_never_becomes_a_complete_export() {
@@ -428,8 +533,8 @@ mod tests {
             None,
         );
         assert_eq!(d.page(&data), Ok(None));
-        let private = d.render(false);
-        let tools = d.render(true);
+        let private = full(&d, false);
+        let tools = full(&d, true);
         assert!(private.contains("Czytaj") && private.contains("**OK**"));
         for needle in ["echo check", "output", "fetch", "file.txt"] {
             assert!(!private.contains(needle));
@@ -460,7 +565,7 @@ mod tests {
             None,
         );
         d.page(&input).unwrap();
-        let text = d.render(true);
+        let text = full(&d, true);
         assert!(text.contains("keep this") && text.contains("second") && text.contains(OMITTED));
         assert!(text.contains("visible.txt"));
         assert!(!text.contains("private"));
@@ -483,20 +588,27 @@ mod tests {
               {"role":"system","text":"private"}
             ]}),
         );
-        let (text, n) = chatgpt(&inbox, "one").unwrap();
-        assert_eq!(n, 3);
+        let doc = chatgpt(&inbox, "one").unwrap();
+        let text = full(&doc, false);
+        assert_eq!(doc.turns(), 3);
         assert!(text.contains("Imported conversation"));
         assert!(
             text.contains("\n````text\nŁódź\n```\ncode\n```\n````\n\n## ChatGPT\n\n**Lublin**\n")
         );
         assert!(text.contains(OMITTED));
         assert!(!text.contains("private"));
+        let selection = doc.render(1..2, false).unwrap();
+        assert!(selection.text.starts_with("# ChatGPT excerpt\n"));
+        assert!(selection.text.contains("Imported conversation"));
+        assert!(selection.text.contains("**Lublin**"));
+        assert!(!selection.text.contains("Łódź") && !selection.text.contains(OMITTED));
         inbox.live.insert(
             "one".into(),
             json!({"id":"one", "messages":[{"role":"assistant","text":"Current\u{0}copy"}]}),
         );
-        let (text, n) = chatgpt(&inbox, "one").unwrap();
-        assert_eq!(n, 1);
+        let doc = chatgpt(&inbox, "one").unwrap();
+        let text = full(&doc, false);
+        assert_eq!(doc.turns(), 1);
         assert!(text.contains("Only messages loaded"));
         assert!(text.contains("Current�copy"));
         assert!(!text.contains("Lublin"));
@@ -517,8 +629,9 @@ mod tests {
             .as_array_mut()
             .unwrap()
             .truncate(90);
-        let (text, n) = chatgpt(&inbox, "one").unwrap();
-        assert_eq!(n, 90);
+        let doc = chatgpt(&inbox, "one").unwrap();
+        let text = full(&doc, false);
+        assert_eq!(doc.turns(), 90);
         assert!(text.contains("Message 0\n"));
         assert!(text.contains("Message 89\n"));
         inbox.live.insert(
@@ -569,7 +682,7 @@ mod tests {
         assert_eq!(d.page(&data), Ok(None));
         assert!(d.tool_limit());
         assert!(!d.tools());
-        assert!(d.render(true).contains("done"));
-        assert!(!d.render(true).contains("echo test"));
+        assert!(full(&d, true).contains("done"));
+        assert!(!full(&d, true).contains("echo test"));
     }
 }

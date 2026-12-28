@@ -101,3 +101,7 @@
 .preview button.canvas-changes:disabled label { color:#799d82; }
 .preview.canvas-review { background:transparent; margin:0; border:0; padding:10px 18px 26px; }
 .preview.canvas-review .patch textview,.preview.canvas-review .patch textview text { font-size:14px; }
+.preview button.image-region { border:1px solid #33724d; padding:2px 6px; }
+.preview button.image-region label { color:#86ee76; font-size:12px; font-weight:700; }
+.preview button.image-region:checked, .preview button.image-region:hover { background:#86ee76; }
+.preview button.image-region:checked label, .preview button.image-region:hover label { color:#031c10; }

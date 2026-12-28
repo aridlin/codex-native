@@ -1,6 +1,6 @@
 //! A live view of this chat's queue. Rows follow job IDs, never a stale
 //! position. Pause and resume target one specific running turn.
-use super::{Action, Client, Draft, Event, Phase, Sender, Style, emit, press, ui};
+use super::{Action, Client, Draft, Event, Phase, Sender, Style, emit, press, saved, ui};
 use gtk::{
     Orientation::{Horizontal as H, Vertical as V},
     gdk, glib,
@@ -12,6 +12,11 @@ const PAGE: usize = 4;
 #[derive(Clone)]
 pub enum Intent {
     Close,
+    Add,
+    Load,
+    AskSave,
+    AskErase,
+    Write(Vec<String>),
     Arm(String, bool),
     Job(u64, Job),
 }
@@ -23,6 +28,7 @@ pub enum Job {
     Edit,
     Remove,
     Start,
+    RunOne,
     Steer(String),
 }
 
@@ -46,6 +52,10 @@ pub(super) struct Panel {
     thread: String,
     tx: Sender,
     rows: gtk::Box,
+    copies: gtk::Box,
+    saved: Option<saved::Saved>,
+    issue: Option<&'static str>,
+    feedback: std::cell::Cell<Option<&'static str>>,
     footer: gtk::Box,
     headline: gtk::Label,
     note: gtk::Label,
@@ -85,6 +95,8 @@ impl Panel {
         let headline = ui::short("");
         headline.add_css_class("title");
         header.append(&headline);
+        let copies = gtk::Box::new(H, 5);
+        header.append(&copies);
         let close = crate::icons::button("window-close-symbolic");
         close.set_tooltip_text(Some("Close  ·  Esc"));
         let w = window.downgrade();
@@ -112,7 +124,18 @@ impl Panel {
         window.set_child(Some(&press::plate(&body, &body, Style::Paper)));
         let keys = gtk::EventControllerKey::new();
         let w = window.downgrade();
-        keys.connect_key_pressed(move |_, key, _, _| {
+        let shortcuts = c.active.tx.clone();
+        keys.connect_key_pressed(move |_, key, _, mods| {
+            if mods.contains(gdk::ModifierType::CONTROL_MASK) {
+                let intent = match key {
+                    gdk::Key::n => Intent::Add,
+                    gdk::Key::s => Intent::AskSave,
+                    gdk::Key::l => Intent::Load,
+                    _ => return glib::Propagation::Proceed,
+                };
+                emit(&shortcuts, Event::Flow(Action::Manage(generation, intent)));
+                return glib::Propagation::Stop;
+            }
             if key == gdk::Key::Escape
                 && let Some(w) = w.upgrade()
             {
@@ -127,7 +150,15 @@ impl Panel {
             emit(&tx, Event::Flow(Action::Manage(generation, Intent::Close)));
             glib::Propagation::Proceed
         });
+        let (saved, issue) = match saved::Saved::open(&c.identity, &thread) {
+            Ok(saved) => (saved, None),
+            Err(e) => (None, Some(e)),
+        };
         Self {
+            copies,
+            saved,
+            issue,
+            feedback: Default::default(),
             window,
             generation,
             thread,
@@ -137,6 +168,91 @@ impl Panel {
             headline,
             note,
             last: RefCell::default(),
+        }
+    }
+
+    fn confirm(&self, texts: Vec<String>) {
+        let replacing = self.saved.as_ref().is_some_and(|s| !s.texts.is_empty());
+        let (title, details, yes) = if texts.is_empty() {
+            (
+                "Erase the saved copy?",
+                "This removes the copy on this device. Messages in this window stay in the queue.",
+                "Erase copy",
+            )
+        } else {
+            (
+                if replacing {
+                    "Replace the saved queue?"
+                } else {
+                    "Save this queue on this device?"
+                },
+                "This stores all message text, including sensitive details, in a private local file for this chat. The copy stays unchanged after sending. Loading it later leaves the queue paused and excludes browser permissions.",
+                if replacing {
+                    "Replace copy"
+                } else {
+                    "Save copy"
+                },
+            )
+        };
+        let tx = self.tx.clone();
+        let g = self.generation;
+        gtk::AlertDialog::builder()
+            .message(title)
+            .detail(details)
+            .buttons(["Cancel", yes])
+            .cancel_button(0)
+            .default_button(0)
+            .build()
+            .choose(Some(&self.window), gtk::gio::Cancellable::NONE, move |r| {
+                if matches!(r, Ok(1)) {
+                    emit(&tx, Event::Flow(Action::Manage(g, Intent::Write(texts))));
+                }
+            });
+    }
+
+    fn tools(&self, s: &Snapshot) {
+        while let Some(w) = self.copies.first_child() {
+            self.copies.remove(&w)
+        }
+        self.copies.set_sensitive(!s.sending && !s.editing);
+        self.copies.append(&self.bind(
+            key("+ ADD", Style::Key),
+            if s.armed {
+                "Pause the queue before adding here"
+            } else {
+                "Add a text message without sending it  ·  Ctrl+N"
+            },
+            !s.armed,
+            Intent::Add,
+        ));
+        let Some(copy) = &self.saved else { return };
+        let count = copy.texts.len();
+        if s.count == 0 && count > 0 {
+            self.copies.append(&self.bind(
+                key(&format!("LOAD  {count}"), Style::Key),
+                "Restore this chat’s saved messages into a paused queue  ·  Ctrl+L",
+                true,
+                Intent::Load,
+            ));
+        } else if s.count > 0 {
+            self.copies.append(&self.bind(
+                key(if count > 0 { "REPLACE…" } else { "SAVE…" }, Style::Key),
+                if s.armed {
+                    "Pause to save a text copy"
+                } else {
+                    "Save a local copy of this chat’s text queue  ·  Ctrl+S"
+                },
+                !s.armed,
+                Intent::AskSave,
+            ));
+        }
+        if count > 0 {
+            self.copies.append(&self.bind(
+                crate::icons::button("user-trash-symbolic"),
+                &format!("Erase saved copy  ·  {count} messages"),
+                true,
+                Intent::AskErase,
+            ));
         }
     }
 
@@ -251,7 +367,11 @@ impl Panel {
         let (state, note) = if jobs.is_empty() {
             (
                 "EMPTY",
-                "During a task, use Ctrl+Enter to queue a follow-up in this window.",
+                if self.saved.as_ref().is_some_and(|s| !s.texts.is_empty()) {
+                    "Load restores the saved copy paused. Check for messages you already sent."
+                } else {
+                    "Add a message here, or press Ctrl+Enter during a task to queue a follow-up."
+                },
             )
         } else if s.sending {
             ("SENDING", "Waiting for delivery confirmation.")
@@ -273,10 +393,16 @@ impl Panel {
         } else {
             (
                 "PAUSED",
-                "Start sends the selected message first, then continues the queue.",
+                if jobs.len() > 1 {
+                    "Run one leaves the rest paused. Start sends the selection, then continues in order."
+                } else {
+                    "Start sends the selected message. Your composer draft stays in place."
+                },
             )
         };
-        self.note.set_label(note);
+        self.tools(&s);
+        self.note
+            .set_label(self.feedback.take().or(self.issue).unwrap_or(note));
         self.headline
             .set_label(&format!("/   {state}   ·   {}", jobs.len()));
         self.rows.set_sensitive(!s.sending && !s.editing);
@@ -331,6 +457,14 @@ impl Panel {
                     Intent::Arm(turn.clone(), !s.armed),
                 ));
             } else if s.can_start {
+                if s.count > 1 {
+                    self.footer.append(&self.bind(
+                        key("RUN ONE", Style::Key),
+                        "Send only the selection and leave the rest paused",
+                        !s.blocked,
+                        Intent::Job(d.id, Job::RunOne),
+                    ));
+                }
                 self.footer.append(&self.bind(
                     key("START", Style::Primary),
                     "Start the selected message and continue the queue",
@@ -356,7 +490,7 @@ impl Client {
         }
         let Some(thread) = self.active.id.clone() else {
             self.ui
-                .message("Use Ctrl+Enter during a task to queue a follow-up.", false);
+                .message("Start a Codex chat before building a message queue.", false);
             return;
         };
         self.serial += 1;
@@ -383,13 +517,32 @@ impl Client {
             || flow.launch.is_some()
             || flow.queued_steer.is_some()
             || flow.pending.is_some()
-            || !flow.queued(&id)
         {
             return;
         }
         match intent {
+            Intent::Add => {
+                if !flow.armed(&id) {
+                    self.serial += 1;
+                    super::edit(
+                        &panel.window,
+                        &self.active.tx,
+                        &Draft::plain(self.serial, String::new(), false),
+                        true,
+                    );
+                    self.active.flow.editing = Some(self.serial);
+                }
+            }
+            Intent::Load | Intent::AskSave | Intent::AskErase | Intent::Write(_) => {
+                if let Err(e) = self.manage_copy(&id, intent)
+                    && let Some(panel) = &self.active.flow.manager
+                {
+                    panel.note.set_label(e);
+                }
+            }
             Intent::Arm(turn, armed) => {
-                if self.flow_busy()
+                if flow.queued(&id)
+                    && self.flow_busy()
                     && self.active.turn.as_ref() == Some(&turn)
                     && (!armed || !self.blocked())
                 {
@@ -411,6 +564,11 @@ impl Client {
                     Job::Edit => Action::Edit,
                     Job::Remove => Action::Remove,
                     Job::Start => Action::Start,
+                    Job::RunOne => {
+                        self.active.flow.close_manager();
+                        self.flow_start(key, false);
+                        return;
+                    }
                     Job::Steer(turn) => Action::SteerQueued(key, turn),
                 };
                 if matches!(action, Action::Start | Action::SteerQueued(..)) {
@@ -422,5 +580,56 @@ impl Client {
             }
             Intent::Close => {}
         }
+    }
+
+    fn manage_copy(&mut self, thread: &str, intent: Intent) -> Result<(), &'static str> {
+        let other = self.other_queue_bytes();
+        let flow = &mut self.active.flow;
+        let Some(panel) = flow.manager.as_ref() else {
+            return Ok(());
+        };
+        let Some(saved) = panel.saved.as_ref() else {
+            return Err(panel
+                .issue
+                .unwrap_or("Saving a queue needs a verified ChatGPT account and workspace."));
+        };
+        match intent {
+            Intent::Load => {
+                if saved.texts.is_empty() {
+                    return Err("No saved copy for this chat.");
+                }
+                saved.current()?;
+                let texts = saved.texts.clone();
+                flow.restore_copy(thread, &texts, &mut self.serial, other)?;
+            }
+            Intent::AskErase if !saved.texts.is_empty() => panel.confirm(vec![]),
+            Intent::AskSave if !flow.armed(thread) => {
+                if let Some(q) = flow.queue(thread) {
+                    panel.confirm(saved::capture(q)?);
+                }
+            }
+            Intent::AskSave => return Err("Pause the queue before saving a copy."),
+            Intent::Write(texts) => {
+                if !texts.is_empty()
+                    && (flow.armed(thread)
+                        || flow
+                            .queue(thread)
+                            .is_none_or(|q| saved::capture(q).as_ref() != Ok(&texts)))
+                {
+                    return Err("The queue changed. Check the messages and save again.");
+                }
+                let panel = flow.manager.as_mut().unwrap();
+                let saved = panel.saved.as_mut().unwrap();
+                saved.replace(texts)?;
+                panel.last.take();
+                panel.feedback.set(Some(if saved.texts.is_empty() {
+                    "Saved copy erased."
+                } else {
+                    "Copy saved on this device. It stays unchanged after you send messages."
+                }));
+            }
+            _ => {}
+        }
+        Ok(())
     }
 }

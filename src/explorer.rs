@@ -1,6 +1,7 @@
 //! Workspace browser. All traversal is relative to pinned directory
 //! descriptors. Only explicit Text searches read file contents.
 mod contents;
+mod patterns;
 mod picks;
 mod tree;
 use crate::{Event, Sender, emit, icons, ui};
@@ -9,6 +10,7 @@ use gtk::{
     gio, glib,
     prelude::*,
 };
+use patterns::Patterns;
 use std::{
     cell::{Cell, RefCell},
     fs::{self, File, OpenOptions},
@@ -234,6 +236,8 @@ pub struct Browser {
     crumb: gtk::Label,
     attach: gtk::Button,
     search: gtk::SearchEntry,
+    filter_files: gtk::ToggleButton,
+    patterns: gtk::SearchEntry,
     tree: gtk::ToggleButton,
     text: gtk::ToggleButton,
     searching: Cell<bool>,
@@ -271,6 +275,11 @@ impl Browser {
         crumb.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
         home.set_child(Some(&crumb));
         nav.append(&home);
+        let filter_files = gtk::ToggleButton::new();
+        filter_files.set_child(Some(&ui::label("Filter", "")));
+        filter_files.set_tooltip_text(Some("Filter file names and paths · turn off to clear"));
+        filter_files.set_visible(false);
+        nav.append(&filter_files);
         let attach = icon("mail-attachment-symbolic", "Attach to this chat");
         attach.set_visible(false);
         nav.append(&attach);
@@ -301,6 +310,38 @@ impl Browser {
         let refresh = icon("view-refresh-symbolic", "Refresh folder");
         line.append(&refresh);
         folder.append(&line);
+
+        let filter_bar = gtk::Box::new(H, 5);
+        filter_bar.set_visible(false);
+        filter_bar.append(&ui::label("Files", "minor"));
+        let patterns = gtk::SearchEntry::new();
+        patterns.set_placeholder_text(Some("*.md, *.txt, !archive/**"));
+        patterns.set_hexpand(true);
+        patterns.set_width_chars(6);
+        patterns.update_property(&[gtk::accessible::Property::Label("File patterns")]);
+        filter_bar.append(&patterns);
+        let guide = gtk::MenuButton::new();
+        guide.set_label("?");
+        guide.set_tooltip_text(Some("How to filter files"));
+        guide.update_property(&[gtk::accessible::Property::Label("How to filter files")]);
+        let help = gtk::Popover::new();
+        let examples = gtk::Box::new(V, 6);
+        examples.append(&ui::label("FILE PATTERNS", "action"));
+        examples.append(&ui::label(
+            "Separate patterns with commas.\nUse ! to exclude matches.\nCase is ignored.",
+            "",
+        ));
+        examples.append(&ui::label(
+            "*.rs, *.md   Files anywhere\nsrc/*.rs     Directly in src\n./*.md       Current folder only\n!tests/**    Skip the tests tree\n!**/old/**   Skip old at any depth", "minor",
+        ));
+        examples.append(&ui::label(
+            "* matches part of a name\n? matches one character\n** matches any number of folders",
+            "",
+        ));
+        help.set_child(Some(&examples));
+        guide.set_popover(Some(&help));
+        filter_bar.append(&guide);
+        folder.append(&filter_bar);
 
         let criteria = Rc::new(RefCell::new(Criteria::default()));
         let test = criteria.clone();
@@ -338,6 +379,8 @@ impl Browser {
             crumb,
             attach,
             search,
+            filter_files,
+            patterns,
             tree,
             text,
             searching: Cell::new(false),
@@ -376,17 +419,19 @@ impl Browser {
                 b.activate(i);
             }
         });
-        let weak = Rc::downgrade(&browser);
-        browser.search.connect_activate(move |_| {
-            if let Some(b) = weak.upgrade() {
-                if (b.tree.is_active() || b.searching.get()) && b.visible.n_items() == 0 {
-                    // Enter can precede the worker result for the final key.
-                    b.preview_first.set(true);
-                } else {
-                    b.activate(0);
+        for field in [&browser.search, &browser.patterns] {
+            let weak = Rc::downgrade(&browser);
+            field.connect_activate(move |_| {
+                if let Some(b) = weak.upgrade() {
+                    if (b.tree.is_active() || b.searching.get()) && b.visible.n_items() == 0 {
+                        // Enter can precede the worker result for the final key.
+                        b.preview_first.set(true);
+                    } else {
+                        b.activate(0);
+                    }
                 }
-            }
-        });
+            });
+        }
         let weak = Rc::downgrade(&browser);
         browser.up.connect_clicked(move |_| {
             if let Some(b) = weak.upgrade() {
@@ -408,8 +453,27 @@ impl Browser {
                 b.refresh();
             }
         });
+        let weak = Rc::downgrade(&browser);
+        let bar = filter_bar.clone();
+        browser.filter_files.connect_toggled(move |button| {
+            let Some(b) = weak.upgrade() else { return };
+            bar.set_visible(button.is_active());
+            if button.is_active() {
+                b.patterns.grab_focus();
+            } else {
+                b.patterns.set_text("");
+                b.focus();
+            }
+        });
+        let weak = Rc::downgrade(&browser);
+        browser.patterns.connect_changed(move |_| {
+            if let Some(b) = weak.upgrade() {
+                b.update_search();
+            }
+        });
         for mode in [&browser.tree, &browser.text] {
             let weak = Rc::downgrade(&browser);
+            let bar = filter_bar.clone();
             mode.connect_toggled(move |button| {
                 let Some(b) = weak.upgrade() else { return };
                 let other = if button == &b.tree { &b.text } else { &b.tree };
@@ -418,6 +482,9 @@ impl Browser {
                 } else if other.is_active() {
                     return;
                 }
+                let recursive = b.tree.is_active() || b.text.is_active();
+                b.filter_files.set_visible(recursive);
+                bar.set_visible(recursive && b.filter_files.is_active());
                 b.search.set_placeholder_text(Some(if b.text.is_active() {
                     "Search contents"
                 } else if b.tree.is_active() {
@@ -461,11 +528,8 @@ impl Browser {
         browser.search.connect_changed(move |entry| {
             by_name.borrow_mut().needle = entry.text().to_lowercase();
             if let Some(b) = weak.upgrade() {
-                if b.text.is_active() {
-                    b.refresh();
-                } else if b.tree.is_active() {
-                    b.preview_first.set(false);
-                    b.search_tree();
+                if b.tree.is_active() || b.text.is_active() {
+                    b.update_search();
                 } else {
                     query.changed(gtk::FilterChange::Different);
                     b.count();
@@ -499,6 +563,14 @@ impl Browser {
     }
     pub fn focus(&self) {
         self.search.grab_focus();
+    }
+    fn update_search(self: &Rc<Self>) {
+        if self.text.is_active() {
+            self.refresh();
+        } else if self.tree.is_active() {
+            self.preview_first.set(false);
+            self.search_tree();
+        }
     }
     fn count(&self) {
         let suffix = self.suffix.borrow();
@@ -534,11 +606,21 @@ impl Browser {
         let objects: Vec<_> = entries.into_iter().map(glib::BoxedAnyObject::new).collect();
         self.store.extend_from_slice(&objects);
     }
+    fn file_patterns(&self) -> Option<Patterns> {
+        Patterns::parse(&self.patterns.text())
+            .inspect_err(|message| self.feedback(message, true))
+            .ok()
+    }
     fn search_tree(self: &Rc<Self>) {
         let Some(index) = self.index.borrow().clone() else {
             return;
         };
         let ticket = self.pending("Filtering files…");
+        self.scan_token.replace(Arc::new(()));
+        let token = Arc::downgrade(&self.scan_token.borrow());
+        let Some(patterns) = self.file_patterns() else {
+            return;
+        };
         let query = self.search.text().to_lowercase();
         let weak = Rc::downgrade(self);
         glib::MainContext::default().spawn_local(async move {
@@ -546,7 +628,7 @@ impl Browser {
             if weak.upgrade().is_none_or(|b| b.generation.get() != ticket) {
                 return;
             }
-            let result = gio::spawn_blocking(move || index.search(&query)).await;
+            let result = gio::spawn_blocking(move || index.search(&query, &patterns, &token)).await;
             let Some(b) = weak.upgrade().filter(|b| b.generation.get() == ticket) else {
                 return;
             };
@@ -598,7 +680,10 @@ impl Browser {
         } else {
             "Reading folder…"
         });
-        if text {
+        let patterns = if text {
+            let Some(patterns) = self.file_patterns() else {
+                return;
+            };
             if let Err(message) = contents::validate(&query) {
                 self.status.set_text(message);
                 self.status
@@ -606,7 +691,10 @@ impl Browser {
                 return;
             }
             self.searching.set(true);
-        }
+            patterns
+        } else {
+            Patterns::default()
+        };
         let pinned = self.root.borrow().clone();
         let base = self.base.clone();
         let weak = Rc::downgrade(self);
@@ -623,7 +711,8 @@ impl Browser {
                     None => Root::new(base)?,
                 };
                 let listing = if text {
-                    let (rows, status) = contents::search(&root, &dir, hidden, &query, token)?;
+                    let (rows, status) =
+                        contents::search(&root, &dir, hidden, &query, &patterns, token)?;
                     Source::Text(rows, status)
                 } else if tree {
                     Source::Tree(tree::Index::build(&root, &dir, hidden, token)?)
@@ -778,6 +867,7 @@ impl Browser {
         } else {
             self.selected.replace(Some(choice.clone()));
             self.folder.set_visible(false);
+            self.filter_files.set_visible(false);
             self.attach.set_visible(true);
             self.up.set_sensitive(true);
             self.up.set_tooltip_text(Some("Back to folder"));
@@ -788,6 +878,8 @@ impl Browser {
     fn back(self: &Rc<Self>) {
         if self.selected.take().is_some() {
             self.folder.set_visible(true);
+            self.filter_files
+                .set_visible(self.tree.is_active() || self.text.is_active());
             self.attach.set_visible(false);
             self.up
                 .set_sensitive(!self.dir.borrow().as_os_str().is_empty());
@@ -869,16 +961,27 @@ mod tests {
             tree::Index::build(&root, Path::new(dir), hidden, Arc::downgrade(&guard)).unwrap()
         };
         let index = scan("", false);
-        let (files, status) = index.search("");
+        let all = Patterns::default();
+        let ticket = Arc::downgrade(&guard);
+        let (files, status) = index.search("", &all, &ticket);
         assert_eq!(
             files.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
             ["src/a.rs", "src/tests/A.rs"]
         );
         assert_eq!(status, "2 files · 5 skipped");
-        assert_eq!(index.search("tests/a").0[0].name, "src/tests/A.rs");
-        assert_eq!(scan("", true).search("a.rs").0.len(), 3);
-        assert_eq!(scan("target", false).search("").0[0].name, "A.rs");
-        assert_eq!(scan("src", true).search(".notes").0[0].name, ".notes/A.rs");
+        assert_eq!(
+            index.search("tests/a", &all, &ticket).0[0].name,
+            "src/tests/A.rs"
+        );
+        assert_eq!(scan("", true).search("a.rs", &all, &ticket).0.len(), 3);
+        assert_eq!(
+            scan("target", false).search("", &all, &ticket).0[0].name,
+            "A.rs"
+        );
+        assert_eq!(
+            scan("src", true).search(".notes", &all, &ticket).0[0].name,
+            ".notes/A.rs"
+        );
         assert!(tree::Index::build(&root, Path::new(""), true, std::sync::Weak::new()).is_err());
     }
     #[test]
@@ -896,6 +999,7 @@ mod tests {
             Path::new("src"),
             false,
             "zółw.*",
+            &Patterns::default(),
             Arc::downgrade(&guard),
         )
         .unwrap();
@@ -935,6 +1039,7 @@ mod tests {
                 Path::new("src"),
                 hidden,
                 query,
+                &Patterns::default(),
                 Arc::downgrade(&guard),
             )
         };
@@ -951,6 +1056,7 @@ mod tests {
                 Path::new("src"),
                 true,
                 "original",
+                &Patterns::default(),
                 std::sync::Weak::new()
             )
             .is_err()
@@ -961,6 +1067,28 @@ mod tests {
         assert!(status.starts_with("Partial"));
     }
     #[test]
+    fn text_filter_runs_before_reads_and_limits() {
+        let Fixture(ref base) = Fixture::new();
+        fs::write(base.join("a.log"), "original\n".repeat(1001)).unwrap();
+        fs::write(base.join("b.log"), b"original\0").unwrap();
+        fs::write(base.join("src/a.test.rs"), "original").unwrap();
+        fs::write(base.join("src/.hidden.rs"), "original").unwrap();
+        let root = Root::new(base.clone()).unwrap();
+        let guard = Arc::new(());
+        let (rows, status) = contents::search(
+            &root,
+            Path::new(""),
+            false,
+            "original",
+            &Patterns::parse("src/**/*.rs, !*.test.rs").unwrap(),
+            Arc::downgrade(&guard),
+        )
+        .unwrap();
+        assert_eq!(status, "1 line · 1 file searched");
+        assert_eq!(rows[0].name, "src/a.rs");
+    }
+
+    #[test]
     fn tree_reports_depth_limit() {
         let Fixture(ref base) = Fixture::new();
         let deep = base.join("d/".repeat(34));
@@ -970,7 +1098,12 @@ mod tests {
         let guard = Arc::new(());
         let index =
             tree::Index::build(&root, Path::new(""), false, Arc::downgrade(&guard)).unwrap();
-        assert_eq!(index.search("deep").1, "0 files · partial scan");
+        assert_eq!(
+            index
+                .search("deep", &Patterns::default(), &Arc::downgrade(&guard))
+                .1,
+            "0 files · partial scan"
+        );
     }
     #[test]
     fn replaced_workspace_cannot_be_reused() {

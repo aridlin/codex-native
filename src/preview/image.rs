@@ -2,7 +2,9 @@
 //! ImageMagick, and import tightly packed pixels rather than decoding on GTK.
 use super::convert;
 mod actions;
+mod region;
 pub(super) use actions::{Actions, Original, connect};
+pub(super) use region::Frame;
 use std::{io::Write, process::Stdio, sync::Arc};
 
 const EDGE: usize = 2560;

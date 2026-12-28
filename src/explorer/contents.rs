@@ -1,6 +1,6 @@
 //! Explicit literal search. A worker retains only matching snippets and file
 //! identities. The original, scoped selection is revalidated on user actions.
-use super::{Entry, Root, fd, tree, ui, unsafe_char, walk};
+use super::{Entry, Patterns, Root, fd, tree, ui, unsafe_char, walk};
 use gtk::{glib, prelude::*};
 use std::{
     fs::{File, Metadata},
@@ -144,6 +144,7 @@ pub(super) fn search(
     dir: &Path,
     hidden: bool,
     query: &str,
+    patterns: &Patterns,
     token: Weak<()>,
 ) -> Result<(Vec<Entry>, String), String> {
     validate(query)?;
@@ -153,17 +154,26 @@ pub(super) fn search(
     let mut hits = vec![];
     let mut scanned = 0;
     let mut skipped = index.skipped;
-    let mut partial = index.incomplete() || index.files.len() > MAX_FILES;
+    let mut partial = index.incomplete();
+    let mut candidates = 0;
     let mut remaining = MAX_BYTES;
     let start = Instant::now();
-    'scan: for entry in index.files.iter().take(MAX_FILES) {
+    'scan: for entry in &index.files {
         if token.strong_count() == 0 {
             return Err(CANCELLED.into());
         }
-        if remaining == 0 || start.elapsed() >= MAX_TIME {
+        if start.elapsed() >= MAX_TIME {
             partial = true;
             break;
         }
+        if !patterns.accepts(&entry.lower) {
+            continue;
+        }
+        if candidates == MAX_FILES || remaining == 0 {
+            partial = true;
+            break;
+        }
+        candidates += 1;
         let Some((text, version)) = read(&folder, &entry.name, &mut remaining) else {
             skipped += 1;
             partial |= remaining == 0;

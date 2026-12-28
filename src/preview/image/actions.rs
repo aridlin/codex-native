@@ -1,6 +1,7 @@
 //! Clipboard gets image pixels, Save As gets the unmodified original. Retain
 //! the already checked descriptor so no path is reinterpreted at save time.
 use super::super::{H, Pane, action, click, icon, pdf::Version};
+use super::region::Region;
 use gtk::{cairo, gdk, gio, glib, prelude::*};
 use std::{
     cell::RefCell,
@@ -110,7 +111,8 @@ pub(in crate::preview) struct Actions {
     pub row: gtk::Box,
     pub copy: gtk::Button,
     pub save: gtk::Button,
-    current: RefCell<Option<(Original, cairo::ImageSurface)>>,
+    pub(in crate::preview) region: Region,
+    pub(super) current: RefCell<Option<(Original, cairo::ImageSurface)>>,
 }
 
 impl Actions {
@@ -120,6 +122,8 @@ impl Actions {
         copy.update_property(&[gtk::accessible::Property::Label("Copy image")]);
         let save = action("SAVE AS");
         save.set_tooltip_text(Some("Save the original image as a new file · Ctrl S"));
+        let region = Region::new();
+        row.append(&region.button);
         row.append(&copy);
         row.append(&save);
         row.set_visible(false);
@@ -127,12 +131,15 @@ impl Actions {
             row,
             copy,
             save,
+            region,
             current: RefCell::default(),
         }
     }
 
     pub fn clear(&self) {
         self.current.take();
+        self.region.clear();
+        self.copy.set_sensitive(true);
         self.row.set_visible(false);
     }
 
@@ -146,9 +153,10 @@ impl Actions {
         } else {
             format!("Copy image at {w} × {h} px · Ctrl C")
         };
-        self.copy.set_tooltip_text(Some(&format!(
-            "{note}\nFirst frame without preview rotation."
-        )));
+        self.region.set_tip(
+            format!("{note}\nFirst frame without preview rotation."),
+            &self.copy,
+        );
         self.current.replace(Some((source, surface)));
         self.row.set_visible(true);
     }
@@ -156,6 +164,7 @@ impl Actions {
 
 pub(in crate::preview) fn connect(s: &Pane) {
     let actions = &s.pdf.actions;
+    actions.region.connect(s);
     click(s, &actions.copy, |s| {
         let current = s.pdf.actions.current.borrow();
         let Some((_, surface)) = current.as_ref() else {
@@ -165,18 +174,26 @@ pub(in crate::preview) fn connect(s: &Pane) {
         let format = gdk::MemoryFormat::B8g8r8a8Premultiplied;
         #[cfg(target_endian = "big")]
         let format = gdk::MemoryFormat::A8r8g8b8Premultiplied;
-        let (w, h) = (surface.width(), surface.height());
-        let result = surface.with_data(|bytes| {
-            let texture = gdk::MemoryTexture::new(
-                w,
-                h,
-                format,
-                &glib::Bytes::from(bytes),
-                surface.stride() as usize,
-            );
+        let result = if s.pdf.actions.region.active() {
+            s.pdf
+                .actions
+                .region
+                .crop(surface, s.pdf.rotation.get())
+                .and_then(|part| {
+                    let (w, h) = (part.width(), part.height());
+                    let pixels = glib::Bytes::from_owned(part.take_data().ok()?);
+                    Some((w, h, pixels))
+                })
+        } else {
+            let mut result = None;
+            let _ = surface.with_data(|bytes| {
+                result = Some((surface.width(), surface.height(), glib::Bytes::from(bytes)));
+            });
+            result
+        };
+        if let Some((w, h, pixels)) = result {
+            let texture = gdk::MemoryTexture::new(w, h, format, &pixels, 4 * w as usize);
             s.root.clipboard().set_texture(&texture);
-        });
-        if result.is_ok() {
             s.status(&format!("Copied {w} × {h} px"));
         } else {
             s.status("Image unavailable.");

@@ -1,13 +1,9 @@
 //! A bookmark links to a reply. Only the name the user accepts, the thread
 //! ID and a fixed-size opaque message key are written, never the full reply.
+use crate::file_lock::{FileLock, read_private};
 use gtk::glib;
 use serde_json::{Value, json};
-use std::{
-    fs::{self, File},
-    io::{ErrorKind, Read},
-    os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
-    path::Path,
-};
+use std::{fs, path::Path};
 
 use super::{Key, Mark};
 
@@ -60,26 +56,9 @@ fn load_rows(data: &Value) -> Result<Vec<Mark>> {
 }
 
 pub(super) fn load(path: &Path) -> Result<Vec<Mark>> {
-    let file = match File::options()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
-        .open(path)
-    {
-        Ok(f) => f,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(vec![]),
-        Err(_) => return Err(PRIVATE),
+    let Some(bytes) = read_private(path, MAX).map_err(|_| PRIVATE)? else {
+        return Ok(vec![]);
     };
-    let meta = file.metadata().map_err(|_| PRIVATE)?;
-    if !meta.is_file() || meta.mode() & 0o077 != 0 || meta.nlink() != 1 || meta.len() > MAX {
-        return Err(PRIVATE);
-    }
-    let mut bytes = Vec::new();
-    file.take(MAX + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|_| INVALID)?;
-    if bytes.len() as u64 > MAX {
-        return Err(INVALID);
-    }
     load_rows(&serde_json::from_slice(&bytes).map_err(|_| INVALID)?)
 }
 
@@ -115,22 +94,13 @@ pub(super) fn change(
         return Err(STALE);
     }
     let Some(path) = path else { return Ok(rows) };
-    let dir = path.parent().ok_or(PRIVATE)?;
-    fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(dir)
-        .map_err(|_| PRIVATE)?;
-    let handle = File::options()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-        .open(dir)
-        .map_err(|_| PRIVATE)?;
-    if handle.metadata().map_err(|_| PRIVATE)?.mode() & 0o077 != 0 {
-        return Err(PRIVATE);
-    }
-    let _lock =
-        crate::file_lock::FileLock::acquire(handle).map_err(|_| "Bookmarks busy. Try again.")?;
+    let _lock = FileLock::private_parent(path).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::WouldBlock {
+            "Bookmarks busy. Try again."
+        } else {
+            PRIVATE
+        }
+    })?;
     if load(path)? != before {
         return Err(STALE);
     }
@@ -156,6 +126,7 @@ pub(super) fn change(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::MetadataExt;
     fn key(id: &str) -> Key {
         Key {
             thread: "demo-1".into(),

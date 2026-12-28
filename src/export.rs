@@ -2,6 +2,7 @@
 //! this session. Neither read sends a receipt, navigates or writes a file.
 mod markdown;
 mod pdf;
+mod range;
 use crate::{
     Client, Event, Phase, Request as Rpc, emit, icons,
     press::{self, Style},
@@ -32,6 +33,7 @@ struct Export {
     doc: Document,
     window: gtk::Window,
     tools: gtk::CheckButton,
+    range: range::Bar,
     preview: gtk::TextView,
     status: gtk::Label,
     buttons: gtk::Box,
@@ -67,7 +69,7 @@ impl Format {
     async fn save(
         self,
         window: &gtk::Window,
-        preview: &gtk::TextView,
+        text: String,
         label: &gtk::Label,
         web: bool,
     ) -> Result<String, &'static str> {
@@ -96,7 +98,6 @@ impl Format {
         if !window.is_visible() {
             return Ok("Save cancelled".into());
         }
-        let text = markdown(preview);
         let (bytes, message) = match self {
             Self::Markdown => (text.into_bytes(), "Markdown saved".into()),
             Self::Pdf => {
@@ -199,8 +200,6 @@ impl Export {
             gtk::CheckButton::with_label("Include tool summaries, file paths, commands and output");
         tools.set_sensitive(false);
         tools.set_visible(!web);
-        let tx = c.active.tx.for_page(0);
-        tools.connect_toggled(move |_| emit(&tx, Event::Export(Action::Render(id))));
         body.append(&tools);
         let note = ui::label(
             "Review the text for private details before sharing.",
@@ -212,7 +211,10 @@ impl Export {
         status.add_css_class("goal-note");
         bottom.append(&status);
         let buttons = gtk::Box::new(H, 8);
+        let range = range::Bar::new(web, id, c.active.tx.for_page(0), &preview, &tools, &buttons);
+        body.insert_child_after(&range.row, Some(&help));
         let copy = button("COPY", Style::Key);
+        copy.set_tooltip_text(Some("Copy the whole preview as Markdown"));
         let pdf = button("SAVE PDF", Style::Key);
         pdf.set_tooltip_text(Some("Save the preview as searchable A4 pages"));
         let save = button("SAVE MD", Style::Primary);
@@ -230,6 +232,7 @@ impl Export {
             label.set_tooltip_text(None);
         });
         for (button, format) in [(save, Format::Markdown), (pdf, Format::Pdf)] {
+            let span = range.row.clone();
             let (weak, reader, label, controls, option) = (
                 window.downgrade(),
                 preview.clone(),
@@ -244,16 +247,21 @@ impl Export {
                 controls.set_sensitive(false);
                 let enabled = option.is_sensitive();
                 option.set_sensitive(false);
-                let (reader, label, option) = (reader.clone(), label.clone(), option.clone());
+                span.set_sensitive(false);
+                // Freeze precisely the preview visible at the time of the
+                // click, before opening an asynchronous file chooser.
+                let source = markdown(&reader);
+                let (label, option, span) = (label.clone(), option.clone(), span.clone());
                 glib::MainContext::default().spawn_local(async move {
                     let text = format
-                        .save(&w, &reader, &label, web)
+                        .save(&w, source, &label, web)
                         .await
                         .unwrap_or_else(String::from);
                     label.set_text(&text);
                     label.set_tooltip_text(Some(&text));
                     controls.set_sensitive(true);
                     option.set_sensitive(enabled);
+                    span.set_sensitive(true);
                 });
             });
         }
@@ -283,6 +291,7 @@ impl Export {
             doc: Document::default(),
             window,
             tools,
+            range,
             preview,
             status,
             buttons,
@@ -301,15 +310,35 @@ impl Export {
         self.buttons.set_sensitive(true);
     }
     fn render(&self) {
-        let noun = if self.doc.turns() == 1 {
+        let total = self.doc.turns();
+        let span = self.range.selected(total);
+        let Some(excerpt) = span
+            .clone()
+            .and_then(|r| self.doc.render(r, self.tools.is_active()))
+        else {
+            self.range.boundaries.borrow_mut().clear();
+            self.preview.buffer().set_text("");
+            self.buttons.set_sensitive(false);
+            self.status.set_tooltip_text(None);
+            self.status.add_css_class("error");
+            let hint = if span.is_none() {
+                format!("Use 1 to {total} in ascending order.")
+            } else {
+                "No visible messages in this range.".into()
+            };
+            self.status.set_text(&hint);
+            return;
+        };
+        self.status.remove_css_class("error");
+        let n = excerpt.entries.len();
+        let unit = if self.thread.is_some() {
             "turn"
         } else {
-            "turns"
+            "message"
         };
-        self.present_text(
-            &self.doc.render(self.tools.is_active()),
-            &format!("{} saved {noun}", self.doc.turns()),
-        );
+        let plural = if n == 1 { "" } else { "s" };
+        self.range.boundaries.replace(excerpt.entries);
+        self.present_text(&excerpt.text, &format!("{n} {unit}{plural}"));
     }
     fn error(&mut self, reason: &str) {
         self.reading = None;
@@ -341,9 +370,9 @@ impl Client {
             self.export.reset();
             let mut s = Export::new(self, None);
             match result {
-                Ok((text, count)) => {
-                    let noun = if count == 1 { "message" } else { "messages" };
-                    s.present_text(&text, &format!("{count} {noun}"));
+                Ok(doc) => {
+                    s.doc = doc;
+                    s.range.ready(s.doc.turns());
                 }
                 Err(reason) => s.error(reason),
             }
@@ -407,7 +436,7 @@ impl Client {
                     s.tools
                         .set_label(Some("Tool details exceed 8 MiB and were omitted."));
                 }
-                s.render();
+                s.range.ready(s.doc.turns());
             }
         }
     }
@@ -423,9 +452,7 @@ impl Client {
                 }
                 self.export.0 = None;
             }
-            Action::Render(id) if s.id == id && s.thread.is_some() && s.buttons.is_sensitive() => {
-                s.render()
-            }
+            Action::Render(id) if s.id == id && s.range.pending.replace(false) => s.render(),
             Action::Timeout(seq) if s.reading == Some(seq) => {
                 self.pending.remove(&seq);
                 s.error("Reading history timed out. Close and try again.");

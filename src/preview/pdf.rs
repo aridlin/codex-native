@@ -61,14 +61,14 @@ pub(super) struct Viewer {
     original: Cell<Option<(u32, u32)>>,
     rotate: gtk::Button,
     viewport: gtk::Viewport,
-    area: gtk::DrawingArea,
+    pub(super) area: gtk::DrawingArea,
     raster: RefCell<Option<cairo::ImageSurface>>,
     detail: detail::Layer,
     page: Cell<u32>,
     total: Cell<u32>,
-    rotation: Cell<u8>,
+    pub(super) rotation: Cell<u8>,
     zoom: Cell<Zoom>,
-    scale: Cell<f64>,
+    pub(super) scale: Cell<f64>,
     document: RefCell<Option<text::Document>>,
     serial: Cell<u64>,
 }
@@ -178,24 +178,14 @@ impl Viewer {
     fn draw(&self, cr: &cairo::Context, width: i32, height: i32) {
         let raster = self.raster.borrow();
         let Some(image) = raster.as_ref() else { return };
-        // Snap the image edge, not its center, to the pixel grid. At 1:1,
-        // odd-sized screenshots stay sharp in even-sized viewports.
-        let (w, h) = if self.rotation.get() % 2 == 1 {
-            (image.height(), image.width())
-        } else {
-            (image.width(), image.height())
-        };
-        let center = |viewport, size| {
-            let half = f64::from(size) * self.scale.get() * 0.5;
-            (f64::from(viewport) * 0.5 - half).round() + half
-        };
-        cr.translate(center(width, w), center(height, h));
-        cr.rotate(f64::from(self.rotation.get()) * std::f64::consts::FRAC_PI_2);
-        cr.scale(self.scale.get(), self.scale.get());
-        cr.translate(
-            f64::from(image.width()) * (-0.5),
-            f64::from(image.height()) * (-0.5),
+        let frame = super::image::Frame::new(
+            image,
+            (width, height),
+            self.scale.get(),
+            self.rotation.get(),
         );
+        let _ = cr.save();
+        frame.transform(cr);
         let detail = self.detail.surface.borrow();
         if cr
             .set_source_surface(detail.as_ref().unwrap_or(image), 0.0, 0.0)
@@ -210,10 +200,12 @@ impl Viewer {
             let _ = cr.paint();
             text::draw(self, cr);
         }
+        let _ = cr.restore();
+        self.actions.region.draw(cr, frame);
     }
 }
 
-fn layout(s: &Pane) {
+pub(super) fn layout(s: &Pane) {
     let v = &s.pdf;
     let raster = v.raster.borrow();
     let Some(image) = raster.as_ref() else { return };
@@ -239,7 +231,11 @@ fn layout(s: &Pane) {
     v.minus.set_sensitive(scale > MIN);
     let overflow =
         w as f64 * scale > viewport.0 as f64 + 0.5 || h as f64 * scale > viewport.1 as f64 + 0.5;
-    v.area.set_cursor_from_name(overflow.then_some("grab"));
+    v.area.set_cursor_from_name(if v.actions.region.active() {
+        Some("crosshair")
+    } else {
+        overflow.then_some("grab")
+    });
     for (mode, b) in [
         (Zoom::Page, &v.fit),
         (Zoom::Width, &v.width),
@@ -255,7 +251,9 @@ fn layout(s: &Pane) {
     let zoom = format!("{:.0}% · {degrees}°", scale * 100.0);
     if let Some((ow, oh)) = v.original.get() {
         let (pw, ph) = dimensions;
-        if dimensions == (ow as i32, oh as i32) {
+        if v.actions.region.active() {
+            v.actions.region.status(s);
+        } else if dimensions == (ow as i32, oh as i32) {
             s.status(&format!("{pw} × {ph} px · {zoom}"));
         } else {
             s.status(&format!("Preview {pw} × {ph} · {zoom}"));
@@ -414,24 +412,32 @@ pub(super) fn connect(s: &Pane) {
         });
     }
     let drag = gtk::GestureDrag::new();
-    let origin = Rc::new(Cell::new((0.0, 0.0)));
+    let origin = Rc::new(Cell::new(None));
     let start = origin.clone();
     let weak = Rc::downgrade(s);
-    drag.connect_drag_begin(move |_, _, _| {
+    drag.connect_drag_begin(move |_, x, y| {
         if let Some(s) = weak.upgrade() {
             s.pdf.area.grab_focus();
-            start.set((
+            if s.pdf.actions.region.active() {
+                s.pdf.actions.region.begin(&s, x, y);
+                start.set(None);
+                return;
+            }
+            start.set(Some((
                 s.scroll.hadjustment().value(),
                 s.scroll.vadjustment().value(),
-            ));
+            )));
         }
     });
     let weak = Rc::downgrade(s);
-    drag.connect_drag_update(move |_, x, y| {
+    drag.connect_drag_update(move |drag, x, y| {
         if let Some(s) = weak.upgrade() {
-            let (left, top) = origin.get();
-            s.scroll.hadjustment().set_value(left - x);
-            s.scroll.vadjustment().set_value(top - y);
+            if let Some((left, top)) = origin.get() {
+                s.scroll.hadjustment().set_value(left - x);
+                s.scroll.vadjustment().set_value(top - y);
+            } else if let Some((x0, y0)) = drag.start_point() {
+                s.pdf.actions.region.update(&s, x0 + x, y0 + y);
+            }
         }
     });
     // Measure against the stationary viewport. The page itself moves under
@@ -456,6 +462,7 @@ pub(super) fn connect(s: &Pane) {
         });
     }
     click(s, &v.rotate, |s| {
+        s.pdf.actions.region.turn(s);
         s.pdf.rotation.set((s.pdf.rotation.get() + 1) % 4);
         layout(s);
     });
@@ -504,6 +511,9 @@ pub(super) fn connect(s: &Pane) {
         }
         let ctrl = mods.contains(gdk::ModifierType::CONTROL_MASK);
         let pdf = v.original.get().is_none();
+        if !pdf && !ctrl && v.actions.region.key(&s, key, mods) {
+            return glib::Propagation::Stop;
+        }
         let typing = pdf && v.number.focus_child().is_some();
         let button = match key {
             gdk::Key::c if ctrl && !pdf => &v.actions.copy,

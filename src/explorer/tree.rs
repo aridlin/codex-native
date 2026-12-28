@@ -1,6 +1,6 @@
 //! An in-memory file-name snapshot scoped to the current folder. Scanning
 //! and filtering both run in workers. Never read or cache file contents.
-use super::{Entry, Root, fd, pin};
+use super::{Entry, Patterns, Root, fd, pin};
 use std::{
     fs::{self, File},
     path::Path,
@@ -129,12 +129,22 @@ impl Index {
         Ok(())
     }
 
-    pub fn search(&self, needle: &str) -> (Vec<Entry>, String) {
+    pub fn search(
+        &self,
+        needle: &str,
+        patterns: &Patterns,
+        ticket: &Weak<()>,
+    ) -> (Vec<Entry>, String) {
         let mut hits = [vec![], vec![], vec![], vec![]];
         let mut count = 0;
         for entry in &self.files {
+            // A new keystroke invalidates the previous filter worker. Never
+            // let expensive patterns build a backlog on a large index.
+            if ticket.strong_count() == 0 {
+                return Default::default();
+            }
             let path = &entry.lower;
-            if !path.contains(needle) {
+            if !path.contains(needle) || !patterns.accepts(path) {
                 continue;
             }
             let file = path.rsplit('/').next().unwrap_or(path);
@@ -206,11 +216,21 @@ mod tests {
                 hit: None,
             });
         }
-        let (rows, status) = index.search("art");
+        let guard = Arc::new(());
+        let ticket = Arc::downgrade(&guard);
+        let (rows, status) = index.search("art", &Patterns::default(), &ticket);
         assert_eq!(rows.len(), MAX_RESULTS);
         assert_eq!(rows[0].name, "z/art");
         assert_eq!(rows[1].name, "y/artwork.svg");
         assert_eq!(rows[2].name, "x/charts.svg");
         assert_eq!(status, "First 1000 of 1003");
+        let (rows, status) = index.search("", &Patterns::parse("!art/**").unwrap(), &ticket);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(status, "3 files");
+        let (rows, _) = index.search("art", &Patterns::parse("y/*.svg").unwrap(), &ticket);
+        assert_eq!(rows[0].name, "y/artwork.svg");
+        assert_eq!(rows.len(), 1);
+        drop(guard);
+        assert!(index.search("", &Patterns::default(), &ticket).0.is_empty());
     }
 }

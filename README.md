@@ -164,15 +164,23 @@ Choose **Message** next to a running local Codex turn. **Enter** steers it now, 
 
 To stop a background turn, choose **Stop** beside its title, then **Stop turn**. This pauses its queue and leaves your current chat in place. If that turn ends while you decide, the confirmation expires. A follow-up requires a fresh confirmation.
 
-**Ctrl Shift Q** or `/queue` opens the current chat’s message queue. Select a follow-up to edit, move, remove or send it. While the task runs, **Pause** holds the queue without interrupting the current turn. Adding another follow-up keeps the queue paused. **Resume** allows automatic delivery after the turn succeeds. When the chat is idle, **Start** sends the selected message.
+**Ctrl Shift Q** or `/queue` opens the current chat’s message queue. Select a follow-up to edit, move, remove or send it. While the task runs, **Pause** holds the queue without interrupting the current turn. Adding another follow-up keeps the queue paused. **Resume** allows automatic delivery after the turn succeeds. When the chat is idle, **Run one** sends only the selected message and leaves the rest paused. **Start** sends your selection first and then continues in order.
 
 ![A paused queue with one file attachment and four follow-ups](screenshots/queue.png)
+
+In an existing Codex chat, open the queue and choose **+ Add** or press **Ctrl N** inside the queue. Type a message and press **Ctrl Enter** to add it without sending anything. You can build a paused queue before starting work. If the queue is already running, pause it first.
+
+![Choosing one message from a restored queue of three](screenshots/saved-queue.png)
+
+**Save** (**Ctrl S**) stores a reusable copy of this chat’s paused text queue. Open the same chat and choose **Load** (**Ctrl L**) with an empty queue to restore it paused. Review the messages before you start. Sending or editing a message leaves the saved copy unchanged. **Replace** updates it. The trash icon in the header erases the copy and keeps the open queue.
+
+Saving requires a verified ChatGPT account and workspace. Copies contain plain text, including any sensitive details, in owner-only files under `$XDG_STATE_HOME/codex-native/queues`. Each chat can save up to 64 messages of 256 KiB each, with a total limit of 2 MiB. Queues with files, skill chips or linked mentions stay in memory. Loading a copy grants no browser permissions.
 
 - [**Other chats**](screenshots/switcher.png) in the title bar lists background tasks. The count button works with the sidebar folded away. Select a task or use **Ctrl Tab**. **Answer** means a question is waiting. **Review** means a decision is available.
 - [**Unsent drafts**](screenshots/drafts.png) lists the Codex and ChatGPT drafts in this window. Press **Ctrl Shift D** or use the menu beside Recent. Select a row to restore the text, selection, attachments and Plan choice without sending anything. The client checks local attachments for changes before sending. Parked drafts share a 128 MiB limit in memory. The window warns before you quit with unsent work. Switching accounts or quitting clears the in-memory drafts. You can turn on [text recovery](#recover-unsent-text) for Codex chats.
 - **Prompt history** lets you reuse your text from this chat. Press ↑ in an empty composer or Alt ↑ with a draft. Browse with Alt ↑ and Alt ↓. Esc restores the draft and its selection until you edit the recalled text. Recall uses up to 100 loaded prompts per chat within 1 MiB. It neither resends a message nor reattaches old files.
 - **Pin** a Codex or ChatGPT conversation from its ⋮ menu or by right-clicking. Pinned conversations appear above Recent and still follow search. With a known ChatGPT user and workspace, the client stores Codex IDs and hashed ChatGPT IDs under `$XDG_STATE_HOME/codex-native/pins`. Otherwise pins last for this session. A pinned ChatGPT conversation needs a matching title source.
-- **Steer** sends a change of direction to the running Codex turn. **Queue** saves a separate follow-up until that turn succeeds. Select the queued text to edit it, use the arrows to reorder it, or remove it. [**Steer now**](screenshots/steer.png) sends just the selected follow-up to the current turn and leaves your composer draft alone. If delivery is uncertain, check the chat before retrying. Stop, an unconfirmed steer, a failure or either usage limit pauses automatic sending. Use **Start** to resume. Queued work belongs to this window and disappears when you close it.
+- **Steer** sends a change of direction to the running Codex turn. **Queue** saves a separate follow-up until that turn succeeds. Select the queued text to edit it, use the arrows to reorder it, or remove it. [**Steer now**](screenshots/steer.png) sends just the selected follow-up to the current turn and leaves your composer draft alone. If delivery is uncertain, check the chat before retrying. Stop, an unconfirmed steer, a failure or either usage limit pauses automatic sending. Use **Start** to resume. The live queue belongs to this window. Only text copies that you explicitly save survive a restart.
 - **Right-click** a Codex row or open its ⋮ menu to rename it, archive it, or copy its ID and available paths. Use the archive icon beside Recent to find and restore archived conversations. Finish active work and send or clear any draft before archiving.
 - **Branch into new chat** copies an idle Codex conversation through the server. Give the branch a name, then continue from its saved history. It opens read-only with Browser off. Branching sends no prompt and leaves drafts in the original chat. Both chats share the same folder and files.
 - [**Orange rows**](screenshots/unread.png) flag unread results. Bring the conversation into view and return to the latest message to clear the marker. When available, Codex supplies revisioned read state. A local marker for other completions contains no message text.
@@ -254,6 +262,10 @@ The Codex app server stores section membership and ordering. The filter belongs 
 ### Export saved conversations
 
 Open **Recent → ••• → Export chat to Markdown or PDF** or search for **Export** with F1. Review the text, then choose **Copy** for Markdown on the clipboard, **Save MD** for a text file or **Save PDF** for a searchable A4 document.
+
+For an excerpt, enter the first and last **turn** in Codex or **message** in ChatGPT, counting from 1. Both endpoints are included. You can also highlight text in the preview and choose **Keep turns** or **Keep messages**. This includes the full turns or messages touched by your selection. Review the updated preview before copying or saving. **All** brings the full conversation back. The size limits below apply before selecting a range.
+
+![Exporting turns two through four, with tool details excluded](screenshots/export-range.png)
 
 The client lays out the PDF locally using Cairo and Pango. It numbers the pages and styles headings, prompts and code. Links stay as text. Some Markdown formatting stays literal. PDF export supports up to 1,000 pages, 32 MiB of output and 64 KiB per input line.
 
@@ -565,6 +577,10 @@ The panel reports skipped entries and partial searches. Each scan covers up to 5
 
 ![Searching for owl files across subfolders](screenshots/file-tree.png)
 
+In **Tree** or **Text**, choose **Filter** to narrow the results by file or folder. For example, `*.md, *.txt, !archive/**` searches Markdown and text files outside the archive folder. Use `?` for one character, `*` within a name, `**` across folders and `./` for the current folder. Exclusions beginning with `!` take priority. Patterns ignore case and accept up to 16 comma-separated entries within 256 characters. Toggle **Filter** off to clear them.
+
+![Searching for owl in Markdown and text files outside the archive](screenshots/file-patterns.png)
+
 Choose **Text** and enter a phrase to search inside files under the current folder. Results show the relative path, line number and a highlighted excerpt. Click one to preview the matching line or press Enter to open the first result. The paperclip attaches the entire file. If it changed after the search, refresh the results first.
 
 ![Searching workspace files for a phrase beside a conversation](screenshots/contents.png)
@@ -577,7 +593,11 @@ Codex can display generated images, local image links, audio and video in the co
 
 ![An ODT field guide with headings, a list and a table at 850 × 565](screenshots/office-doc.png)
 
-Click a generated image, an embedded attachment or an image in **Chat files** to open Preview. Drag to pan. With Preview focused, use **+** and **−** to zoom, **0** for Fit, **W** for Width, **1** for 1:1 and **R** to rotate. Rotation affects only the preview. PNG, JPEG, GIF and WebP previews use the first frame and a maximum edge of 2,560 pixels. The 1:1 view uses preview pixels. Hover over the size for original dimensions when scaled down. Press **Ctrl C** in image preview to copy the upright first frame at preview resolution. Zoom and rotation leave this copy unchanged. **Ctrl S** or **Save as** saves the original bytes, including any animation, to a new file. If you edit a source image while it is open, reopen it to save a fresh copy.
+Click a generated image, an embedded attachment or an image in **Chat files** to open Preview. Drag to pan. With Preview focused, use **+** and **−** to zoom, **0** for Fit, **W** for Width, **1** for 1:1 and **R** to rotate. Rotation affects only the preview. PNG, JPEG, GIF and WebP previews use the first frame and a maximum edge of 2,560 pixels. The 1:1 view uses preview pixels. Hover over the size for original dimensions when scaled down. With no region selected, **Ctrl C** copies the upright first frame at preview resolution, independent of zoom and rotation. **Ctrl S** or **Save as** saves the original bytes, including any animation, to a new file. If you edit a source image while it is open, reopen it to save a fresh copy.
+
+To copy part of the image, click **Region** or press **S**, drag across the image and press **Ctrl C**. The copy uses the visible orientation and the preview’s underlying pixels, even when zoomed. Arrow keys move the selection by one pixel. Hold **Shift** with the arrows to resize it. **Esc** returns to panning and full-image copying. **Save as** always saves the whole original.
+
+![Selecting a rectangular image region on an 850 by 565 display](screenshots/image-region.png)
 
 ![Copy and Save as on an 850 by 565 image preview](screenshots/image-actions.png)
 
@@ -786,7 +806,7 @@ The screenshots were captured from GTK on private offscreen Xvfb displays with s
 
 Offscreen tests exercised Activity with banners both on and off, opening a pending question, filtering results, clearing the list and changing accounts. A forced restart with two drafts checked recovery, account separation and explicit sending. Other tests used a draft during an active turn to check action search and a nested folder to verify which file reached the test backend.
 
-The [integration tests](tests/README.md) run against isolated GTK windows and synthetic backends. They check concurrent tasks, background budget stops, queue handling, question routing, draft restoration, status, branching, file mentions, skills, disconnects, unread revisions and account changes. Separate checks used the installed Codex app server and a local model for interrupted sessions, grouped questions, steering queued messages and attachments, concurrent turns, branching, plan handoff, command execution, two-file edits, message search, skill loading and MCP form responses. The progress checklist was exercised with synthetic events. A private notification service exercised filtered history, late clicks, approval requests, disconnects and unread receipts.
+The [integration tests](tests/README.md) run against isolated GTK windows and synthetic backends. They check concurrent tasks, background budget stops, queue handling, question routing, draft restoration, status, branching, file mentions, skills, disconnects, unread revisions and account changes. Separate checks used the installed Codex app server and a local model for interrupted sessions, grouped questions, steering queued messages and attachments, restoring a paused queue after restart, running a single follow-up, concurrent turns, branching, plan handoff, command execution, two-file edits, message search, skill loading and MCP form responses. The progress checklist was exercised with synthetic events. A private notification service exercised filtered history, late clicks, approval requests, disconnects and unread receipts.
 
 Goal checks with the installed backend and a local model covered automatic turns, reopening without starting work, pausing, resuming, clearing and both goal and local chat limits. The keyboard test also simulates a second automatic turn starting while the client requests a pause. Separate offscreen checks covered prompt recall across chats, table search and file previews.
 
