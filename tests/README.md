@@ -32,7 +32,7 @@ It also opens `/usage` with a local profile and `/resources` with paginated serv
 
 The branch then runs a custom code review. The test checks that the dialog waits for confirmation, the custom target is sent inline, the client avoids unsupported steering and Stop interrupts the matching child even after an unrelated turn starts.
 
-The concurrency exercise uses three conversations. It visits running tasks using Back, Forward and Ctrl Tab. Neither history direction may reload a live page or answer a question. One hits a background token limit. A second runs a queued follow-up, receives a question and keeps an unsent draft. The third is stopped and its queue stays paused until manually restarted. The test checks the outgoing thread IDs, turn IDs, answer and message text.
+The concurrency exercise uses three conversations. It visits running tasks using Back, Forward and Ctrl Tab. Neither history direction may reload a live page or answer a question. One hits a background token limit. A second runs a queued follow-up and receives a question. During this task the test uses F6 to save, search, fill and insert a prompt. It verifies the draft survives switching chats and only reaches the server when deliberately sent. The third chat is stopped and its queue stays paused until manually restarted. The test checks the outgoing thread IDs, turn IDs, answer and message text.
 
 Finally the test starts a goal with `/goal` in a saved chat with a separate token limit. The backend crosses that limit and starts a second automatic turn before it processes the pause. The client must pause the goal, interrupt both turns by ID and avoid sending the objective as a duplicate message.
 

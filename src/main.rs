@@ -18,6 +18,7 @@ mod palette;
 mod patch;
 mod pins;
 mod plans;
+mod prompts;
 mod recall;
 mod receipts;
 mod skill_manager;
@@ -106,6 +107,8 @@ enum Event {
     Board(board::Action),
     Jump,
     Quote(String),
+    SavedPrompts,
+    InsertPrompt(prompts::Insert),
     PreviewLine(PathBuf, u32),
     CodeReview(code_review::Action),
     Diff(String),
@@ -373,6 +376,7 @@ struct Client {
     console: console::State,
     drafts: drafts::Drafts,
     recovery: drafts::Recovery,
+    prompts: prompts::Library,
     export: export::State,
     sections: sections::State,
     foreground: bool,
@@ -417,6 +421,7 @@ impl Client {
             foreground: true,
             drafts: Default::default(),
             recovery: Default::default(),
+            prompts: Default::default(),
             export: Default::default(),
             sections: Default::default(),
             tasks: Default::default(),
@@ -738,6 +743,10 @@ impl Client {
                 } else {
                     self.show_activity();
                 }
+            }
+            Command::Prompts => {
+                self.ui.prompt.buffer().set_text("");
+                self.saved_prompts();
             }
             Command::Progress => {
                 self.ui.prompt.buffer().set_text("");
@@ -1398,6 +1407,8 @@ impl Client {
             Event::Actions => self.show_actions(),
             Event::Activity => self.show_activity(),
             Event::Progress => self.show_progress(),
+            Event::SavedPrompts => self.saved_prompts(),
+            Event::InsertPrompt(value) => self.insert_prompt(value),
             Event::OpenAlert(id) => self.open_alert(id),
             Event::RestoreDraft(target) => self.open_draft(target),
             Event::Recover(login, action) => self.recovery_action(login, action),
@@ -1577,6 +1588,7 @@ impl Client {
                         | Command::Tasks
                         | Command::Actions
                         | Command::Activity
+                        | Command::Prompts
                         | Command::Progress
                         | Command::Drafts
                         | Command::Files

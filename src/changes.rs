@@ -1,7 +1,8 @@
 //! Current repository state, distinct from edits recorded in the chat.
 mod commit;
 mod git;
-use git::index::Edit;
+mod hunks;
+use git::index::{Edit, Hunks};
 
 use crate::{Client, Event, emit, icons, press, ui};
 use gtk::{
@@ -150,12 +151,15 @@ impl Client {
         status.add_css_class("minor");
         let copy = icons::button("edit-copy-symbolic");
         copy.set_tooltip_text(Some("Copy repository-relative path"));
+        let hunks = key("HUNKS…", press::Style::Key);
+        hunks.set_visible(false);
         let open = key("OPEN IN PREVIEW", press::Style::Primary);
         for b in [&copy, &open] {
             b.set_sensitive(false);
         }
         bottom.append(&close);
         bottom.append(&status);
+        bottom.append(&hunks);
         bottom.append(&copy);
         bottom.append(&open);
         body.append(&bottom);
@@ -169,6 +173,7 @@ impl Client {
             branch,
             stage,
             action,
+            hunks,
             filter,
             store,
             count,
@@ -179,6 +184,15 @@ impl Client {
             listing: RefCell::default(),
             selected: RefCell::default(),
             epoch: Cell::default(),
+        });
+        let link = Rc::downgrade(&dialog);
+        let weak = window.downgrade();
+        dialog.hunks.connect_clicked(move |_| {
+            if let Some(d) = link.upgrade()
+                && let Some(w) = weak.upgrade()
+            {
+                d.pick_hunk(&w);
+            }
         });
         let link = Rc::downgrade(&dialog);
         let weak = window.downgrade();
@@ -272,6 +286,13 @@ impl Client {
                     }
                 }
                 gdk::Key::F5 if d.refresh.is_sensitive() => d.reload(),
+                gdk::Key::h
+                    if state.contains(gdk::ModifierType::CONTROL_MASK) && d.hunks.is_visible() =>
+                {
+                    if let Some(w) = weak.upgrade() {
+                        d.pick_hunk(&w);
+                    }
+                }
                 gdk::Key::f if state.contains(gdk::ModifierType::CONTROL_MASK) => {
                     d.filter.grab_focus();
                 }
@@ -304,6 +325,7 @@ struct Dialog {
     branch: gtk::Label,
     stage: gtk::Button,
     action: gtk::Label,
+    hunks: gtk::Button,
     filter: gtk::SearchEntry,
     store: gio::ListStore,
     count: gtk::Label,
@@ -319,6 +341,7 @@ struct Selection {
     path: PathBuf,
     raw: String,
     edit: Option<Edit>,
+    hunks: Option<Hunks>,
 }
 impl Dialog {
     fn next(&self) -> u64 {
@@ -330,6 +353,7 @@ impl Dialog {
         self.selected.take();
         self.action.set_text("STAGE");
         self.stage.set_sensitive(false);
+        self.hunks.set_visible(false);
         self.stage.set_tooltip_text(None);
         self.open.set_sensitive(false);
         self.copy.set_sensitive(false);
@@ -447,7 +471,10 @@ impl Dialog {
             }
             let result = gio::spawn_blocking(move || {
                 let edit = Edit::prepare(&root, &branch, &head, &entry);
-                git::diff(&root, &entry).map(|pair| (entry, pair, edit))
+                git::diff(&root, &entry).map(|pair| {
+                    let hunks = edit.as_ref().ok().and_then(|e| Hunks::prepare(e, &pair.0));
+                    (entry, pair, edit, hunks)
+                })
             })
             .await
             .unwrap_or(Err("Unable to prepare this diff."));
@@ -455,7 +482,7 @@ impl Dialog {
                 return;
             };
             match result {
-                Ok((entry, (raw, review), edit)) => {
+                Ok((entry, (raw, review), edit, hunks)) => {
                     d.clear();
                     d.status.set_text(&format!(
                         "{}   ·   {}",
@@ -479,10 +506,18 @@ impl Dialog {
                         }
                     };
                     d.stage.set_tooltip_text(Some(tip));
+                    d.hunks.set_visible(hunks.is_some());
+                    d.hunks
+                        .set_tooltip_text(Some(if entry.group == git::Group::Staged {
+                            "Unstage just one hunk…  ·  Ctrl H"
+                        } else {
+                            "Stage just one hunk…  ·  Ctrl H"
+                        }));
                     d.selected.replace(Some(Selection {
                         path: entry.path,
                         raw,
                         edit: edit.ok(),
+                        hunks,
                     }));
                     d.open.set_sensitive(true);
                     d.preview.append(&review.widget());
@@ -559,18 +594,19 @@ impl Dialog {
             {
                 w.close();
                 if let Some(d) = link.upgrade().filter(|d| d.epoch.get() == epoch) {
-                    d.apply();
+                    d.apply(None);
                 }
             }
         });
         window.present();
         cancel.grab_focus();
     }
-    fn apply(self: &Rc<Self>) {
+    fn apply(self: &Rc<Self>, hunk: Option<usize>) {
         let Some(Selection {
             path,
             raw,
             edit: Some(edit),
+            hunks,
         }) = self.selected.take()
         else {
             return;
@@ -583,12 +619,18 @@ impl Dialog {
         self.filter.set_sensitive(false);
         self.note("Checking the selected file and updating the staging area…");
         self.count.set_text("");
-        let notice = format!("{}   ·   {}", edit.result_label(), git::label(&path));
+        let part = hunk.map_or_else(String::new, |i| format!(" hunk {}", i + 1));
+        let notice = format!("{}{part}   ·   {}", edit.result_label(), git::label(&path));
         let link = Rc::downgrade(self);
         glib::MainContext::default().spawn_local(async move {
-            let result = gio::spawn_blocking(move || edit.apply(&raw))
-                .await
-                .unwrap_or(Err("Refresh to check the staging area."));
+            let result = gio::spawn_blocking(move || match hunk {
+                Some(i) => hunks
+                    .ok_or("Hunk unavailable. Refresh to try again.")?
+                    .apply(&edit, &raw, i),
+                None => edit.apply(&raw),
+            })
+            .await
+            .unwrap_or(Err("Refresh to check the staging area."));
             if let Some(d) = link.upgrade().filter(|d| d.epoch.get() == n) {
                 d.filter.set_sensitive(true);
                 match result {

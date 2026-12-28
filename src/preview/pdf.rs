@@ -44,6 +44,7 @@ fn target(raw: &str, count: u32) -> Option<u32> {
 }
 
 pub(super) struct Viewer {
+    pub actions: super::image::Actions,
     pub pages: gtk::Box,
     pub tools: gtk::Box,
     pub find: gtk::Button,
@@ -114,6 +115,7 @@ impl Viewer {
         pages.set_visible(false);
         tools.set_visible(false);
         Self {
+            actions: super::image::Actions::new(),
             pages,
             tools,
             find,
@@ -142,6 +144,7 @@ impl Viewer {
     }
 
     pub fn clear(&self) {
+        self.actions.clear();
         self.serial.set(self.serial.get().wrapping_add(1));
         self.document.take();
         self.pages.set_visible(false);
@@ -288,7 +291,11 @@ pub(super) fn show(
     Ok(())
 }
 
-pub(super) fn show_image(s: &Pane, image: super::image::Raster) -> Result<(), &'static str> {
+pub(super) fn show_image(
+    s: &Pane,
+    image: super::image::Raster,
+    source: super::image::Original,
+) -> Result<(), &'static str> {
     let surface = cairo::ImageSurface::create_for_data(
         image.pixels,
         cairo::Format::ARgb32,
@@ -297,6 +304,7 @@ pub(super) fn show_image(s: &Pane, image: super::image::Raster) -> Result<(), &'
         4 * image.width,
     )
     .map_err(|_| "Could not display this image.")?;
+    s.pdf.actions.show(source, surface.clone(), image.original);
     display(s, surface, Some(image.original));
     Ok(())
 }
@@ -337,6 +345,7 @@ fn display(s: &Pane, surface: cairo::ImageSurface, original: Option<(u32, u32)>)
 
 pub(super) fn connect(s: &Pane) {
     let v = &s.pdf;
+    super::image::connect(s);
     let weak = Rc::downgrade(s);
     v.area.set_draw_func(move |_, cr, w, h| {
         if let Some(s) = weak.upgrade() {
@@ -452,6 +461,7 @@ pub(super) fn connect(s: &Pane) {
         if !v.tools.is_mapped()
             || !(v.area.has_focus()
                 || v.tools.focus_child().is_some()
+                || v.actions.row.focus_child().is_some()
                 || v.pages.focus_child().is_some())
             || mods.intersects(gdk::ModifierType::ALT_MASK | gdk::ModifierType::SUPER_MASK)
         {
@@ -461,6 +471,8 @@ pub(super) fn connect(s: &Pane) {
         let pdf = v.original.get().is_none();
         let typing = pdf && v.number.focus_child().is_some();
         let button = match key {
+            gdk::Key::c if ctrl && !pdf => &v.actions.copy,
+            gdk::Key::s if ctrl && !pdf => &v.actions.save,
             gdk::Key::l if ctrl && pdf => {
                 v.number.grab_focus();
                 v.number.select_region(0, -1);

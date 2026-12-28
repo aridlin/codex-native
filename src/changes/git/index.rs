@@ -1,8 +1,10 @@
-//! Explicit whole-file operations. The worktree is never a write target.
+//! Explicit staging operations. The worktree is never a write target.
 //! update-index receives the reviewed object and mode, not a pathspec to
 //! expand or a file to read again after the user has confirmed.
 use super::{Entry, Group, Result, git, repository, run, scan};
+mod hunks;
 use crate::explorer;
+pub(crate) use hunks::Hunks;
 use std::{
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
@@ -160,16 +162,23 @@ impl Edit {
         Ok(())
     }
 
-    pub fn apply(&self, shown: &str) -> Result<()> {
+    fn recheck(&self, shown: &str) -> Result<()> {
         self.verify()?;
         let root = &self.root;
         let entry = &self.entry;
-        let path = entry.path.as_path();
         if Self::prepare(root, &self.branch, &self.head, entry)? != *self
             || super::diff(root, entry)?.0 != shown
         {
             return Err(STALE);
         }
+        Ok(())
+    }
+
+    pub fn apply(&self, shown: &str) -> Result<()> {
+        self.recheck(shown)?;
+        let root = &self.root;
+        let entry = &self.entry;
+        let path = entry.path.as_path();
         if let Some(content) = &self.content {
             // Even binary changes and edits outside the shown context must
             // match the snapshot. Never stage a newer version by accident.
@@ -249,6 +258,86 @@ mod tests {
             let shown = super::super::diff(&view.root, file).unwrap().0;
             (edit, shown)
         }
+    }
+
+    #[test]
+    fn stage_and_unstage_exact_hunk_with_offsets_and_existing_staged_edits() {
+        let repo = Repo::new();
+        let file = repo.0.join(":-[draft] Łódź");
+        let source = |first: &str, middle: &str, last: &str| {
+            format!(
+                "{first}\n{}\n{middle}\n{}\n{last}",
+                "owl\n".repeat(12),
+                "owl\n".repeat(12)
+            )
+        };
+        fs::write(&file, source("owl", "owl", "owl")).unwrap();
+        repo.save();
+        fs::write(&file, source("owl", "heron", "owl")).unwrap();
+        repo.run(&["add", "--all"]);
+        let working = source("owl\nowl\nrobin", "heron", "finch");
+        fs::write(&file, &working).unwrap();
+        let name = ":-[draft] Łódź";
+        let read = || repo.run(&["show", "::-[draft] Łódź"]);
+        let (edit, shown) = repo.change(Group::Worktree, name);
+        let parts = Hunks::prepare(&edit, &shown).unwrap();
+        assert_eq!(parts.len(), 2);
+        parts.apply(&edit, &shown, 1).unwrap();
+        assert_eq!(read(), source("owl", "heron", "finch").as_bytes());
+        let (edit, shown) = repo.change(Group::Staged, name);
+        let parts = Hunks::prepare(&edit, &shown).unwrap();
+        assert_eq!(parts.len(), 2);
+        parts.apply(&edit, &shown, 0).unwrap();
+        assert_eq!(read(), source("owl", "owl", "finch").as_bytes());
+        assert_eq!(fs::read_to_string(file).unwrap(), working);
+    }
+
+    #[test]
+    fn reject_hunk_after_worktree_index_or_branch_change() {
+        let repo = Repo::new();
+        let file = repo.0.join("field");
+        let body = |a: &str, b: &str| format!("{a}\n{}{b}\n", "x\n".repeat(12));
+        fs::write(&file, body("A", "B")).unwrap();
+        repo.save();
+        fs::write(&file, body("C", "D")).unwrap();
+        repo.run(&["add", "--all"]);
+        let changed = body("E", "D");
+        fs::write(&file, &changed).unwrap();
+        let (edit, shown) = repo.change(Group::Staged, "field");
+        let hunks = || Hunks::prepare(&edit, &shown).unwrap();
+        let staged = hunks();
+        fs::write(&file, body("F", "D")).unwrap();
+        assert_eq!(staged.apply(&edit, &shown, 0), Err(STALE));
+        assert_eq!(repo.run(&["show", ":field"]), body("C", "D").as_bytes());
+        let staged = hunks();
+        repo.run(&["add", "field"]);
+        assert_eq!(staged.apply(&edit, &shown, 1), Err(STALE));
+        let (edit, shown) = repo.change(Group::Staged, "field");
+        let parts = Hunks::prepare(&edit, &shown).unwrap();
+        repo.run(&["branch", "-m", "renamed"]);
+        assert_eq!(parts.apply(&edit, &shown, 0), Err(STALE));
+        assert_eq!(repo.run(&["show", ":field"]), body("F", "D").as_bytes());
+    }
+
+    #[test]
+    fn hunk_lock_failure_and_changed_preview_leave_index_and_working_file_untouched() {
+        let repo = Repo::new();
+        let file = repo.0.join("notes");
+        fs::write(&file, "oak\n").unwrap();
+        repo.save();
+        fs::write(&file, "pine\n").unwrap();
+        let (edit, shown) = repo.change(Group::Worktree, "notes");
+        let parts = || Hunks::prepare(&edit, &shown).unwrap();
+        assert_eq!(
+            parts().apply(&edit, &shown.replace("pine", "lime"), 0),
+            Err(STALE)
+        );
+        let lock = repo.0.join(".git/index.lock");
+        fs::write(&lock, "busy").unwrap();
+        assert_eq!(parts().apply(&edit, &shown, 0), Err(FAILED));
+        assert_eq!(fs::read_to_string(lock).unwrap(), "busy");
+        assert_eq!(repo.run(&["show", ":notes"]), b"oak\n");
+        assert_eq!(fs::read_to_string(file).unwrap(), "pine\n");
     }
 
     #[test]

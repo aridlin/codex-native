@@ -47,6 +47,7 @@ const ITEMS: &[Item] = &[
     entry("Tasks needing attention", "/tasks", "Ctrl Shift K", "running waiting approvals permission unread done", Open(||Event::Board(board::Action::Open))),
     entry("Notification history", "/activity", "Ctrl Shift X", "alerts questions permissions completed tasks", Open(||Event::Activity)),
     entry("Turn progress", "/progress", "F4", "timer elapsed running plan steps tools", Codex(||Event::Progress)),
+    entry("Saved prompts", "/prompts", "F6", "templates reuse snippets fill fields", Open(||Event::SavedPrompts)),
     entry("Unsent drafts", "/drafts", "Ctrl Shift D", "recover restore saved messages", Open(||Event::Drafts)),
     entry("Search chat messages", "", "Ctrl Shift F", "find across chats history codex chatgpt", Target::Search),
     entry("Expand or restore draft", "", "Ctrl Shift Enter", "large editor composer multiline prompt", Open(||Event::ExpandDraft)),

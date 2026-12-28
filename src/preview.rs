@@ -31,7 +31,7 @@ enum Page {
     Text(String, String, Option<sheet::Parsed>),
     Workbook(sheet::workbook::Book),
     Pdf(Vec<u8>, u32, pdf::Source),
-    Image(image::Raster),
+    Image(image::Raster, image::Original),
 }
 
 fn bounded(mut input: impl Read, limit: usize) -> Result<Vec<u8>, String> {
@@ -245,7 +245,12 @@ fn load(path: &Path, page: u32, workspace: Option<explorer::Selection>) -> Resul
     }
     if let Some(format) = image_format(&sig) {
         file.rewind().map_err(|e| e.to_string())?;
-        return image::decode(file.into(), format).map(Page::Image);
+        let version = pdf::Version::from(&meta);
+        let raster = image::decode(file.try_clone().map_err(|e| e.to_string())?.into(), format)?;
+        return Ok(Page::Image(
+            raster,
+            image::Original::local(file, version, format)?,
+        ));
     }
     file.rewind().map_err(|e| e.to_string())?;
     let raw = bounded(file, TEXT_MAX)?;
@@ -437,6 +442,7 @@ impl Preview {
         let toolbar = gtk::Box::new(H, 4);
         let pdf = pdf::Viewer::new();
         line.append(&pdf.pages);
+        line.append(&pdf.actions.row);
         toolbar.append(&pdf.tools);
         let undo = icon("edit-undo-symbolic", "Undo · Ctrl Z");
         let redo = icon("edit-redo-symbolic", "Redo · Ctrl Shift Z");
@@ -598,7 +604,8 @@ impl Preview {
             s.external.set_visible(false);
             s.editor.grab_focus();
             s.load_page(epoch, None, 0, true, move || {
-                image::embedded(data).map(Page::Image)
+                let raster = image::embedded(data.clone())?;
+                Ok(Page::Image(raster, image::Original::embedded(data)?))
             });
         });
     }
@@ -855,8 +862,8 @@ impl State {
                         s.install_sheet(result, line);
                     }
                 }
-                Ok(Page::Image(data)) => {
-                    if let Err(message) = pdf::show_image(&s, data) {
+                Ok(Page::Image(data, source)) => {
+                    if let Err(message) = pdf::show_image(&s, data, source) {
                         s.status(message);
                     }
                 }

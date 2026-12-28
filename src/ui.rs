@@ -596,7 +596,7 @@ impl Ui {
                 );
                 return glib::Propagation::Stop;
             }
-            if matches!(k, gdk::Key::F1 | gdk::Key::F4)
+            if matches!(k, gdk::Key::F1 | gdk::Key::F4 | gdk::Key::F6)
                 && !mods.intersects(
                     gdk::ModifierType::CONTROL_MASK
                         | gdk::ModifierType::ALT_MASK
@@ -605,7 +605,9 @@ impl Ui {
             {
                 emit(
                     &keys,
-                    if k == gdk::Key::F4 {
+                    if k == gdk::Key::F6 {
+                        Event::SavedPrompts
+                    } else if k == gdk::Key::F4 {
                         Event::Progress
                     } else {
                         Event::Actions

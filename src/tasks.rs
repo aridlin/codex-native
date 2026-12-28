@@ -209,6 +209,7 @@ impl Client {
         self.board.close();
         self.stats.close();
         self.export.reset();
+        self.prompts.reset();
         self.sections.reset();
         self.ui.history_search.reset();
         self.tasks.visits = Default::default();

@@ -48,6 +48,7 @@ Click the green project strip before sending to work in a particular folder. Use
 | Quote selected message text or code in a draft | Ctrl R with text selected in the chat |
 | Choose a model and reasoning level | Ctrl Shift I or `/model` |
 | Find an unsent draft | Ctrl Shift D or `/drafts` |
+| Save, edit or reuse a prompt | F6 or `/prompts` |
 | Filter or organize Codex chats | Ctrl Shift O or `/sections` |
 | Export a Codex or ChatGPT chat | Recent → ••• → Export chat to Markdown, or `/export` in Codex |
 | Focus a question | Ctrl Shift A |
@@ -94,6 +95,20 @@ The sidebar folds away below 980 pixels. In an open chat up to 820 pixels tall, 
 For longer prompts, click the diagonal arrows in the message field or press **Ctrl Shift Enter**. The editor takes over the conversation area. The counter shows lines and characters. **Enter** adds a line. Click **Send** when ready, or use **Done** or **Esc** to return with the same draft, attachments and undo history. While Codex is working, you can still steer, queue, answer questions and review requests. If the task finishes while the transcript is covered, the chat stays orange until you see the result.
 
 ![Expanded draft with a pending question on an 850 by 565 display](screenshots/expanded-draft.png)
+
+### Save and reuse prompts
+
+Press **F6** in Codex or ChatGPT, or type **/prompts** in Codex. Choose **From draft** to start with your message text or **+ New** for a blank prompt. Give it a name and press **Ctrl S** to save. File attachments, skills and plan settings stay in the composer.
+
+Search names and text, select a prompt and press **Enter** to append it to the current draft. **Ctrl Z** undoes the insertion. You can edit, steer, queue or send the result yourself.
+
+![Two reusable prompts in a searchable local library](screenshots/prompts.png)
+
+Write `{{topic}}` anywhere you want a fill-in field. Using the same name twice repeats the answer. Press **Ctrl Enter** to insert the filled prompt, or **As written** to preserve the braces. The library stores the template. Filled text becomes part of the ordinary draft, including any text recovery you enabled.
+
+![A field guide template with two fields and a live preview](screenshots/prompt-fields.png)
+
+For a verified Codex account and workspace, the library is a local plain text JSON file with private permissions under `$XDG_STATE_HOME/codex-native/prompts`. Avoid saving secrets. Without both identifiers the window keeps the library in memory until you quit or switch accounts. Save up to 128 prompts, 64 KiB each and 1 MiB total. The form handles up to 12 distinct field names. Templates with more insert as plain text.
 
 ### Adjust chat text
 
@@ -291,6 +306,7 @@ Type `/` at the start of an idle Codex message. Filter by typing more letters. C
 | `/progress` | See elapsed time, the latest checklist and recent tools for the current Codex turn |
 | `/actions` | Search actions or view keyboard shortcuts |
 | `/drafts` | Open unsent drafts and optional text recovery |
+| `/prompts` | Save and reuse message text and fill-in templates |
 | `/sections` | Manage Codex chat sections or filter Recent |
 | `/export` | Preview a saved Codex conversation as Markdown |
 | `/skills` | Choose an enabled Codex skill for this message |
@@ -387,6 +403,12 @@ Press **Ctrl Shift H** or type **/changes** to inspect the Git working tree cont
 ![Git changes in the current working tree](screenshots/changes.png)
 
 Select an eligible file, choose **Stage** or **Unstage**, and review the confirmation. **Stage** replaces the staged version with the whole working file, including edits you previously left unstaged. **Unstage** removes all staged edits for that path. Unstaging a rename affects both paths. Working files and unrelated staged content stay in place. Staging leaves the branch history unchanged. If the branch, file or selected staging entry has changed, refresh and review it again.
+
+To stage just part of a tracked text file, select the file and choose **Hunks…** or press **Ctrl H** in Git changes. Use **Alt ←** and **Alt →** to review one change at a time. Choose **Stage hunk** to put that change in the index, or open a staged file and choose **Unstage hunk** to take it back out. Other edits and working files stay intact. Refresh if the branch, file or staging entry changed during review.
+
+![The second of two hunks selected for staging](screenshots/hunks.png)
+
+Hunks are available for modified UTF-8 files with unchanged modes and an index version up to 2 MiB. New files, deletions, renames and patches that exceed the preview limits still use whole-file actions.
 
 To create a local commit, open a repository root in **Workspace write**, choose **Commit…** and review the staged changes and author. Enter your message, then choose **Commit locally**. The client checks the branch, identity and staged patch again before calling Git. Unstaged edits remain in your working tree. Nothing is pushed.
 
@@ -485,7 +507,9 @@ Text search ignores case and treats the query literally. It uses the Tree exclus
 
 Codex can display generated images, local image links, audio and video in the conversation. Play media with the inline controls or click **Preview** on an audio or video card for a separate player. Remote media links do not trigger background downloads. A document link or **Ctrl P** opens a side preview. ODT, DOCX and supported office documents show extracted text, so layout can differ. The preview can take the full width on small screens.
 
-Click a generated image, an embedded attachment or an image in **Chat files** to open Preview. Drag to pan. With Preview focused, use **+** and **−** to zoom, **0** for Fit, **W** for Width, **1** for 1:1 and **R** to rotate. Rotation affects only the preview. PNG, JPEG, GIF and WebP previews use the first frame and a maximum edge of 2,560 pixels. The 1:1 view uses preview pixels. Hover over the size for original dimensions when scaled down. Use **Save as** in Chat files for the original.
+Click a generated image, an embedded attachment or an image in **Chat files** to open Preview. Drag to pan. With Preview focused, use **+** and **−** to zoom, **0** for Fit, **W** for Width, **1** for 1:1 and **R** to rotate. Rotation affects only the preview. PNG, JPEG, GIF and WebP previews use the first frame and a maximum edge of 2,560 pixels. The 1:1 view uses preview pixels. Hover over the size for original dimensions when scaled down. Press **Ctrl C** in image preview to copy the upright first frame at preview resolution. Zoom and rotation leave this copy unchanged. **Ctrl S** or **Save as** saves the original bytes, including any animation, to a new file. If you edit a source image while it is open, reopen it to save a fresh copy.
+
+![Copy and Save as on an 850 by 565 image preview](screenshots/image-actions.png)
 
 ![A generated poster open beside the chat with zoom and rotation controls](screenshots/image-preview.png)
 
@@ -510,6 +534,10 @@ Search uses the PDF’s existing text layer and Poppler’s `pdftotext -tsv`. Sc
 With the PDF pane focused, use **Page Up** and **Page Down**, **Home** and **End**, or **Ctrl L** to enter a page number. Press **+** or **−** to zoom, **0** to fit the page, **W** to fit the width or **R** to rotate clockwise. Drag to pan. Zoom and rotation carry over to the next page. Zoom enlarges the existing 1,440-pixel rendering, so fine print may soften at high magnification.
 
 Fenced code blocks offer copy and **Canvas** actions. Open a code block or press **Ctrl Shift C** to return to the last document or start a blank one. Edit text with syntax highlighting, undo, redo and Save As. This editor does not run code or synchronize to hosted ChatGPT Canvas.
+
+Click the line and column indicator in Canvas or press **Ctrl G** to jump to a line or an exact position such as `3:5`. Counting starts at one. Use **Ctrl ]** and **Ctrl [** to indent and outdent lines. Tab and Shift Tab also work with a selection. **Ctrl /** toggles line comments for supported source files. Each operation is a single undo step.
+
+![Canvas line navigation and editing commands](screenshots/canvas-lines.png)
 
 Use the document count to open the switcher, add a blank canvas or close one document. With the panel focused, use **Ctrl Page Up** and **Ctrl Page Down** to cycle or **Ctrl W** to close the selected canvas. Each document keeps its own cursor, selection and undo history. Hiding Preview with the top × retains your work. An orange dot indicates unsaved edits. Use **Save As** to keep a local copy before quitting.
 
@@ -629,6 +657,8 @@ cargo clippy --locked --all-targets -- -D warnings
 ```
 
 ### Verification
+
+An isolated laptop session tested saved prompts from draft text, editing, search, a delete confirmation, repeated fields, undo, account isolation and a relaunch. The mock server checked the exact text sent after insertion. Image checks compared clipboard pixels and saved bytes for embedded and large local images. Canvas tests exercised Unicode navigation, indentation, commenting, undo and keyboard focus. Git tests used disposable repositories and verified the index and working files separately before and after each hunk selection.
 
 Offscreen checks covered dynamic sidebar filters, the timer and plan during a question, activity changes without a new turn and preservation of the live draft. ChatGPT checks compared the clipboard and Markdown file for a 70-message import. LibreOffice-generated XLSX and ODS workbooks exercised the sheet selector, cached values, range copying and TSV editing.
 

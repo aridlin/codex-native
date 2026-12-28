@@ -391,6 +391,7 @@ def exercise(app, screen, home):
     dialog("actions", "Actions and shortcuts")
     dialog("activity", "Activity")
     dialog("drafts", "Unsent drafts")
+    dialog("prompts", "Saved prompts")
     dialog("tasks", "Tasks")
     dialog("queue", "Message queue")
     dialog("jump", "Jump to message")
@@ -459,7 +460,27 @@ def exercise(app, screen, home):
     assert expect("turn/interrupt", 1) == {"threadId": "limited", "turnId": "metered"}
     type_text("follow")
     key("Return", "Control_L")
+    # Create a reusable prompt with a field during a live turn. Merely
+    # inserting it must neither steer the turn nor queue a second message.
+    key("F6")
+    picker = wait(lambda: window("Saved prompts"), "reusable prompt library")
+    picker.set_input_focus(X.RevertToParent, X.CurrentTime)
+    key("n", "Control_L")
+    type_text("mytemplate")
+    key("Return")
+    for symbol in ("bracketleft", "bracketleft"):
+        key(symbol, "Shift_L")
+    type_text("word")
+    for symbol in ("bracketright", "bracketright"):
+        key(symbol, "Shift_L")
+    key("s", "Control_L")
+    type_text("mytemplate")
+    key("Return")
     type_text("private")
+    key("Return")
+    wait(lambda: not window("Saved prompts"), "insert into draft")
+    main.set_input_focus(X.RevertToParent, X.CurrentTime)
+    assert not seen("turn/steer")
     key("n", "Control_L")
     type_text("second")
     key("Return")
@@ -587,4 +608,4 @@ if __name__ == "__main__":
     else:
         with tempfile.TemporaryDirectory(prefix="native-gtk-") as tmp:
             run(Path(sys.argv[1]).resolve(strict=True), Path(tmp))
-        print("PASS fork, status, mentions, skills, tools, apps, terminals, log search, concurrent chats, queue, questions, drafts, Stop and goal limits")
+        print("PASS fork, status, mentions, skills, tools, apps, terminals, log search, concurrent chats, saved prompts, queue, questions, drafts, Stop and goal limits")

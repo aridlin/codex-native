@@ -1,5 +1,7 @@
 //! Separate GTK buffers keep edits, selections and undo histories local. Only
 //! the active document needs the editor, search bar and syntax timer.
+mod lines;
+
 use super::{H, Pane, State, V, click, file_name, icon, ui};
 use gtk::{gdk, gio, glib, prelude::*};
 use std::{
@@ -60,6 +62,7 @@ pub(super) struct Documents {
     rows: gtk::Box,
     badge: gtk::Label,
     add: gtk::Button,
+    lines: gtk::MenuButton,
     quitting: Cell<bool>,
 }
 
@@ -106,6 +109,7 @@ impl Documents {
             rows,
             badge,
             add,
+            lines: gtk::MenuButton::new(),
             quitting: Cell::new(false),
         }
     }
@@ -157,6 +161,7 @@ impl Documents {
 
 pub(super) fn connect(s: &Pane) {
     let list = &s.canvases;
+    lines::connect(s);
     click(s, &list.add, |s| {
         s.canvases.button.popdown();
         s.write_canvas("", "");
@@ -330,6 +335,14 @@ impl State {
         buffer.end_irreversible_action();
         buffer.set_modified(false);
         super::watch_buffer(self, &buffer);
+        let weak = Rc::downgrade(self);
+        buffer.connect_cursor_position_notify(move |b| {
+            if let Some(s) = weak.upgrade()
+                && s.editor.buffer() == *b
+            {
+                lines::position(&s);
+            }
+        });
         let doc = Rc::new(Document {
             buffer,
             name: RefCell::new(name),
@@ -362,6 +375,7 @@ impl State {
         self.canvases.latest.set(index);
         let generation = self.prepare(&doc.name.borrow(), true);
         self.editor.set_buffer(Some(&doc.buffer));
+        lines::position(self);
         let (cursor, anchor) = doc.cursor.get();
         doc.buffer.select_range(
             &doc.buffer.iter_at_offset(cursor),
