@@ -36,6 +36,8 @@ Click the green project strip before sending to work in a particular folder. Use
 | New chat | Ctrl N |
 | Cycle through open Codex tasks | Ctrl Tab or Ctrl Shift Tab |
 | Find an unsent draft | Ctrl Shift D or `/drafts` |
+| Filter or organize Codex chats | Ctrl Shift O or `/sections` |
+| Export a saved Codex chat | Recent → ••• → Export Codex chat or `/export` |
 | Focus a question | Ctrl Shift A |
 | Reconnect when offline | Ctrl Shift L |
 | Filter Codex and ChatGPT titles | Ctrl K |
@@ -56,6 +58,7 @@ Click the green project strip before sending to work in a particular folder. Use
 | Add a line | Shift Enter |
 | Preview a local file | Ctrl P |
 | Open Canvas | Ctrl Shift C |
+| Find and replace in Canvas | Ctrl H |
 | Save a copy from Canvas | Ctrl S |
 | Interrupt the current turn | Stop |
 
@@ -78,6 +81,22 @@ Start a task, press **Ctrl N**, and send another request while the first one run
 - **Branch into new chat** copies an idle Codex conversation through the server. Give the branch a name, then continue from its saved history. It opens read-only with Browser off. Branching sends no prompt and leaves drafts in the original chat. Both chats share the same folder and files.
 - **Orange rows** flag unread results. Bring the conversation into view and return to the latest message to clear the marker. When available, Codex supplies revisioned read state. A local marker for other completions contains no message text.
 - **Settings → App** controls notifications for questions, manual approvals, completed tasks, failures, disconnects during work and limits. Background-only mode still alerts you about other chats while this window has focus. Notifications omit prompts, commands and filenames. Click an alert to open its conversation, even if a search hides the row. This requires an open client and a Linux notification service that supports actions. Window focus also depends on the compositor.
+
+### Organize chats into sections
+
+Press **Ctrl Shift O** or open **Sections** beside Recent. Choose a section to filter the sidebar, then search titles within it. **Unfiled** shows Codex chats outside any section. Select **All chats** or the × beside the filter to return to the combined Codex and ChatGPT list.
+
+Enter a name and choose **Create**. To organize a conversation, right-click its row and choose **Move to section**. In a section with an empty search field, **Move to top** changes its saved order. Rename with the pencil or use the trash button and confirm to remove a custom section. Its chats become unfiled. None of these operations moves the files or changes the chat folder.
+
+![Sections in a disposable Codex profile](screenshots/sections.png)
+
+The Codex app server stores section membership and ordering. The filter belongs to the current window. The server's **Pinned** section is separate from **Pin chat**, which sorts favorites in this client's combined history. ChatGPT conversations stay in All chats.
+
+### Export saved conversations
+
+Open an idle Codex chat and choose **Export Codex chat** from the ••• menu beside Recent. Check the Markdown preview before choosing **Copy** or **Save as**. The client requests saved turns, including older pages you have not scrolled to, up to 10,000 turns or 8 MiB. Drafts, hidden records and native attachment payloads are omitted. Tool details are off by default. Review the text for private information before sharing it, particularly if you include commands, paths and output.
+
+![Preview of a saved Markdown conversation](screenshots/export.png)
 
 ### Recover from a disconnect
 
@@ -129,9 +148,12 @@ Type `/` at the start of an idle Codex message. Filter by typing more letters. C
 | `/diff` | Open the most recent available patch in the loaded conversation |
 | `/files` | Browse the current chat folder |
 | `/drafts` | Open the list of unsent drafts |
+| `/sections` | Manage Codex chat sections or filter Recent |
+| `/export` | Preview a saved Codex conversation as Markdown |
 | `/skills` | Choose an enabled Codex skill for this message |
 | `/mcp` | Search MCP servers and their tools |
 | `/apps` | Browse installed apps and mention one in a draft |
+| `/plugins` | Find installed plugins and attach an enabled skill |
 | `/terminals` | List this chat’s background commands and stop one if needed |
 | `/fork` | Branch the open conversation into a new chat |
 | `/compact` | Ask the server to summarize the conversation context, including after reopening a chat |
@@ -158,13 +180,17 @@ Press **Ctrl Shift M** to keep your draft open while you search tool names and d
 
 ![Searching server tools in the native client](screenshots/tools.png)
 
+Select **Plugins** or type `/plugins` to browse installed plugins. Filter by plugin, skill or description. Choose an enabled skill to add it to the draft, then press **Send** when ready. Available skills depend on your chat folder. **Skills only** means the server returned plugin skills without their marketplace listing. The browser does not install plugins or change their settings.
+
+![Searchable local plugin skills in the tools dialog](screenshots/plugins.png)
+
 The browser uses the current session’s settings when the thread is attached. New and unloaded chats use the server-wide list. **Tools listed** means Codex returned a catalog without confirming a live connection. Refresh to read the list again. An installed app can be disabled or unavailable. The app list and tool information depend on your account, configuration and Codex version. [See the Apps tab](screenshots/apps.png).
 
 Press **Ctrl Shift T** to see background commands that Codex still manages for this chat. Each row shows the command, folder and session ID, plus process statistics when available. Choose **Stop…** and confirm to stop that one session. The client rechecks its identity first. Running commands can survive a completed turn. An older chat with no session loaded here may have no accessible terminals.
 
 ![Two background commands, each with a separate Stop button](screenshots/terminals.png)
 
-The three commands `/mcp`, `/apps` and `/terminals` also work during a running Codex turn. Type the full command by itself and press Enter. Use the keyboard shortcuts to keep an existing draft.
+The commands `/mcp`, `/apps`, `/plugins`, `/sections` and `/terminals` also work during a running Codex turn. Type the full command by itself and press Enter. Use the keyboard shortcuts to keep an existing draft.
 
 ## Review changes and commands
 
@@ -236,6 +262,10 @@ Fenced code blocks offer copy and **Canvas** actions. Open a code block or start
 Press **Ctrl F** with focus in a text preview or Canvas, or select its search icon. Search is case-insensitive and independent of the conversation search. Enter or F3 moves forward, Shift Enter or Shift F3 moves back and Esc closes Find. This works with extracted office text too. Queries are limited to 512 characters. Canvas search supports up to 1,048,576 characters.
 
 ![Independent search in the chat and Canvas](screenshots/preview-find.png)
+
+In an editable Canvas, select text and press **Ctrl H** to find and replace it. Toggle **Aa** to match case. Enter in the replacement field changes one match. **Replace all** is a single undo step. An empty replacement removes the matches. Changes stay in Canvas until you save a copy. File previews remain read-only.
+
+![Find and Replace in Canvas on an 850 × 565 display](screenshots/replace.png)
 
 Replies support headings, checklists, bullet points, block quotes, inline code and emphasis. HTTP and HTTPS links show the hostname and complete address before you choose **Copy link** or **Open browser**. Opening uses the default desktop browser. Local source references such as `[parser](src/parser.rs#L42)` and `[parser](src/parser.rs:42:3)` open the referenced line in Preview.
 
@@ -331,5 +361,7 @@ Goal checks with the installed backend and a local model covered automatic turns
 Code review checks used the installed backend, a temporary Git repository and a local model. They covered all four targets, a running review interrupted by its child turn ID, a queued follow-up in the background, and reopening the conversation. The synthetic keyboard test covers the custom picker and Stop. Offscreen checks also covered Markdown links, jumping to the cited line and independent search in the transcript, ODT preview and Canvas.
 
 Tests with the installed server covered branching before and after a turn, restoring an unsent first-turn edit, listing temporary MCP servers, inserting a tool name into a draft and stopping individual background commands. The server accepted and replayed structured app mentions. The populated Apps screenshot uses synthetic data. Live connector activation, a personal ChatGPT session, phone pairing, real purchases and performance benchmarks were outside these tests.
+
+The installed server stored and reordered synthetic chats in sections, returned filtered search results and kept the chats when a section was deleted. An export check saved 12 turns from two history pages. Another compared copied Markdown with a private file and checked that a sample command appeared only after opting in. A fixture plugin supplied a skill to the local model on Send. Canvas checks covered selection, case matching, replacement, undo and redo at 1120 × 700 and 850 × 565.
 
 This is an independent project. OpenAI does not publish or support this client.

@@ -11,6 +11,11 @@ use std::time::Duration;
 
 impl Client {
     pub fn render_list(&mut self) {
+        self.ui.section_bar.set_visible(self.inbox.scope.is_some());
+        if let Some(scope) = &self.inbox.scope {
+            self.ui.section_label.set_text(&scope.name);
+            self.ui.section_label.set_tooltip_text(Some(&scope.name));
+        }
         let mut rows = self.inbox.merge();
         self.add_live_rows(&mut rows);
         self.tasks.badges.clear();
@@ -21,7 +26,11 @@ impl Client {
         while let Some(row) = self.ui.list.first_child() {
             self.ui.list.remove(&row);
         }
-        if self.inbox.archived && rows.is_empty() {
+        if self.inbox.scope.is_some() && rows.is_empty() {
+            self.ui
+                .list
+                .set_placeholder(Some(&ui::label("No matching chats", "minor")));
+        } else if self.inbox.archived && rows.is_empty() {
             self.ui
                 .list
                 .set_placeholder(Some(&ui::label("No archived chats", "minor")));
@@ -29,7 +38,7 @@ impl Client {
         let now = glib::DateTime::now_local()
             .map(|t| t.to_unix())
             .unwrap_or_default();
-        for (index, row) in rows.iter().enumerate() {
+        for (index, row) in rows.iter_mut().enumerate() {
             let web = inbox::web(row);
             let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
             line.set_widget_name(&self.row_key(row));
@@ -39,6 +48,11 @@ impl Client {
                 format!("{source}  ·  {name}")
             } else {
                 format!("{source}  ·  {name}\n{}", string(&row["cwd"]))
+            };
+            let tip = if let Some(name) = row["section"]["name"].as_str() {
+                format!("{tip}\nSection · {name}")
+            } else {
+                tip
             };
             line.set_tooltip_text(Some(&tip));
             line.update_property(&[gtk::accessible::Property::Label(&tip)]);
@@ -55,6 +69,12 @@ impl Client {
                 3600..86400 => format!("{}h", age / 3600),
                 _ => format!("{}d", age / 86400),
             };
+            if index > 0
+                && self.inbox.query.is_empty()
+                && self.inbox.scope.as_ref().is_some_and(|s| s.id.is_some())
+            {
+                row["canMoveFirst"] = json!(true);
+            }
             crate::management::row_menu(
                 &line,
                 &when,

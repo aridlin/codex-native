@@ -18,6 +18,7 @@ pub(super) struct Tool {
     pub name: String,
     pub description: String,
     pub enabled: bool,
+    pub skill_path: Option<String>,
 }
 
 fn identifier(s: &str) -> bool {
@@ -27,7 +28,7 @@ fn identifier(s: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c))
 }
 
-fn clean(v: &Value) -> String {
+pub(super) fn clean(v: &Value) -> String {
     string(v)
         .chars()
         .filter(|c| !c.is_control() || c.is_whitespace())
@@ -47,6 +48,7 @@ impl Tool {
             name: name.to_string(),
             description: clean(&t["description"]),
             enabled: identifier(name) && t["isEnabled"].as_bool().unwrap_or(true),
+            skill_path: None,
         })
     }
     pub fn matches(&self, q: &str) -> bool {
@@ -145,6 +147,7 @@ impl Group {
     pub fn matches(&self, q: &str) -> bool {
         q.is_empty()
             || self.name.to_lowercase().contains(q)
+            || self.id.to_lowercase().contains(q)
             || self.description.to_lowercase().contains(q)
     }
     // Insert names only. A server-provided description must never turn into
@@ -158,6 +161,7 @@ impl Group {
             None => None,
         };
         match kind {
+            Kind::Plugins => None,
             Kind::Mcp => Some(format!("`mcp__{}__{}`", self.id, name?)),
             Kind::Apps => {
                 let label = if self.name.len() <= 80

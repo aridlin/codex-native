@@ -174,6 +174,7 @@ fn confirmed_fork<'a>(target: &Target, result: &'a Value, reviewer: Reviewer) ->
 
 #[derive(Clone)]
 enum Op {
+    Section(crate::sections::Action),
     Message(String, Boundary),
     View(bool),
     Pin {
@@ -333,6 +334,7 @@ pub fn row_menu(
     actions.set_child(Some(&body));
     let folder = !string(&row["cwd"]).is_empty();
     let history = !string(&row["path"]).is_empty();
+    let can_move_first = row["canMoveFirst"] == true;
     let tx = tx.clone();
     actions.set_create_popup_func(move |button| {
         let menu = gtk::Popover::new();
@@ -382,6 +384,22 @@ pub fn row_menu(
                     "Branch into new chat…",
                     ask(Edit::Branch(branch_name(&target.name), Boundary::End)),
                 );
+                menu_item(
+                    &menu,
+                    &list,
+                    &tx,
+                    "Move to section…",
+                    Op::Section(crate::sections::Action::Move(login, target.id.clone())),
+                );
+                if can_move_first {
+                    menu_item(
+                        &menu,
+                        &list,
+                        &tx,
+                        "Move to top",
+                        Op::Section(crate::sections::Action::First(login, target.id.clone())),
+                    );
+                }
                 menu_item(&menu, &list, &tx, "Archive…", ask(Edit::Archive));
             }
             list.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
@@ -672,6 +690,9 @@ impl Client {
     }
 
     pub fn manage(&mut self, Action(op): Action) {
+        if let Op::Section(a) = op {
+            return self.section_action(a);
+        }
         if let Op::Message(source, at) = op {
             if !self.web.active && self.active.id.as_ref() == Some(&source) {
                 self.branch_at(at);
@@ -735,12 +756,13 @@ impl Client {
             return;
         }
         let target = match &op {
-            Op::Pin { .. } | Op::Message(..) => unreachable!(),
+            Op::Pin { .. } | Op::Message(..) | Op::Section(_) => unreachable!(),
             Op::View(archived) => {
                 if *archived != self.ui.archive.is_active() || self.inbox.archived == *archived {
                     return;
                 }
                 self.inbox.archived = *archived;
+                self.inbox.scope = None;
                 self.inbox.codex.clear();
                 self.inbox
                     .reset_page(self.ui.search.text().trim().to_owned());

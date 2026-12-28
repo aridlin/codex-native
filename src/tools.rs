@@ -2,6 +2,7 @@
 //! thread. The browser never invokes tools or starts authentication.
 mod catalog;
 mod dialog;
+mod plugins;
 use crate::{Client, Event, Phase, Request as Rpc, emit};
 use catalog::Group;
 use gtk::prelude::*;
@@ -11,6 +12,7 @@ use serde_json::{Value, json};
 pub enum Kind {
     Mcp,
     Apps,
+    Plugins,
 }
 
 #[derive(Clone, Copy)]
@@ -31,11 +33,23 @@ enum Query {
     Mcp,
     Installed,
     Details(usize),
+    Plugins,
+    Skills,
+}
+impl Kind {
+    fn query(self) -> Query {
+        match self {
+            Self::Mcp => Query::Mcp,
+            Self::Apps => Query::Installed,
+            Self::Plugins => Query::Plugins,
+        }
+    }
 }
 struct Session {
     dialog: dialog::Dialog,
     kind: Kind,
     thread: Option<String>,
+    root: String,
     epoch: u64,
     serial: u64,
     groups: Vec<Group>,
@@ -66,6 +80,7 @@ impl Client {
             dialog,
             kind,
             thread: self.active.id.clone().filter(|_| self.active.attached),
+            root: self.active.path.clone(),
             epoch: self.tasks.navigation,
             serial: 0,
             groups: vec![],
@@ -73,11 +88,7 @@ impl Client {
             loaded: false,
             partial: false,
         });
-        self.tools_query(if kind == Kind::Mcp {
-            Query::Mcp
-        } else {
-            Query::Installed
-        });
+        self.tools_query(kind.query());
     }
     fn tools_query(&mut self, query: Query) {
         let Some(s) = self.active.tools.0.as_mut() else {
@@ -88,6 +99,16 @@ impl Client {
             args["threadId"] = json!(id)
         }
         let method = match query {
+            Query::Plugins | Query::Skills => {
+                let cwds = (!s.root.is_empty()).then_some(&s.root);
+                args = json!({"cwds":cwds.as_slice()});
+                if matches!(query, Query::Plugins) {
+                    "plugin/installed"
+                } else {
+                    args["forceReload"] = json!(false);
+                    "skills/list"
+                }
+            }
             Query::Mcp => {
                 args["detail"] = json!("toolsAndAuthOnly");
                 args["limit"] = json!(40);
@@ -127,6 +148,17 @@ impl Client {
         }
         let result = &v["result"];
         match req.query {
+            Query::Plugins => {
+                s.partial = plugins::installed(&mut s.groups, result);
+                return self.tools_query(Query::Skills);
+            }
+            Query::Skills => {
+                if s.groups.is_empty() && s.partial && !result["data"].is_array() {
+                    s.dialog.unavailable(Kind::Plugins);
+                    return;
+                }
+                s.partial |= plugins::skills(&mut s.groups, result, &s.root);
+            }
             Query::Mcp | Query::Installed => {
                 let field = if s.kind == Kind::Mcp { "data" } else { "apps" };
                 if let Some(rows) = result[field].as_array() {
@@ -229,11 +261,7 @@ impl Client {
                 s.groups.clear();
                 s.seen.clear();
                 s.dialog.busy(kind);
-                self.tools_query(if kind == Kind::Mcp {
-                    Query::Mcp
-                } else {
-                    Query::Installed
-                });
+                self.tools_query(kind.query());
             }
             Action::Filter(_) if s.loaded => s.render(None, 0),
             Action::Select(serial, i) if s.loaded && s.serial == serial => s.render(Some(i), 0),
@@ -242,15 +270,34 @@ impl Client {
             }
             Action::Insert(serial, i, tool) if s.loaded && s.serial == serial => {
                 let Some(g) = s.groups.get(i) else { return };
-                let Some(reference) = g.reference(s.kind, tool) else {
-                    return;
-                };
                 if !matches!(self.active.phase, Phase::Idle | Phase::Running)
                     || !self.ui.prompt.is_editable()
                 {
                     s.dialog.message("Wait until the composer is ready.");
                     return;
                 }
+                if s.kind == Kind::Plugins {
+                    let Some((name, path)) = plugins::selection(g, tool) else {
+                        return;
+                    };
+                    if self.active.path != s.root {
+                        s.dialog.message("The chat folder changed. Reopen Plugins.");
+                        return;
+                    }
+                    if !self.ui.attachments.skill(name, path) {
+                        s.dialog.message(
+                            "Wait for pending attachments or remove one before adding a skill.",
+                        );
+                        return;
+                    }
+                    self.active.tools.reset();
+                    self.ui.prompt.grab_focus();
+                    emit(&self.active.tx, Event::Edit);
+                    return;
+                }
+                let Some(reference) = g.reference(s.kind, tool) else {
+                    return;
+                };
                 if s.kind == Kind::Apps && !self.ui.attachments.app(&g.name, &g.id) {
                     s.dialog.message(
                         "Wait for pending attachments or remove one before adding an app.",

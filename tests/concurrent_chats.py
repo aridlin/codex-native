@@ -40,6 +40,11 @@ def backend():
             result = {}
             if method == "account/read":
                 result = {"account": None, "requiresOpenaiAuth": False}
+            elif method == "threadSection/list":
+                result = dict(data=[dict(id="design", name="Design")],
+                              nextCursor=None if p.get("cursor") else "sections-next")
+            elif method == "plugin/installed":
+                result = dict(marketplaces=[], marketplaceLoadErrors=[])
             elif method in ("thread/turns/list", "model/list"):
                 result = {"data": [], "nextCursor": None}
             elif method == "thread/list":
@@ -271,6 +276,14 @@ def exercise(app, screen, home):
                 assert expect("app/read", 1)["appIds"] == ["paper-demo"]
             elif command == "terminals":
                 assert expect("thread/backgroundTerminals/list", 1)["threadId"] == "branch"
+            elif command == "plugins":
+                assert expect("plugin/installed", 1) == {"cwds": [str(home)]}
+                assert expect("skills/list", 2)["cwds"] == [str(home)]
+            elif command == "sections":
+                assert expect("threadSection/list", 2)["cursor"] == "sections-next"
+            elif command == "export":
+                page = expect("thread/turns/list", 3)
+                assert page["threadId"] == "branch" and page["itemsView"] == "full"
             key("Escape")
         wait(lambda: not window(title), "dialog close")
         main.set_input_focus(X.RevertToParent, X.CurrentTime)
@@ -317,6 +330,10 @@ def exercise(app, screen, home):
     assert dialog("status", "Codex status") > empty_height  # expanded token table
     dialog("mcp", "Codex tools")
     dialog("apps", "Codex tools")
+    dialog("plugins", "Codex tools")
+    dialog("sections", "Codex sections")
+    dialog("export", "Export Codex chat")
+    assert not seen("thread/section/move") and not seen("plugin/install")
     dialog("terminals", "Background terminals")
     assert not seen("mcpServer/tool/call") and not seen("thread/backgroundTerminals/terminate")
     assert len(seen("turn/start")) == 1

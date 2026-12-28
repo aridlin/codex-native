@@ -8,6 +8,7 @@ pub struct Inbox {
     pub codex: Vec<Value>,
     pub pins: crate::pins::Pins,
     pub archived: bool,
+    pub scope: Option<crate::sections::Filter>,
     pub catalog: Vec<Value>,
     pub imported: HashMap<String, Value>,
     pub site: Vec<Value>,
@@ -42,9 +43,12 @@ pub fn when(row: &Value) -> i64 {
 }
 impl Inbox {
     pub fn codex_rows(&self) -> impl Iterator<Item = &Value> {
-        self.codex
-            .iter()
-            .chain(self.pins.rows.values().filter(|_| !self.archived))
+        self.codex.iter().chain(
+            self.pins
+                .rows
+                .values()
+                .filter(|_| !self.archived && self.scope.is_none()),
+        )
     }
 
     pub fn reset_page(&mut self, query: String) {
@@ -63,12 +67,15 @@ impl Inbox {
         let mut rows = Vec::new();
         let mut seen = HashSet::new();
         for r in self.codex_rows() {
+            if self.scope.as_ref().is_some_and(|s| !s.includes(r)) {
+                continue;
+            }
             let id = string(&r["id"]);
             if !web(r) && valid_id(id) && seen.insert(id) {
-                rows.push(json!({"product":"codex","id":id,"name":full_name(r),"updatedAt":when(r),"cwd":r["cwd"],"path":r["path"]}));
+                rows.push(json!({"product":"codex","id":id,"name":full_name(r),"updatedAt":when(r),"cwd":r["cwd"],"path":r["path"],"section":r["section"]}));
             }
         }
-        if !self.archived {
+        if !self.archived && self.scope.is_none() {
             let mut known = HashMap::<&str, usize>::new();
             // Keep real timestamps ahead of undated entries. Never assign a fake
             // timestamp to a sidebar link that only has an ordering.
@@ -108,7 +115,9 @@ impl Inbox {
                 }
             }
         }
-        rows.sort_by_key(|r| (r["pinned"] != true, std::cmp::Reverse(when(r))));
+        if self.scope.is_none() {
+            rows.sort_by_key(|r| (r["pinned"] != true, std::cmp::Reverse(when(r))));
+        }
         self.extra = rows.len() > visible;
         rows.truncate(visible);
         rows

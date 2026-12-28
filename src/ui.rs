@@ -15,6 +15,8 @@ pub struct Ui {
     pub switcher: crate::task_menu::Switcher,
     pub list: gtk::ListBox,
     pub archive: gtk::ToggleButton,
+    pub section_bar: gtk::Box,
+    pub section_label: gtk::Label,
     pub search: gtk::SearchEntry,
     pub usage: crate::usage::Usage,
     pub preview: crate::preview::Preview,
@@ -328,10 +330,32 @@ impl Ui {
         let dots = gtk::MenuButton::new();
         dots.set_label("•••");
         dots.add_css_class("dots");
-        dots.set_tooltip_text(Some("Drafts and ChatGPT history"));
+        dots.set_tooltip_text(Some("Chat actions and ChatGPT history"));
         let menu = gtk::Popover::new();
         let options = gtk::Box::new(V, 4);
         options.add_css_class("sources");
+        options.append(&label("CHAT ACTIONS", "section"));
+        for (text, event) in [
+            (
+                "Drafts  ·  Ctrl Shift D",
+                (|| Event::Drafts) as fn() -> Event,
+            ),
+            ("Sections  ·  Ctrl Shift O", || {
+                Event::Sections(crate::sections::Action::Open)
+            }),
+            ("Export Codex chat…", || Event::ShowExport),
+        ] {
+            let b = gtk::Button::with_label(text);
+            let pop = menu.downgrade();
+            let t = tx.clone();
+            b.connect_clicked(move |_| {
+                if let Some(pop) = pop.upgrade() {
+                    pop.popdown()
+                }
+                emit(&t, event());
+            });
+            options.append(&b);
+        }
         options.append(&label("CHATGPT HISTORY", "section"));
         let source_info = label("Waiting for desktop history…", "minor");
         source_info.set_wrap(true);
@@ -342,16 +366,6 @@ impl Ui {
         forget.set_visible(false);
         options.append(&import);
         options.append(&forget);
-        let drafts = gtk::Button::with_label("Drafts  ·  Ctrl Shift D");
-        let pop = menu.downgrade();
-        let t = tx.clone();
-        drafts.connect_clicked(move |_| {
-            if let Some(pop) = pop.upgrade() {
-                pop.popdown()
-            }
-            emit(&t, Event::Drafts);
-        });
-        options.append(&drafts);
         menu.set_child(Some(&options));
         dots.set_popover(Some(&menu));
         recent.append(&dots);
@@ -365,6 +379,26 @@ impl Ui {
         let history_search = crate::history_search::Search::new(&window, tx);
         recent.append(&history_search.button);
         sidebar.append(&recent);
+        let section_bar = gtk::Box::new(H, 2);
+        section_bar.add_css_class("section-bar");
+        let section_button = gtk::Button::new();
+        let content = gtk::Box::new(H, 6);
+        content.append(&crate::icons::icon("folder-symbolic"));
+        let section_label = short("");
+        content.append(&section_label);
+        section_button.set_child(Some(&content));
+        section_button.set_tooltip_text(Some("Change section  ·  Ctrl Shift O"));
+        on(&section_button, tx, || {
+            Event::Sections(crate::sections::Action::Open)
+        });
+        section_bar.append(&section_button);
+        let clear = icon("window-close-symbolic", "Show all chats");
+        on(&clear, tx, || {
+            Event::Sections(crate::sections::Action::Clear)
+        });
+        section_bar.append(&clear);
+        section_bar.set_visible(false);
+        sidebar.append(&section_bar);
         let list = gtk::ListBox::new();
         list.set_selection_mode(gtk::SelectionMode::Single);
         let side_scroll = gtk::ScrolledWindow::builder()
@@ -499,6 +533,9 @@ impl Ui {
             if mods.contains(gdk::ModifierType::CONTROL_MASK) {
                 match k {
                     gdk::Key::n => emit(&keys, Event::New),
+                    gdk::Key::O if mods.contains(gdk::ModifierType::SHIFT_MASK) => {
+                        emit(&keys, Event::Sections(crate::sections::Action::Open))
+                    }
                     gdk::Key::D if mods.contains(gdk::ModifierType::SHIFT_MASK) => {
                         emit(&keys, Event::Drafts)
                     }
@@ -562,6 +599,8 @@ impl Ui {
             switcher,
             list,
             archive,
+            section_bar,
+            section_label,
             search,
             usage,
             preview,
@@ -685,6 +724,9 @@ impl Ui {
         if self.sidebar.has_css_class("drawer") {
             self.sidebar.set_visible(false);
         }
+    }
+    pub fn show_sidebar(&self) {
+        self.sidebar.set_visible(true)
     }
     pub fn show_chat(&self, show: bool) {
         if self.col.parent().is_some() && self.sidebar.has_css_class("drawer") {

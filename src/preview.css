@@ -15,6 +15,15 @@
 .preview .file-find entry placeholder { color:#abcbab; }
 .preview .file-find label { color:#abcbab; font-size:12px; }
 .preview .file-find button.image-button { padding:2px 3px; }
+.preview .file-find button.text-button { border:1px solid #33724d; padding:2px 4px; }
+.preview .file-find button.text-button label { color:#86ee76; font-weight:700; }
+.preview .file-find button.text-button:checked,
+.preview .file-find button.text-button:hover,
+.preview .file-find button.text-button:focus-visible { background:#86ee76; }
+.preview .file-find button.text-button:checked label,
+.preview .file-find button.text-button:hover label,
+.preview .file-find button.text-button:focus-visible label { color:#031c10; }
+.preview .file-find button.text-button:disabled label { color:#799d82; }
 .preview .patch dropdown > button { border-left:3px solid #86ee76; background:#103922; padding:3px 8px; }
 .preview .patch dropdown > button:hover { background:#155835; }
 .preview .patch dropdown label { font-size:13px; }

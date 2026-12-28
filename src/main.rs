@@ -4,6 +4,7 @@ mod code_review;
 mod drafts;
 mod elicitation;
 mod explorer;
+mod export;
 mod goal;
 mod history_search;
 mod palette;
@@ -42,6 +43,7 @@ mod questions;
 mod remote;
 mod reviews;
 mod scroll;
+mod sections;
 mod usage;
 use reviews::{Action as Choice, Review};
 mod server;
@@ -97,6 +99,9 @@ enum Event {
     Goal(goal::Action),
     Terminals(terminals::Action),
     Tools(tools::Action),
+    ShowExport,
+    Sections(sections::Action),
+    Export(export::Action),
     AttachWorkspace(explorer::Selection),
     HistorySearch,
     HistoryHit(String, String),
@@ -182,6 +187,8 @@ enum Request {
     Goal(goal::Op),
     Terminals(terminals::Request),
     Tools(tools::Request),
+    Export(export::Request),
+    Sections(sections::Request),
     ConfigureReview,
     StartReview,
     Pins(u64, u64),
@@ -299,6 +306,8 @@ struct Client {
     active: Conversation,
     tasks: tasks::Tasks,
     drafts: drafts::Drafts,
+    export: export::State,
+    sections: sections::State,
     foreground: bool,
     ui: Ui,
     server: Server,
@@ -339,6 +348,8 @@ impl Client {
             active: Conversation::new(&ui.page, tx.for_page(1), Default::default()),
             foreground: true,
             drafts: Default::default(),
+            export: Default::default(),
+            sections: Default::default(),
             tasks: Default::default(),
             ui,
             prefs,
@@ -383,6 +394,9 @@ impl Client {
     fn list(&mut self, more: bool) {
         self.latest += 1;
         let mut params = json!({"limit":40,"archived":self.inbox.archived,"currentAccountOnly":true,"modelProviders":[],"sortKey":"updated_at"});
+        if let Some(scope) = &self.inbox.scope {
+            scope.apply(&mut params)
+        }
         let query = self.ui.search.text().trim().to_owned();
         if self.inbox.query != query {
             self.inbox.reset_page(query.clone());
@@ -633,6 +647,14 @@ impl Client {
                 self.ui.prompt.buffer().set_text("");
                 self.show_drafts();
             }
+            Command::Export => {
+                self.ui.prompt.buffer().set_text("");
+                self.open_export();
+            }
+            Command::Sections => {
+                self.ui.prompt.buffer().set_text("");
+                self.section_action(sections::Action::Open);
+            }
             Command::Files => {
                 self.ui.prompt.buffer().set_text("");
                 self.explore();
@@ -645,12 +667,12 @@ impl Client {
                 self.ui.prompt.buffer().set_text("");
                 self.terminals_open();
             }
-            Command::Mcp | Command::Apps => {
+            Command::Mcp | Command::Apps | Command::Plugins => {
                 self.ui.prompt.buffer().set_text("");
-                self.tools_open(if cmd == Command::Apps {
-                    tools::Kind::Apps
-                } else {
-                    tools::Kind::Mcp
+                self.tools_open(match cmd {
+                    Command::Apps => tools::Kind::Apps,
+                    Command::Plugins => tools::Kind::Plugins,
+                    _ => tools::Kind::Mcp,
                 });
             }
             Command::Status => {
@@ -1140,6 +1162,9 @@ impl Client {
             Event::Goal(action) => self.goal_action(action),
             Event::Terminals(action) => self.terminals_action(action),
             Event::Tools(action) => self.tools_action(action),
+            Event::ShowExport => self.open_export(),
+            Event::Sections(a) => self.section_action(a),
+            Event::Export(action) => self.export_action(action),
             Event::CodeReview(action) => self.code_review_action(action),
             Event::Viewed => self.viewed(),
             Event::Chat(input) => self.chat_input(input),
@@ -1334,8 +1359,14 @@ impl Client {
                 if self.foreground
                     && self.ready
                     && !self.web.active
-                    && let Some(cmd @ (Command::Terminals | Command::Apps | Command::Mcp)) =
-                        commands::parse(&content(&self.ui.prompt))
+                    && let Some(
+                        cmd @ (Command::Terminals
+                        | Command::Apps
+                        | Command::Mcp
+                        | Command::Plugins
+                        | Command::Export
+                        | Command::Sections),
+                    ) = commands::parse(&content(&self.ui.prompt))
                 {
                     self.command(cmd);
                 } else {
@@ -1486,6 +1517,12 @@ impl Client {
         if let Request::Tools(op) = req {
             return self.tools_reply(op, v);
         }
+        if let Request::Export(op) = req {
+            return self.export_reply(op, v);
+        }
+        if let Request::Sections(op) = req {
+            return self.section_reply(op, v);
+        }
         if let Request::Goal(op) = req {
             return self.goal_reply(op, v);
         }
@@ -1622,6 +1659,8 @@ impl Client {
             Request::Goal(_)
             | Request::Terminals(_)
             | Request::Tools(_)
+            | Request::Export(_)
+            | Request::Sections(_)
             | Request::Locate(..)
             | Request::Suggest(..)
             | Request::HistorySearch(..)
@@ -1856,6 +1895,10 @@ impl Client {
         }
     }
     fn notify(&mut self, m: &str, p: &Value) {
+        if m == "thread/section/changed" {
+            self.list(false);
+            return;
+        }
         if m == "skills/changed" {
             self.ui.suggestions.reset();
             return;

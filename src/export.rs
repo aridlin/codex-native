@@ -1,0 +1,341 @@
+//! An export reads saved history independently of the visible transcript.
+//! No receipt, navigation, mutation or file write accompanies the read.
+mod markdown;
+use crate::{
+    Client, Event, Phase, Request as Rpc, emit, icons,
+    press::{self, Style},
+    server, ui,
+};
+use gtk::{
+    Orientation::{Horizontal as H, Vertical as V},
+    gdk, gio, glib,
+    prelude::*,
+};
+use markdown::Document;
+use serde_json::Value;
+
+#[derive(Default)]
+pub struct State(Option<Export>);
+
+pub enum Action {
+    Close(u64),
+    Render(u64),
+    Timeout(u64),
+}
+pub struct Request(u64);
+struct Export {
+    id: u64,
+    thread: String,
+    reading: Option<u64>,
+    doc: Document,
+    window: gtk::Window,
+    tools: gtk::CheckButton,
+    preview: gtk::TextView,
+    status: gtk::Label,
+    buttons: gtk::Box,
+}
+
+impl State {
+    pub fn reset(&mut self) {
+        if let Some(session) = self.0.take() {
+            session.window.close()
+        }
+    }
+}
+
+fn button(label: &str, style: Style) -> gtk::Button {
+    let b = gtk::Button::new();
+    press::key(&b, &ui::label(label, "action"), style);
+    b
+}
+
+fn markdown(view: &gtk::TextView) -> String {
+    let b = view.buffer();
+    let (a, z) = b.bounds();
+    b.text(&a, &z, true).into()
+}
+
+impl Export {
+    fn new(c: &Client, thread: String) -> Self {
+        let id = c.serial + 1;
+        let window = gtk::Window::builder()
+            .title("Export Codex chat")
+            .transient_for(&c.ui.window)
+            .modal(true)
+            .destroy_with_parent(true)
+            .default_width(650)
+            .default_height(478)
+            .build();
+        let body = gtk::Box::new(V, 9);
+        body.add_css_class("goal-editor");
+        body.set_margin_start(18);
+        body.set_margin_end(18);
+        body.set_margin_top(12);
+        body.set_margin_bottom(32);
+        let head = gtk::Box::new(H, 12);
+        head.append(&ui::label("EXPORT   /   MARKDOWN", "section"));
+        let title = ui::short(&c.ui.title.text());
+        title.add_css_class("title");
+        head.append(&title);
+        let close = icons::button("window-close-symbolic");
+        close.set_tooltip_text(Some("Close  ·  Esc"));
+        let weak = window.downgrade();
+        close.connect_clicked(move |_| {
+            if let Some(w) = weak.upgrade() {
+                w.close()
+            }
+        });
+        head.append(&close);
+        body.append(&head);
+        let help = ui::label(
+            "Saved messages only. Drafts and attached files stay out of the export.",
+            "minor",
+        );
+        help.set_wrap(true);
+        help.set_max_width_chars(55);
+        body.append(&help);
+        let preview = gtk::TextView::builder()
+            .editable(false)
+            .cursor_visible(false)
+            .monospace(true)
+            .wrap_mode(gtk::WrapMode::WordChar)
+            .left_margin(6)
+            .right_margin(8)
+            .build();
+        let scroll = gtk::ScrolledWindow::builder()
+            .child(&preview)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .margin_start(10)
+            .margin_end(20)
+            .margin_top(10)
+            .margin_bottom(14)
+            .build();
+        let plate = press::plate(&scroll, &preview, Style::Panel);
+        plate.set_vexpand(true);
+        body.append(&plate);
+        let tools =
+            gtk::CheckButton::with_label("Include tool summaries, file paths, commands and output");
+        tools.set_sensitive(false);
+        let tx = c.active.tx.for_page(0);
+        tools.connect_toggled(move |_| emit(&tx, Event::Export(Action::Render(id))));
+        body.append(&tools);
+        let note = ui::label(
+            "Review the text for private details before sharing.",
+            "goal-note",
+        );
+        body.append(&note);
+        let bottom = gtk::Box::new(H, 8);
+        let status = ui::short("Reading saved messages…");
+        status.add_css_class("goal-note");
+        bottom.append(&status);
+        let buttons = gtk::Box::new(H, 8);
+        let copy = button("COPY", Style::Key);
+        let save = button("SAVE AS", Style::Primary);
+        buttons.append(&copy);
+        buttons.append(&save);
+        buttons.set_sensitive(false);
+        bottom.append(&buttons);
+        body.append(&bottom);
+        let (reader, label) = (preview.clone(), status.clone());
+        copy.connect_clicked(move |b| {
+            b.clipboard().set_text(&markdown(&reader));
+            label.set_text("Copied Markdown");
+        });
+        let (weak, reader, label, controls, option) = (
+            window.downgrade(),
+            preview.clone(),
+            status.clone(),
+            buttons.downgrade(),
+            tools.clone(),
+        );
+        save.connect_clicked(move |_| {
+            let (Some(w), Some(controls)) = (weak.upgrade(), controls.upgrade()) else {
+                return;
+            };
+            controls.set_sensitive(false);
+            let enabled = option.is_sensitive();
+            option.set_sensitive(false);
+            let (reader, label, option) = (reader.clone(), label.clone(), option.clone());
+            glib::MainContext::default().spawn_local(async move {
+                let dialog = gtk::FileDialog::builder()
+                    .title("Save Markdown")
+                    .initial_name("codex-chat.md")
+                    .build();
+                let result = dialog.save_future(Some(&w)).await;
+                // Disconnecting or changing accounts closes the preview,
+                // including while a desktop file chooser is outstanding.
+                if !w.is_visible() {
+                    return;
+                }
+                let text = match result {
+                    Ok(target) if target.is_native() && target.path().is_some() => {
+                        let flags = gio::FileCreateFlags::PRIVATE
+                            | gio::FileCreateFlags::REPLACE_DESTINATION;
+                        match target
+                            .replace_contents_future(
+                                markdown(&reader).into_bytes(),
+                                None,
+                                false,
+                                flags,
+                            )
+                            .await
+                        {
+                            Ok(_) => "Markdown saved",
+                            Err(_) => "Could not save this file.",
+                        }
+                    }
+                    Ok(_) => "Choose a local file.",
+                    Err(e)
+                        if e.matches(gtk::DialogError::Dismissed)
+                            || e.matches(gtk::DialogError::Cancelled) =>
+                    {
+                        "Save cancelled"
+                    }
+                    Err(_) => "Could not open the file chooser.",
+                };
+                label.set_text(text);
+                controls.set_sensitive(true);
+                option.set_sensitive(enabled);
+            });
+        });
+        window.set_child(Some(&press::plate(&body, &body, Style::Paper)));
+        let keys = gtk::EventControllerKey::new();
+        let weak = window.downgrade();
+        keys.connect_key_pressed(move |_, k, _, _| {
+            if k == gdk::Key::Escape
+                && let Some(w) = weak.upgrade()
+            {
+                w.close();
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        window.add_controller(keys);
+        let tx = c.active.tx.for_page(0);
+        window.connect_close_request(move |_| {
+            emit(&tx, Event::Export(Action::Close(id)));
+            glib::Propagation::Proceed
+        });
+        window.present();
+        Self {
+            id,
+            thread,
+            reading: None,
+            doc: Document::default(),
+            window,
+            tools,
+            preview,
+            status,
+            buttons,
+        }
+    }
+    fn render(&self) {
+        let text = self.doc.render(self.tools.is_active());
+        let b = self.preview.buffer();
+        b.set_text(&text);
+        b.place_cursor(&b.start_iter());
+        self.preview.scroll_mark_onscreen(&b.get_insert());
+        let noun = if self.doc.turns() == 1 {
+            "turn"
+        } else {
+            "turns"
+        };
+        self.status.set_text(&format!(
+            "{} saved {noun}  ·  {} bytes",
+            self.doc.turns(),
+            crate::status::number(text.len() as u64)
+        ));
+    }
+    fn error(&mut self, reason: &str) {
+        self.reading = None;
+        self.doc = Document::default();
+        self.preview.buffer().set_text(reason);
+        self.status.set_text("Export unavailable");
+        self.status.add_css_class("error");
+    }
+}
+impl Client {
+    pub fn open_export(&mut self) {
+        if !self.foreground {
+            return;
+        }
+        let Some(thread) = self.active.id.clone().filter(|_| !self.web.active) else {
+            self.ui
+                .message("Open a saved Codex chat to export it.", false);
+            return;
+        };
+        if !self.ready || self.active.phase != Phase::Idle {
+            self.ui.message(
+                "Reconnect or wait until the task finishes to export.",
+                false,
+            );
+            return;
+        }
+        self.export.reset();
+        self.export.0 = Some(Export::new(self, thread));
+        self.read_export(Value::Null);
+    }
+
+    fn read_export(&mut self, cursor: Value) {
+        let Some(s) = self.export.0.as_mut() else {
+            return;
+        };
+        let seq = self.serial + 1;
+        let args = server::history(&s.thread, &cursor);
+        s.reading = Some(seq);
+        self.request(Rpc::Export(Request(seq)), "thread/turns/list", args);
+        let tx = self.active.tx.for_page(0);
+        glib::timeout_add_seconds_local_once(30, move || {
+            emit(&tx, Event::Export(Action::Timeout(seq)))
+        });
+    }
+
+    pub fn export_reply(&mut self, Request(seq): Request, v: &Value) {
+        let Some(s) = self
+            .export
+            .0
+            .as_mut()
+            .filter(|s| s.reading == Some(seq) && s.window.is_visible())
+        else {
+            return;
+        };
+        s.reading = None;
+        match s.doc.page(v) {
+            Err(e) => s.error(e),
+            Ok(Some(cursor)) => {
+                s.status
+                    .set_text(&format!("Reading history  ·  {} turns", s.doc.turns()));
+                self.read_export(Value::String(cursor));
+            }
+            Ok(None) => {
+                s.tools.set_sensitive(s.doc.tools());
+                if s.doc.tool_limit() {
+                    s.tools
+                        .set_label(Some("Tool details exceed 8 MiB and were omitted."));
+                }
+                s.buttons.set_sensitive(true);
+                s.render();
+            }
+        }
+    }
+
+    pub fn export_action(&mut self, a: Action) {
+        let Some(s) = self.export.0.as_mut() else {
+            return;
+        };
+        match a {
+            Action::Close(id) if s.id == id => {
+                if let Some(seq) = s.reading {
+                    self.pending.remove(&seq);
+                }
+                self.export.0 = None;
+            }
+            Action::Render(id) if s.id == id && s.buttons.is_sensitive() => s.render(),
+            Action::Timeout(seq) if s.reading == Some(seq) => {
+                self.pending.remove(&seq);
+                s.error("Reading history timed out. Close and try again.");
+            }
+            _ => {}
+        }
+    }
+}

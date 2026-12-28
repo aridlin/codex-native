@@ -1,6 +1,6 @@
-//! File and Canvas search. Text tags never alter the selection, edit history
-//! or file content. Only the current hit gets a tag, even for dense matches.
-use super::{H, Pane, click, icon};
+//! File search and Canvas replacement. Only the current hit gets a tag,
+//! even for dense matches. Searching never modifies the document.
+use super::{H, Pane, V, click, icon};
 use crate::find::{Span, text_matches};
 use gtk::{gdk, glib, prelude::*};
 use std::{
@@ -34,10 +34,57 @@ impl Results {
     }
 }
 
+// GTK addresses characters, not UTF-8 bytes. Walk gaps only once to keep
+// case-sensitive literal searches linear for heavily repeated text.
+fn locate(text: &glib::GStr, query: &str, exact: bool) -> Vec<Span> {
+    if !exact {
+        return text_matches(text, query);
+    }
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let length = query.chars().count() as i32;
+    let text = text.as_str();
+    let (mut byte, mut offset) = (0, 0);
+    text.match_indices(query)
+        .map(|(at, _)| {
+            let start = offset + text[byte..at].chars().count() as i32;
+            offset = start + length;
+            byte = at + query.len();
+            Span { start, end: offset }
+        })
+        .collect()
+}
+
+// Build one splice between the outermost matches. Never re-search inserted
+// text in the same operation. Check expansion before allocating the result.
+fn substitute(source: &str, hits: &[Span], replacement: &str, total: i32) -> Option<String> {
+    let removed: i64 = hits.iter().map(|h| i64::from(h.end - h.start)).sum();
+    let added = replacement.chars().count() as i64 * hits.len() as i64;
+    if i64::from(total) - removed + added > i64::from(MAX_CHARS) {
+        return None;
+    }
+    let mut at = hits.first()?.start;
+    let mut chars = source.chars();
+    let mut output = String::new();
+    for hit in hits {
+        output.extend(chars.by_ref().take((hit.start - at) as usize));
+        chars.nth((hit.end - hit.start - 1) as usize)?;
+        output.push_str(replacement);
+        at = hit.end;
+    }
+    Some(output)
+}
+
 pub(super) struct Search {
     pub bar: gtk::Box,
     pub button: gtk::Button,
     field: gtk::Entry,
+    exact: gtk::ToggleButton,
+    expand: gtk::ToggleButton,
+    replacement: gtk::Entry,
+    one: gtk::Button,
+    all: gtk::Button,
     count: gtk::Label,
     arrows: [gtk::Button; 2],
     dismiss: gtk::Button,
@@ -52,26 +99,61 @@ pub(super) struct Search {
 
 impl Search {
     pub fn new(editor: &gtk::TextView) -> Self {
-        let bar = gtk::Box::new(H, 3);
+        let bar = gtk::Box::new(V, 4);
         bar.add_css_class("file-find");
+        let row = gtk::Box::new(H, 3);
+        bar.append(&row);
         let field = gtk::Entry::new();
         field.set_placeholder_text(Some("Find text"));
         field.set_width_chars(4);
         field.set_max_length(512);
         field.set_hexpand(true);
-        bar.append(&field);
+        row.append(&field);
+        let exact = gtk::ToggleButton::with_label("Aa");
+        exact.set_tooltip_text(Some("Match case"));
         let count = gtk::Label::new(None);
-        bar.append(&count);
+        count.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        row.append(&count);
+        // Keep the controls in place while the match count changes.
+        row.append(&exact);
         let arrows = [
             icon("go-up-symbolic", "Previous match · Shift Enter"),
             icon("go-down-symbolic", "Next match · Enter"),
         ];
         for b in &arrows {
-            bar.append(b);
+            row.append(b);
             b.set_sensitive(false);
         }
+        let expand = gtk::ToggleButton::with_label("Replace");
+        expand.set_tooltip_text(Some("Find and replace in Canvas · Ctrl H"));
+        editor
+            .bind_property("editable", &expand, "visible")
+            .sync_create()
+            .build();
+        row.append(&expand);
         let dismiss = icon("window-close-symbolic", "Close search · Esc");
-        bar.append(&dismiss);
+        row.append(&dismiss);
+        let second = gtk::Box::new(H, 4);
+        let replacement = gtk::Entry::new();
+        replacement.set_placeholder_text(Some("Replace with"));
+        replacement.set_tooltip_text(Some("Leave empty to remove matches"));
+        replacement.set_max_length(4096);
+        replacement.set_width_chars(4);
+        replacement.set_hexpand(true);
+        second.append(&replacement);
+        let one = gtk::Button::with_label("Replace one");
+        one.set_tooltip_text(Some("Replace this match · Enter"));
+        let all = gtk::Button::with_label("Replace all");
+        all.set_tooltip_text(Some("Replace all matches in Canvas · Undo in one step"));
+        for b in [&one, &all] {
+            b.set_sensitive(false);
+            second.append(b);
+        }
+        expand
+            .bind_property("active", &second, "visible")
+            .sync_create()
+            .build();
+        bar.append(&second);
         bar.set_visible(false);
         let buffer = editor.buffer();
         let tag = gtk::TextTag::builder()
@@ -88,6 +170,11 @@ impl Search {
             bar,
             button: icon("edit-find-symbolic", "Find in text · Ctrl F"),
             field,
+            exact,
+            expand,
+            replacement,
+            one,
+            all,
             count,
             arrows,
             dismiss,
@@ -125,8 +212,26 @@ impl Search {
         true
     }
 
-    fn open(&self) {
+    fn open(&self, replace: bool) {
+        let opening = !self.bar.is_visible();
         self.bar.set_visible(true);
+        let buffer = self.editor.buffer();
+        if opening
+            && let Some((a, z)) = buffer.selection_bounds()
+            && z.offset() - a.offset() <= self.field.max_length()
+        {
+            let selected = buffer.text(&a, &z, false);
+            if !selected.contains(['\n', '\r']) {
+                self.field.set_text(&selected);
+            }
+        }
+        if replace && self.editor.is_editable() {
+            self.expand.set_active(true);
+            if !self.field.text().is_empty() {
+                self.replacement.grab_focus();
+                return;
+            }
+        }
         self.field.grab_focus();
         self.field.select_region(0, -1);
     }
@@ -145,7 +250,8 @@ impl Search {
         self.clear_tag();
         self.results.take();
         self.count.set_text("");
-        for b in &self.arrows {
+        self.count.set_tooltip_text(None);
+        for b in self.arrows.iter().chain([&self.one, &self.all]) {
             b.set_sensitive(false);
         }
     }
@@ -154,6 +260,9 @@ impl Search {
         self.bar.set_visible(false);
         self.reset();
         self.field.set_text("");
+        self.expand.set_active(false);
+        self.replacement.set_text("");
+        self.exact.set_active(false);
     }
 
     fn navigate(&self, backward: bool) {
@@ -168,8 +277,9 @@ impl Search {
         };
         self.clear_tag();
         self.raise();
-        self.count
-            .set_text(&format!("{}/{}", r.index + 1, r.hits.len()));
+        let count = format!("{}/{}", r.index + 1, r.hits.len());
+        self.count.set_text(&count);
+        self.count.set_tooltip_text(Some(&count));
         let b = self.editor.buffer();
         let start = b.iter_at_offset(hit.start);
         b.apply_tag(&self.tag, &start, &b.iter_at_offset(hit.end));
@@ -180,12 +290,72 @@ impl Search {
     }
 }
 
-fn schedule(s: &Pane, typed: bool) {
+fn replace(s: &Pane, all: bool) {
+    let f = &s.search;
+    if !s.editor.is_editable() || !f.expand.is_active() || !f.bar.is_mapped() || s.prompting.get() {
+        return;
+    }
+    let r = f.results.borrow();
+    let Some(current) = r.hits.get(r.index) else {
+        return;
+    };
+    let hits = if all {
+        &r.hits[..]
+    } else {
+        std::slice::from_ref(current)
+    };
+    let b = s.editor.buffer();
+    let range = Span {
+        start: hits[0].start,
+        end: hits[hits.len() - 1].end,
+    };
+    let mut start = b.iter_at_offset(range.start);
+    let mut end = b.iter_at_offset(range.end);
+    let source = b.text(&start, &end, false);
+    let new = f.replacement.text();
+    let Some(output) = substitute(&source, hits, &new, b.char_count()) else {
+        s.status("Result exceeds 1,048,576 characters");
+        return;
+    };
+    let count = hits.len();
+    drop(r); // Editing synchronously invalidates the search results.
+    if output == source.as_str() {
+        if !all {
+            f.navigate(false);
+        }
+        s.update_actions();
+        return;
+    }
+    f.reset();
+    // GTK may append the next user action to a just-redone undo group.
+    // A separate empty boundary keeps that earlier edit independently undoable.
+    b.begin_user_action();
+    b.end_user_action();
+    b.begin_user_action();
+    b.delete(&mut start, &mut end);
+    if !output.is_empty() {
+        b.insert(&mut start, &output);
+    }
+    b.place_cursor(&start);
+    b.end_user_action();
+    s.editor.scroll_mark_onscreen(&b.get_insert());
+    s.status(&format!("Replaced {count} · Unsaved edits"));
+    schedule(s, Change::Replaced(if all { 0 } else { start.offset() }));
+}
+
+#[derive(Clone, Copy)]
+enum Change {
+    Query,
+    Editor,
+    Replaced(i32),
+}
+
+fn schedule(s: &Pane, change: Change) {
     let f = &s.search;
     if !f.bar.is_visible() {
         return;
     }
-    let old = if typed { 0 } else { f.results.borrow().index };
+    let old = f.results.borrow().index;
     f.reset();
     if f.field.text().is_empty() {
         return;
@@ -196,7 +366,6 @@ fn schedule(s: &Pane, typed: bool) {
             .set_tooltip_text(Some("Find supports up to 1,048,576 characters"));
         return;
     }
-    f.count.set_tooltip_text(None);
     f.count.set_text("…");
     let ticket = f.generation.get();
     let weak = Rc::downgrade(s);
@@ -204,11 +373,12 @@ fn schedule(s: &Pane, typed: bool) {
         let Some(s) = weak.upgrade() else { return };
         s.search.timer.take();
         let query = s.search.field.text();
+        let exact = s.search.exact.is_active();
         let b = s.editor.buffer();
         let (a, z) = b.bounds();
         let text = b.text(&a, &z, false);
         glib::MainContext::default().spawn_local(async move {
-            let hits = gtk::gio::spawn_blocking(move || text_matches(text.as_gstr(), &query))
+            let hits = gtk::gio::spawn_blocking(move || locate(text.as_gstr(), &query, exact))
                 .await
                 .unwrap_or_default();
             let Some(s) = weak
@@ -225,11 +395,16 @@ fn schedule(s: &Pane, typed: bool) {
             for b in &f.arrows {
                 b.set_sensitive(true);
             }
-            f.results.replace(Results {
-                index: old.min(hits.len() - 1),
-                hits,
-            });
-            f.reveal(typed && f.field.focus_child().is_some());
+            for b in [&f.one, &f.all] {
+                b.set_sensitive(s.editor.is_editable());
+            }
+            let index = match change {
+                Change::Editor => old.min(hits.len() - 1),
+                Change::Query => 0,
+                Change::Replaced(next) => hits.partition_point(|h| h.start < next) % hits.len(),
+            };
+            f.results.replace(Results { index, hits });
+            f.reveal(!matches!(change, Change::Editor));
         });
     });
     f.timer.replace(Some(id));
@@ -252,7 +427,7 @@ pub(super) fn connect(s: &Pane, win: &gtk::ApplicationWindow) {
             }
         }
     });
-    click(s, &f.button, |s| s.search.open());
+    click(s, &f.button, |s| s.search.open(false));
     click(s, &f.dismiss, |s| {
         s.search.close();
         s.editor.grab_focus();
@@ -263,16 +438,40 @@ pub(super) fn connect(s: &Pane, win: &gtk::ApplicationWindow) {
             s.search.field.grab_focus_without_selecting();
         });
     }
+    for (all, button) in [(false, &f.one), (true, &f.all)] {
+        click(s, button, move |s| {
+            replace(s, all);
+            s.search.replacement.grab_focus_without_selecting();
+        });
+    }
+    let weak = Rc::downgrade(s);
+    f.expand.connect_toggled(move |b| {
+        if let Some(s) = weak.upgrade()
+            && s.search.bar.is_visible()
+        {
+            if b.is_active() && !s.search.field.text().is_empty() {
+                s.search.replacement.grab_focus();
+            } else {
+                s.search.field.grab_focus_without_selecting();
+            }
+        }
+    });
+    let weak = Rc::downgrade(s);
+    f.exact.connect_toggled(move |_| {
+        if let Some(s) = weak.upgrade() {
+            schedule(&s, Change::Query);
+        }
+    });
     let weak = Rc::downgrade(s);
     f.field.connect_changed(move |_| {
         if let Some(s) = weak.upgrade() {
-            schedule(&s, true);
+            schedule(&s, Change::Query);
         }
     });
     let weak = Rc::downgrade(s);
     s.editor.buffer().connect_changed(move |_| {
         if let Some(s) = weak.upgrade() {
-            schedule(&s, false);
+            schedule(&s, Change::Editor);
         }
     });
     let keys = gtk::EventControllerKey::new();
@@ -282,7 +481,17 @@ pub(super) fn connect(s: &Pane, win: &gtk::ApplicationWindow) {
         let pass = glib::Propagation::Proceed;
         let Some(s) = weak.upgrade() else { return pass };
         let f = &s.search;
-        if !crate::find::search_key(key, mods) || !f.button.is_mapped() {
+        let shift = mods.contains(gdk::ModifierType::SHIFT_MASK);
+        let ctrl = mods.contains(gdk::ModifierType::CONTROL_MASK);
+        let replace_key = key == gdk::Key::h && ctrl && !shift && s.editor.is_editable();
+        let next_field = !ctrl
+            && !shift
+            && key == gdk::Key::Tab
+            && f.expand.is_active()
+            && f.field.focus_child().is_some();
+        if !f.button.is_mapped()
+            || (!crate::find::search_key(key, mods) && !replace_key && !next_field)
+        {
             return pass;
         }
         let compact = s
@@ -294,15 +503,24 @@ pub(super) fn connect(s: &Pane, win: &gtk::ApplicationWindow) {
         if !compact && s.root.focus_child().is_none() {
             return pass;
         }
-        let shift = mods.contains(gdk::ModifierType::SHIFT_MASK);
-        let ctrl = mods.contains(gdk::ModifierType::CONTROL_MASK);
-        if (ctrl && !shift && key == gdk::Key::f) || (key == gdk::Key::F3 && !f.bar.is_visible()) {
-            f.open();
+        if replace_key
+            || (ctrl && !shift && key == gdk::Key::f)
+            || (key == gdk::Key::F3 && !f.bar.is_visible())
+        {
+            f.open(replace_key);
         } else if !f.bar.is_visible() {
             return pass;
         } else if key == gdk::Key::Escape {
             f.close();
             s.editor.grab_focus();
+        } else if next_field {
+            f.replacement.grab_focus();
+        } else if matches!(key, gdk::Key::Return | gdk::Key::KP_Enter)
+            && f.replacement.focus_child().is_some()
+            && !ctrl
+            && !shift
+        {
+            replace(&s, false);
         } else if key == gdk::Key::F3
             || (matches!(key, gdk::Key::Return | gdk::Key::KP_Enter)
                 && (f.field.has_focus() || f.field.focus_child().is_some()))
@@ -319,6 +537,34 @@ pub(super) fn connect(s: &Pane, win: &gtk::ApplicationWindow) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn case_sensitive_literal_matches_preserve_character_offsets() {
+        let text = glib::GString::from("👍 λ [łódź] + [ŁÓDŹ]");
+        assert_eq!(
+            locate(text.as_gstr(), "[ŁÓDŹ]", true),
+            [Span { start: 13, end: 19 }]
+        );
+        assert_eq!(locate(text.as_gstr(), "[ŁÓDŹ]", false).len(), 2);
+        assert!(locate(text.as_gstr(), "", true).is_empty());
+        assert!(locate(text.as_gstr(), ".*", true).is_empty());
+    }
+
+    #[test]
+    fn replacement_is_literal_and_keeps_gaps_and_unicode_offsets() {
+        let text = glib::GString::from("λ ŁÓDŹ🚲łódźłódź");
+        let hits = locate(text.as_gstr(), "łódź", false);
+        assert_eq!(
+            substitute("ŁÓDŹ🚲łódźłódź", &hits, "$1łódź", 15).as_deref(),
+            Some("$1łódź🚲$1łódź$1łódź")
+        );
+        assert_eq!(
+            substitute("ŁÓDŹ🚲łódźłódź", &hits, "", 15).as_deref(),
+            Some("🚲")
+        );
+        assert!(substitute("ŁÓDŹ🚲łódźłódź", &hits, "łódź!", MAX_CHARS - 2).is_none());
+        assert!(substitute("ŁÓDŹ🚲łódźłódź", &hits, "łódź!", MAX_CHARS - 3).is_some());
+        assert!(substitute("short", &hits, "", 5).is_none());
+    }
     #[test]
     fn no_results_and_singleton_are_stable() {
         let text = glib::GString::from("red blue green");

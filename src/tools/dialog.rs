@@ -78,8 +78,14 @@ impl Dialog {
         tabs.add_css_class("switcher");
         let mcp = gtk::ToggleButton::with_label("MCP servers");
         let apps = gtk::ToggleButton::with_label("Apps");
+        let plugins = gtk::ToggleButton::with_label("Plugins");
+        plugins.set_group(Some(&mcp));
         apps.set_group(Some(&mcp));
-        for (tab, k) in [(&mcp, Kind::Mcp), (&apps, Kind::Apps)] {
+        for (tab, k) in [
+            (&mcp, Kind::Mcp),
+            (&plugins, Kind::Plugins),
+            (&apps, Kind::Apps),
+        ] {
             tabs.append(tab);
             tab.set_active(k == kind);
             let tx = tx.clone();
@@ -100,6 +106,8 @@ impl Dialog {
                     id,
                     if apps.is_active() {
                         Kind::Apps
+                    } else if plugins.is_active() {
+                        Kind::Plugins
                     } else {
                         Kind::Mcp
                     },
@@ -201,10 +209,18 @@ impl Dialog {
         clear(&self.groups);
         clear(&self.details);
         self.filter.set_text("");
+        self.filter
+            .set_placeholder_text(Some(if kind == Kind::Plugins {
+                "Find a plugin or skill"
+            } else {
+                "Search names and tool descriptions"
+            }));
         self.count.set_text("Loading…");
         self.details.append(&lines(
             if kind == Kind::Mcp {
                 "Loading server tools…"
+            } else if kind == Kind::Plugins {
+                "Reading installed plugins and skills…"
             } else {
                 "Reading connected apps…"
             },
@@ -218,6 +234,8 @@ impl Dialog {
         self.details.append(&lines(
             if kind == Kind::Apps {
                 "Codex could not list installed apps."
+            } else if kind == Kind::Plugins {
+                "Codex could not list installed plugins."
             } else {
                 "Codex could not list MCP servers."
             },
@@ -235,6 +253,11 @@ impl Dialog {
         start: usize,
     ) {
         let q = self.filter.text().trim().to_lowercase();
+        let unit = if kind == Kind::Plugins {
+            "skills"
+        } else {
+            "tools"
+        };
         let hits: Vec<_> = groups
             .iter()
             .enumerate()
@@ -247,10 +270,19 @@ impl Dialog {
             "{} / {} {}",
             hits.len(),
             groups.len(),
-            if kind == Kind::Mcp { "servers" } else { "apps" }
+            match (kind, groups.len()) {
+                (Kind::Mcp, 1) => "server",
+                (Kind::Mcp, _) => "servers",
+                (Kind::Apps, 1) => "app",
+                (Kind::Apps, _) => "apps",
+                (Kind::Plugins, 1) => "plugin",
+                (Kind::Plugins, _) => "plugins",
+            }
         ));
         self.message(if partial {
             "Some details are unavailable. Refresh to try again."
+        } else if kind == Kind::Plugins {
+            "Choose a skill to attach it to the draft.  ·  Ctrl+F to search"
         } else {
             "Select a tool to insert its name in your draft.  ·  Ctrl+F to search"
         });
@@ -269,8 +301,12 @@ impl Dialog {
                 line.append(&status);
                 b.set_child(Some(&line));
                 b.set_tooltip_text(Some(&format!(
-                    "{}\n{}  ·  {} tools",
-                    g.name,
+                    "{}\n{}  ·  {} {unit}",
+                    if kind == Kind::Plugins {
+                        &g.id
+                    } else {
+                        &g.name
+                    },
                     g.state,
                     g.tools.len()
                 )));
@@ -297,6 +333,12 @@ impl Dialog {
                     "No matches. Try another name or description."
                 } else if kind == Kind::Mcp {
                     "Codex reported no MCP servers."
+                } else if kind == Kind::Plugins {
+                    if partial {
+                        "The plugin list is incomplete. Try refreshing."
+                    } else {
+                        "Codex reported no installed plugins."
+                    }
                 } else {
                     "Codex reported no installed apps."
                 },
@@ -325,7 +367,9 @@ impl Dialog {
         }
         if g.tools.is_empty() {
             self.details.append(&lines(
-                if g.enabled || kind == Kind::Mcp {
+                if kind == Kind::Plugins {
+                    "No skills listed for this chat. Check Apps and MCP servers for other tools."
+                } else if g.enabled || kind == Kind::Mcp {
                     "No tools listed."
                 } else {
                     "This app is unavailable in this chat."
@@ -358,7 +402,7 @@ impl Dialog {
             );
             action(&self.tx, &next, Action::Page(serial, i, start + PAGE));
             let text = ui::short(&format!(
-                "{}–{} of {} tools",
+                "{}–{} of {} {unit}",
                 start + 1,
                 (start + PAGE).min(tools.len()),
                 tools.len()
@@ -380,7 +424,13 @@ impl Dialog {
             name.add_css_class("section");
             head.append(&name);
             head.append(&ui::label(
-                if enabled { "+ INSERT" } else { "UNAVAILABLE" },
+                if !enabled {
+                    "UNAVAILABLE"
+                } else if kind == Kind::Plugins {
+                    "+ ATTACH"
+                } else {
+                    "+ INSERT"
+                },
                 "minor",
             ));
             content.append(&head);

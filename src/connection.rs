@@ -132,6 +132,8 @@ impl Client {
         self.finish();
     }
     pub fn disconnected(&mut self, reason: &str) {
+        self.export.reset();
+        self.sections.reset();
         self.server.disconnect();
         self.ready = false;
         self.discard_transport_requests();

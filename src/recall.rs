@@ -75,7 +75,7 @@ impl Log {
 
 // Codex uses userMessage for several automatic steering notices as well.
 // Never offer these to the composer as if the user had typed them.
-fn generated(text: &str) -> bool {
+pub(crate) fn generated(text: &str) -> bool {
     let s = text.trim_start();
     [
         "I approved a single retry of the deferred ",
@@ -97,7 +97,7 @@ fn generated(text: &str) -> bool {
     .any(|prefix| s.starts_with(prefix))
 }
 
-fn visible(v: &Value) -> bool {
+pub(crate) fn visible(v: &Value) -> bool {
     [v, &v["metadata"]].into_iter().all(|obj| {
         obj["visibility"] != "hidden"
             && obj["visible"] != false
@@ -105,6 +105,8 @@ fn visible(v: &Value) -> bool {
                 "hidden",
                 "isHidden",
                 "is_hidden",
+                "isHiddenFromConversation",
+                "isVisuallyHiddenFromConversation",
                 "is_hidden_from_conversation",
                 "is_visually_hidden_from_conversation",
             ]

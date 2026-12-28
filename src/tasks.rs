@@ -190,6 +190,8 @@ impl Client {
         self.retire_requests(page);
     }
     pub fn change_account(&mut self) {
+        self.export.reset();
+        self.sections.reset();
         self.ui.history_search.reset();
         self.tasks.reveal_pending = None;
         self.tasks.navigation += 1;
@@ -275,7 +277,10 @@ impl Client {
         if method == "serverRequest/resolved" {
             return self.tasks.server_requests.remove(&p["requestId"]);
         }
-        if matches!(method, "thread/readState/changed" | "thread/started") {
+        if matches!(
+            method,
+            "thread/readState/changed" | "thread/started" | "thread/section/changed"
+        ) {
             return None;
         }
         let owner = p["threadId"]
@@ -619,7 +624,7 @@ impl Client {
     }
 
     pub fn add_live_rows(&self, rows: &mut Vec<Value>) {
-        if self.inbox.archived {
+        if self.inbox.archived || self.inbox.scope.is_some() {
             return;
         }
         let q = self.inbox.query.to_lowercase();

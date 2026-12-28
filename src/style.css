@@ -27,6 +27,11 @@ button.press-key:disabled label,button.press-key:disabled image {opacity:1;}
 .project {margin:0 9px 0 21px;min-height:34px;}
 .project-name {font-size:16px;letter-spacing:-0.7px;}
 .sidebar {background:transparent;border:none;}
+.section-bar {background:#0b321f;border-left:3px solid #86ee76;}
+.section-bar button {padding:2px 6px;}
+.section-bar label {font-size:13px;font-weight:700;color:#86ee76;}
+.section-notice {background:#031c10;color:#f4f1d9;}
+button.catalog-tool.section-current {background:#155835;border-color:#86ee76;}
 .sidebar entry {padding:5px 11px;min-height:26px;}
 .sidebar entry placeholder,.sidebar entry image,.placeholder {color:#abcbab;}
 .sidebar entry text {color:#f4f1d9;}
