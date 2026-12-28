@@ -1,18 +1,18 @@
 //! The toggle buttons remain the keyboard, accessibility and draft owners.
-//! Only the lever's visual position follows the pointer before release.
+//! Crossing the center commits while held. Release alone handles clicks and short pulls.
 use super::*;
 use gtk::cairo::{Antialias, Context, FontSlant, FontWeight};
 use std::cell::RefCell;
 
 const TRAVEL: f64 = 111.;
-const HIT: f64 = 0.185;
+const HIT: f64 = 0.132;
 const REST: f64 = HIT + 0.32;
 #[derive(Default)]
 struct Slide {
     pos: f64,
     from: f64,
     target: f64,
-    drag: Option<(f64, bool)>,
+    drag: Option<Pull>,
     snap: Option<f64>,
     last: i64,
     ticking: bool,
@@ -20,17 +20,45 @@ struct Slide {
 fn edge(chat: bool) -> f64 {
     if chat { 1. } else { 0. }
 }
-fn release(origin: f64, dx: f64, half: f64, previous: bool) -> bool {
-    if dx.abs() < 5. {
-        return origin >= half;
+struct Pull {
+    x: f64,
+    right: bool,
+    moved: bool,
+    latched: bool,
+}
+impl Pull {
+    fn new(x: f64, right: bool) -> Self {
+        Self {
+            x,
+            right,
+            moved: false,
+            latched: false,
+        }
     }
-    // Small dead band at the middle keeps the last detent on a near miss.
-    let center = if previous { 0.46 } else { 0.54 };
-    origin + dx >= half + (center - 0.5) * half
+    fn update(&mut self, dx: f64) -> Option<bool> {
+        if dx.abs() < 5. && !self.moved {
+            return None;
+        }
+        self.moved = true;
+        let x = self.x + dx;
+        // Two separate thresholds avoid chatter when the mouse pauses at the crest.
+        if (!self.right && x > TRAVEL * 1.065) || (self.right && x < TRAVEL * 0.935) {
+            self.right = !self.right;
+            self.latched = true;
+            return Some(self.right);
+        }
+        None
+    }
+    fn resisted(&self, dx: f64) -> f64 {
+        let grip = ((self.x + dx) / TRAVEL - 0.5).clamp(0., 1.);
+        let travel = if self.right { 1. - grip } else { grip };
+        let pull = travel * (1. - 0.50 * travel);
+        if self.right { 1. - pull } else { pull }
+    }
 }
 impl Slide {
     fn step(&mut self, dt: f64) -> bool {
-        if self.drag.is_some() {
+        if self.drag.as_ref().is_some_and(|p| !p.latched) {
             self.pos += (self.target - self.pos) * (1. - (-dt / 0.058).exp());
             if (self.pos - self.target).abs() < 0.001 {
                 self.pos = self.target;
@@ -67,7 +95,6 @@ struct Motion {
 impl Motion {
     fn settle(&self, chat: bool) {
         let mut s = self.slide.borrow_mut();
-        s.drag = None;
         s.from = s.pos;
         s.target = edge(chat);
         s.snap = Some(0.);
@@ -244,46 +271,137 @@ pub(super) fn switcher(tx: &Sender) -> (gtk::Overlay, gtk::ToggleButton, gtk::To
     gesture.connect_drag_begin(move |g, x, _| {
         g.set_state(gtk::EventSequenceState::Claimed);
         let mut s = m.slide.borrow_mut();
-        s.drag = Some((x, current.upgrade().is_some_and(|b| b.is_active())));
+        s.drag = Some(Pull::new(
+            x,
+            current.upgrade().is_some_and(|b| b.is_active()),
+        ));
         s.snap = None;
         s.target = s.pos;
     });
+    let buttons = (code.downgrade(), chat.downgrade());
+    let choose = Rc::new(move |right: bool| {
+        if let Some(b) = if right {
+            buttons.1.upgrade()
+        } else {
+            buttons.0.upgrade()
+        } {
+            b.set_active(true)
+        }
+    });
     let m = motion.clone();
+    let snap = choose.clone();
     gesture.connect_drag_update(move |_, dx, _| {
         let mut s = m.slide.borrow_mut();
-        if let Some((origin, _)) = s.drag {
-            s.target = ((origin + dx) / TRAVEL - 0.5).clamp(0.03, 0.97);
+        let Some(pull) = s.drag.as_mut() else { return };
+        if let Some(right) = pull.update(dx) {
+            drop(s);
+            snap(right);
+        } else if pull.moved && !pull.latched {
+            s.target = pull.resisted(dx);
             drop(s);
             m.wake();
         }
     });
     let m = motion.clone();
-    let buttons = (code.downgrade(), chat.downgrade());
     gesture.connect_drag_end(move |_, dx, _| {
         let drag = m.slide.borrow_mut().drag.take();
-        if let Some((origin, old)) = drag {
-            let new = release(origin, dx, TRAVEL, old);
-            if let Some(b) = if new {
-                buttons.1.upgrade()
-            } else {
-                buttons.0.upgrade()
-            } {
-                if b.is_active() {
-                    m.settle(new)
-                } else {
-                    b.set_active(true)
-                }
+        if let Some(mut pull) = drag {
+            if let Some(right) = pull.update(dx) {
+                choose(right)
+            } else if !pull.moved {
+                choose(!pull.right)
+            } else if !pull.latched {
+                m.settle(pull.right)
             }
         }
     });
     gesture.connect_cancel(move |_, _| {
         let drag = motion.slide.borrow_mut().drag.take();
-        if let Some((_, old)) = drag {
-            motion.settle(old)
+        if let Some(pull) = drag
+            && !pull.latched
+        {
+            motion.settle(pull.right)
         }
     });
     row.add_controller(gesture);
     (root, code, chat)
+}
+
+/// Sweep a dotted shutter across the actual editor. No draft snapshots are
+/// retained, and the layer can never intercept a click or a keystroke.
+pub(super) fn transition(shell: &gtk::Overlay, chat: bool) {
+    if let Some(old) = shell.last_child()
+        && old.widget_name() == "product-wipe"
+    {
+        shell.remove_overlay(&old);
+    }
+    if !shell.settings().is_gtk_enable_animations() {
+        return;
+    }
+    let wipe = gtk::DrawingArea::new();
+    wipe.set_widget_name("product-wipe");
+    wipe.set_can_target(false);
+    wipe.set_focusable(false);
+    shell.add_overlay(&wipe);
+    let elapsed = Rc::new(Cell::new(0.0_f64));
+    let time = elapsed.clone();
+    wipe.set_draw_func(move |_, c, w, h| {
+        let p = time.get();
+        let k = 1. - (1. - p).powf(2.4);
+        let width = w as f64;
+        let height = h as f64;
+        let rim = (width + height * 0.42 + 72.) * k - height * 0.42 - 32.;
+        if !chat {
+            c.translate(width, 0.);
+            c.scale(-1., 1.)
+        }
+        c.set_antialias(Antialias::None);
+        c.set_source_rgba(0.014, 0.11, 0.065, 0.97);
+        c.move_to(rim + 6., 0.);
+        c.line_to(width + height, 0.);
+        c.line_to(width + height, height);
+        c.line_to(rim + height * 0.42 + 6., height);
+        c.close_path();
+        let _ = c.fill();
+        c.set_source_rgba(0.526, 0.933, 0.463, 1. - p * p);
+        for y in (0..h).step_by(4) {
+            let x = (rim + y as f64 * 0.42).round();
+            c.rectangle(x, y as f64, 3., 4.);
+            for i in 1..13 {
+                let size = if i < 4 {
+                    3.
+                } else if i < 9 {
+                    2.
+                } else {
+                    1.
+                };
+                if (y / 4 + 3 * i) % 12 < 13 - i {
+                    c.rectangle(x - (i * 4) as f64, y as f64, size, size);
+                }
+            }
+        }
+        let _ = c.fill();
+    });
+    let parent = shell.downgrade();
+    let start = Cell::new(None);
+    wipe.add_tick_callback(move |w, clock| {
+        let now = clock.frame_time();
+        let t = (now - start.get().unwrap_or(now)) as f64 / 245_000.;
+        if start.get().is_none() {
+            start.set(Some(now))
+        }
+        if t >= 1. {
+            if let Some(shell) = parent.upgrade()
+                && w.parent().is_some()
+            {
+                shell.remove_overlay(w)
+            }
+            return glib::ControlFlow::Break;
+        }
+        elapsed.set(t);
+        w.queue_draw();
+        glib::ControlFlow::Continue
+    });
 }
 
 #[cfg(test)]
@@ -291,18 +409,22 @@ mod tests {
     use super::*;
     #[test]
     fn click_short_pull_and_crossing_either_way() {
-        assert!(release(175., 0., 111., false));
-        assert!(!release(23., 0., 111., true));
-        assert!(!release(56., 55., 111., false));
-        assert!(release(166., -55., 111., true));
-        assert!(release(56., 70., 111., false));
-        assert!(!release(166., -75., 111., true));
+        let mut pull = Pull::new(56., false);
+        assert!(pull.update(2.).is_none() && !pull.moved);
+        assert_eq!(pull.update(55.), None);
+        assert!(pull.resisted(55.) < 0.4);
+        assert_eq!(pull.update(64.), Some(true));
+        assert_eq!(pull.update(85.), None);
+        assert_eq!(pull.update(55.), None);
+        assert_eq!(pull.update(42.), Some(false));
+        assert_eq!(pull.update(0.), None);
+        assert!(pull.moved && pull.latched);
     }
     #[test]
     fn drag_lags_but_snap_finishes_and_stops_clock() {
         for hz in [30, 60, 144] {
             let mut s = Slide {
-                drag: Some((45., false)),
+                drag: Some(Pull::new(45., false)),
                 target: 1.,
                 ..Default::default()
             };

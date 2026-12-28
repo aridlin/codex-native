@@ -887,8 +887,13 @@ impl Ui {
         } else {
             self.code_choice.set_active(true)
         }
-        self.hero_name
-            .set_visible_child_name(if chat { "chat" } else { "code" });
+        let name = if chat { "chat" } else { "code" };
+        if self.hero_name.visible_child_name().as_deref() != Some(name) {
+            if self.hero.is_mapped() {
+                lever::transition(&self.editor.shell, chat);
+            }
+            self.hero_name.set_visible_child_name(name);
+        }
         self.placeholder.set_text(if chat {
             "Message ChatGPT"
         } else if self.plan.is_active() {

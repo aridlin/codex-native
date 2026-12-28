@@ -645,7 +645,7 @@ Token tracking begins when enabled. Raising a cap keeps the count. Setting it to
 
 ## ChatGPT and Codex history
 
-Click either end of the lever or drag across the center and release. A short pull springs back. The two composers keep their drafts separately. The lever and sliding headline respect GTK’s animation preference.
+Click the lever once or drag it past the center. It resists your pull, then snaps across while you’re still holding the mouse. Release early to spring back. A diagonal dither wipe carries the switch through the composer. Both drafts stay separate. The lever, headline and composer respect GTK’s animation preference.
 
 ![Dragging the product switch on an offscreen GTK desktop](screenshots/product-lever.gif)
 
