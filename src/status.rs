@@ -147,6 +147,16 @@ impl Client {
             .get((self.ui.effort.selected() as usize).wrapping_sub(1))
             .map(String::as_str)
             .unwrap_or("Default");
+        let (selected, effort) = self
+            .active
+            .picker
+            .current()
+            .map_or((selected, effort), |(m, e)| {
+                (m, if e.is_empty() { "Session setting" } else { e })
+            });
+        if self.active.picker.current().is_some() {
+            body.append(&ui::label("Live override  ·  This turn only", "minor"));
+        }
         let sandbox = if self.ui.mode.selected() == 1 {
             "Workspace write"
         } else {

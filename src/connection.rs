@@ -140,6 +140,7 @@ impl Client {
         self.index_serial += 1;
         self.ui.history_search.reset();
         self.ui.remote.offline();
+        self.ui.sign_in.offline();
         self.ui.usage.unavailable();
         self.ui.account.set_tooltip_text(None);
         self.ui.account.set_text("Offline");

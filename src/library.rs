@@ -75,15 +75,7 @@ impl Client {
             {
                 row["canMoveFirst"] = json!(true);
             }
-            crate::management::row_menu(
-                &line,
-                &when,
-                row,
-                self.login,
-                self.inbox.archived,
-                &self.active.tx,
-                &badge,
-            );
+            crate::management::row_menu(&line, &when, row, self, &badge);
             self.ui.list.append(&line);
             self.paint_receipt(index, web, string(&row["id"]));
             let selected = if web {

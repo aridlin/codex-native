@@ -8,6 +8,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("/plan", "Explore a task before implementing it"),
     ("/default", "Return to the normal workflow"),
     ("/status", "See the model, folder and usage"),
+    ("/model", "Choose a model and reasoning level"),
     ("/goal", "Set or manage a persistent goal"),
     ("/review", "Ask Codex for a code review"),
     ("/diff", "Inspect the last patch"),

@@ -1,5 +1,7 @@
 // The bundled app server owns the remote connection. This client never opens a
 // listener, persists pairing material or starts a separate background daemon.
+mod devices;
+
 use crate::{
     Event, Sender, emit,
     press::{self, Style},
@@ -32,6 +34,9 @@ pub enum Action {
     Pair,
     Image(u64, Option<Vec<u8>>),
     Tick(u64),
+    Devices,
+    DismissDevices,
+    Device(u64, devices::Step),
 }
 
 #[derive(Clone, Copy)]
@@ -40,6 +45,7 @@ pub enum Request {
     Switch(u64),
     Pair(u64),
     Claimed(u64),
+    Devices(u64),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -223,6 +229,7 @@ pub struct Remote {
     clearing: bool,
     save_failed: bool,
     pair: gtk::Button,
+    devices: devices::Manager,
     refresh: gtk::Button,
     host: Host,
     revision: u64,
@@ -314,8 +321,10 @@ impl Remote {
         let spacer = gtk::Box::new(Horizontal, 0);
         spacer.set_hexpand(true);
         let pair = key("PAIR PHONE", Style::Primary, tx, || Action::Pair);
+        let devices = devices::Manager::new(tx);
         buttons.append(&close);
         buttons.append(&spacer);
+        buttons.append(&devices.button);
         buttons.append(&pair);
         body.append(&buttons);
         window.set_child(Some(&body));
@@ -355,6 +364,7 @@ impl Remote {
             clearing: false,
             save_failed: false,
             pair,
+            devices,
             refresh,
             host: Host::Unknown,
             revision: 0,
@@ -426,6 +436,8 @@ impl Remote {
         self.warning.set_text(warning);
         self.warning.set_visible(!warning.is_empty());
         self.pair.set_visible(self.connected());
+        self.devices
+            .render_button(self.connected(), self.pending.is_some() || self.pairing);
         self.refresh
             .set_sensitive(self.pending.is_none() && self.host != Host::Offline);
         self.pair
@@ -463,6 +475,7 @@ impl Remote {
             return;
         }
         self.epoch += 1;
+        self.devices.bind(None);
         self.clear_pair();
         self.name.set_text("");
         self.signed = r["account"]["type"] == "chatgpt";
@@ -495,6 +508,7 @@ impl Remote {
         self.conflict = true;
         self.preference.armed = false;
         self.host = Host::Error;
+        self.devices.bind(None);
         self.clear_pair();
         self.render();
     }
@@ -506,6 +520,7 @@ impl Remote {
         self.clearing = false;
         self.conflict = false;
         self.host = Host::Offline;
+        self.devices.bind(None);
         self.name.set_text("");
         self.clear_pair();
         self.render();
@@ -546,7 +561,13 @@ impl Remote {
         if next == Host::Connected {
             self.conflict = false;
         }
-        if next != self.host || next != Host::Connected {
+        let environment = if next == Host::Connected && self.signed && self.pending.is_none() {
+            devices::id(&params["environmentId"])
+        } else {
+            None
+        };
+        let changed = self.devices.bind(environment);
+        if changed || next != self.host || next != Host::Connected {
             self.clear_pair();
         }
         self.host = next;
@@ -566,6 +587,7 @@ impl Remote {
     }
 
     fn switch(&mut self, enable: bool) -> Option<(Request, &'static str, Value)> {
+        self.devices.bind(None);
         self.clear_pair();
         self.revision += 1;
         self.owned |= enable;
@@ -590,6 +612,7 @@ impl Remote {
                 return self.action(Action::Read);
             }
             Action::Close => {
+                self.devices.close();
                 self.window.set_visible(false);
                 self.clear_pair();
                 self.render();
@@ -632,9 +655,24 @@ impl Remote {
                 }
                 return self.switch(enable);
             }
+            Action::DismissDevices if !self.devices.visible() => self.devices.close(),
+            Action::Devices
+                if self.connected()
+                    && self.pending.is_none()
+                    && !self.pairing
+                    && self.window.is_visible() =>
+            {
+                return self.devices.open(&self.window);
+            }
+            Action::Device(serial, step)
+                if self.connected() && self.pending.is_none() && self.window.is_visible() =>
+            {
+                return self.devices.step(serial, step);
+            }
             Action::Pair
                 if self.connected()
                     && self.pending.is_none()
+                    && !self.devices.visible()
                     && !self.pairing
                     && self.window.is_visible() =>
             {
@@ -710,6 +748,7 @@ impl Remote {
                         self.conflict();
                         return;
                     }
+                    self.devices.bind(None);
                     self.clear_pair();
                     if operation == Some(true) {
                         self.host = Host::Error;
@@ -746,6 +785,7 @@ impl Remote {
                     }
                 }
             }
+            Request::Devices(serial) => self.devices.response(serial, v),
             Request::Pair(n) if n == self.generation => {
                 let code = r["pairingCode"]
                     .as_str()

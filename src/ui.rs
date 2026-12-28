@@ -28,6 +28,7 @@ pub struct Ui {
     pub import: gtk::Button,
     pub source_info: gtk::Label,
     pub remote: crate::remote::Remote,
+    pub sign_in: crate::sign_in::SignIn,
     pub workspaces: crate::workspaces::Workspaces,
     sidebar: gtk::Box,
     pub account: gtk::Label,
@@ -82,6 +83,7 @@ pub struct Page {
     pub suggestions: crate::suggestions::Suggestions,
     pub send: gtk::Button,
     pub model: gtk::DropDown,
+    pub live_model: gtk::Button,
     pub effort: gtk::DropDown,
     pub mode: gtk::DropDown,
     pub folder: gtk::Button,
@@ -261,6 +263,7 @@ impl Ui {
         on(&goal, tx, || Event::Goal(crate::goal::Action::Open));
         header.append(&goal);
         let remote = crate::remote::Remote::new(&window, tx);
+        let sign_in = crate::sign_in::SignIn::new(&window, tx);
         let workspaces = crate::workspaces::Workspaces::new(&window, tx);
         let preview = crate::preview::Preview::new(&window);
         let blank = icon("document-new-symbolic", "Open Canvas  ·  Ctrl+Shift+C");
@@ -275,6 +278,7 @@ impl Ui {
         explore.set_visible(false);
         header.append(&explore);
         header.append(&workspaces.button);
+        header.append(&sign_in.button);
         header.append(&remote.button);
         let controls = gtk::WindowControls::new(gtk::PackType::End);
         header.append(&controls);
@@ -545,6 +549,9 @@ impl Ui {
                         Event::Cycle(mods.contains(gdk::ModifierType::SHIFT_MASK)),
                     ),
                     gdk::Key::p => emit(&keys, Event::ChoosePreview),
+                    gdk::Key::I if mods.contains(gdk::ModifierType::SHIFT_MASK) => {
+                        emit(&keys, Event::Adjust(crate::model_picker::Action::Open))
+                    }
                     gdk::Key::J if mods.contains(gdk::ModifierType::SHIFT_MASK) => {
                         emit(&keys, Event::ChatFiles)
                     }
@@ -616,6 +623,7 @@ impl Ui {
             import,
             source_info,
             remote,
+            sign_in,
             workspaces,
             sidebar,
             account,
@@ -964,6 +972,13 @@ impl Page {
             })
         });
         codex_tools.append(&plan);
+        let live_model = gtk::Button::with_label("Model");
+        live_model.add_css_class("attach-button");
+        live_model.set_visible(false);
+        on(&live_model, tx, || {
+            Event::Adjust(crate::model_picker::Action::Open)
+        });
+        codex_tools.append(&live_model);
         let model = gtk::DropDown::from_strings(&["Default model"]);
         model.set_tooltip_text(Some("Model"));
         let effort = gtk::DropDown::from_strings(&["Reasoning"]);
@@ -1277,6 +1292,7 @@ impl Page {
             suggestions,
             send,
             model,
+            live_model,
             effort,
             mode,
             folder,

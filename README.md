@@ -25,7 +25,7 @@ If GitHub’s public release feed is rate limited, the updater respects the repo
 
 ## Start a chat
 
-The app uses your installed Codex backend, sign-in and model access. If the footer says **Run codex login**, sign in with the installed client.
+The app shares your installed Codex backend, sign-in and model access. When the server requests authentication, select [**Sign in → Open browser**](screenshots/sign-in.png) and finish in your default browser. Save drafts before changing accounts. Other clients using this Codex profile share the change. You can also run `codex login` in a terminal. The optional ChatGPT web browser has a separate sign-in.
 
 You can start typing immediately. **No project** creates a private dated folder when you first send a message or save or start a goal. The default is `~/Documents/Codex/YYYY-MM-DD/chat-…`. Open the tools icon beside **Remote** to choose a mounted drive or browse for a folder and save it. A selected drive gets a `Codex` directory. A specific folder is used directly. The preference is saved in `$XDG_CONFIG_HOME/codex-native/workspaces.json`, normally under `~/.config`. If a selected drive disappears, the client retains the draft and reports the problem. Changing this setting leaves earlier chats and projects in place.
 
@@ -35,6 +35,7 @@ Click the green project strip before sending to work in a particular folder. Use
 | --- | --- |
 | New chat | Ctrl N |
 | Cycle through open Codex tasks | Ctrl Tab or Ctrl Shift Tab |
+| Choose a model and reasoning level | Ctrl Shift I or `/model` |
 | Find an unsent draft | Ctrl Shift D or `/drafts` |
 | Filter or organize Codex chats | Ctrl Shift O or `/sections` |
 | Export a saved Codex chat | Recent → ••• → Export Codex chat or `/export` |
@@ -67,6 +68,14 @@ The sidebar folds away below 980 pixels. In an open chat up to 820 pixels tall, 
 
 ![Chat view on an 850-pixel-wide laptop window](screenshots/laptop.png)
 
+### Changing models
+
+Press **Ctrl Shift I** to search the models your server offers and see their reasoning options. When idle, **Save** sets the defaults for future messages and remembers them across restarts.
+
+While a local task is running, choose **Model → Apply to turn**. You can also change just the reasoning level. If the server accepts the change, **Model •** and `/status` show the override. It takes effect on the next model call in this turn. A call already underway finishes normally. Your saved settings and queued messages stay as they were. A task may finish before it needs another call. Availability depends on server support and the selected models. Remote turns, reviews and context compaction have no live picker.
+
+![Changing reasoning for the current turn on a laptop](screenshots/model.png)
+
 ## Managing work
 
 Start a task, press **Ctrl N**, and send another request while the first one runs. Both Codex chats use the same local server. Each keeps its own answers, approval requests, queue, browser and limits. **Stop** targets the chat you are looking at. The window asks before quitting with unfinished work.
@@ -81,6 +90,7 @@ Start a task, press **Ctrl N**, and send another request while the first one run
 - **Right-click** a Codex row or open its ⋮ menu to rename it, archive it, or copy its ID and available paths. Use the archive icon beside Recent to find and restore archived conversations. Finish active work and send or clear any draft before archiving.
 - **Branch into new chat** copies an idle Codex conversation through the server. Give the branch a name, then continue from its saved history. It opens read-only with Browser off. Branching sends no prompt and leaves drafts in the original chat. Both chats share the same folder and files.
 - [**Orange rows**](screenshots/unread.png) flag unread results. Bring the conversation into view and return to the latest message to clear the marker. When available, Codex supplies revisioned read state. A local marker for other completions contains no message text.
+- Right-click a conversation to [**Mark as unread** or **Mark as read**](screenshots/mark.png). You can leave the open chat orange as a reminder until you reopen it. Codex syncs manual changes when the server supports read state. For ChatGPT and older servers, manual changes last for this session.
 - **Settings → App** controls notifications for questions, manual approvals, completed tasks, failures, disconnects during work and limits. Background-only mode still alerts you about other chats and about the current chat when a full-width preview covers it. A completed result stays unread until you can see the latest message. Notifications omit prompts, commands and filenames. Click an alert to open its conversation, even if a search hides the row. This requires an open client and a Linux notification service that supports actions. Window focus also depends on the compositor.
 
 ### Organize chats into sections
@@ -143,6 +153,7 @@ Type `/` at the start of an idle Codex message. Filter by typing more letters. C
 | --- | --- |
 | `/plan` or `/plan design the migration` | Select the Codex Plan preset, optionally sending the task in the same step |
 | `/default` or `/default start the migration` | Switch back to Default |
+| `/model` | Choose saved defaults or change the current turn’s model and reasoning |
 | `/goal` or `/goal prepare the release` | Open the goal editor and review the objective before starting |
 | `/review` or `/review check the parser` | Choose the scope of an inline code review |
 | `/status` | Inspect the folder, model, reasoning, permissions, token counts, account allowance and chat limits |
@@ -339,11 +350,15 @@ Turn on **Remote** and select **Pair phone**. Scan the QR code privately with yo
 
 Remote starts off. The switch is remembered separately for each account and workspace when the server supplies both identifiers. Otherwise the panel shows that the choice lasts for the session. The client asks the installed server to host while the window is open. It does not install a listener or a background daemon. Turn the switch off to stop future launches from enabling Remote.
 
-**Another server already online (HTTP 409)** means another Codex host is using this connection. Turn off Remote there or close that host. The server retries automatically. Linux hosting is experimental. Availability depends on your backend, account and workspace. The QR flow, persistence and conflict handling were tested with synthetic data. Live ChatGPT mobile pairing remains unverified.
+Once connected, open [**Remote → Devices**](screenshots/devices.png) to view paired devices and when they were last seen. Use the short identifier to distinguish devices with the same name. Select **Revoke** and confirm the device to remove its access. This requires a server that provides the environment ID and device management.
+
+**Another server already online (HTTP 409)** means another Codex host is using this connection. Turn off Remote there or close that host. The server retries automatically. Linux hosting is experimental. Availability depends on your backend, account and workspace. Sign-in, QR pairing, device management and conflict handling were tested with synthetic accounts. Live ChatGPT sign-in and mobile pairing remain unverified.
 
 ## Implementation and verification
 
 The screenshots use synthetic conversations and local sample files on an offscreen display. The app icon is an original Dither Press terminal bubble. The installed launcher uses an SVG and portable windows embed multiple raster sizes.
+
+Tests with the installed server and a local model checked the next model call after a live switch, restoration of the original settings on the next turn, rejection of incompatible changes and manual read state updates.
 
 The client prefers the installed desktop backend at `/usr/lib/chatgpt/resources/codex`, then `codex` on PATH. Set `CODEX_NATIVE_BIN` to an absolute executable path to override it. The desktop reference was package 26.1218.51550 with Codex 0.180.0-alpha.5.1. The native client identifies itself as `codex_native`. It uses the [Codex app server](https://developers.openai.com/codex/app-server/) via standard input and output, including thread listing, loading, resuming, streaming, steering and interruption. The server loads normal project instructions and configuration. The client supplies no replacement base or developer prompt.
 

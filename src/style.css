@@ -134,6 +134,9 @@ button.attach-button {min-width:24px;}
 .sidebar row.unread:hover {background:#57371e;}
 .sidebar row.unread:selected {background:#ffa35d;}
 .sidebar row.unread:selected label {color:#031c10;}
+.sidebar row.unread .chat-menu button label {color:inherit; font-weight:400;}
+.sidebar row.unread .chat-menu .section {color:#86ee76;}
+button.live-changed {color:#86ee76; border-color:#86ee76;}
 .sidebar row.unread:not(:selected) .press-icon {color:#ffa35d;}
 checkbutton check {background:#031c10; border:1px solid #489756; border-radius:0; box-shadow:none;}
 checkbutton check:checked {background:#86ee76; color:#031c10; border-color:#86ee76;}

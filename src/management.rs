@@ -103,7 +103,8 @@ impl Request {
                     "threadId":id, "ephemeral":false, "excludeTurns":true,
                     "deferGoalContinuation":true, "sandbox":"read-only",
                     "approvalPolicy":"on-request", "approvalsReviewer":reviewer.wire(),
-                    "config":{"features.default_mode_request_user_input":true}
+                    "config":{"features.default_mode_request_user_input":true,
+                              "features.step_model_switching":true}
                 });
                 at.apply(&mut params)?;
                 Some(("thread/fork", params))
@@ -174,6 +175,7 @@ fn confirmed_fork<'a>(target: &Target, result: &'a Value, reviewer: Reviewer) ->
 
 #[derive(Clone)]
 enum Op {
+    Mark(crate::receipts::Mark),
     Section(crate::sections::Action),
     Message(String, Boundary),
     View(bool),
@@ -280,15 +282,10 @@ fn pin_icon() -> gtk::DrawingArea {
 }
 
 // The timestamp shares the button. A pin replaces the age to preserve title space.
-pub fn row_menu(
-    line: &gtk::Box,
-    when: &str,
-    row: &Value,
-    login: u64,
-    archived: bool,
-    tx: &Sender,
-    badge: &gtk::Label,
-) {
+pub fn row_menu(line: &gtk::Box, when: &str, row: &Value, client: &Client, badge: &gtk::Label) {
+    let login = client.login;
+    let archived = client.inbox.archived;
+    let tx = &client.active.tx;
     let target = Target::new(login, archived, row);
     let web = inbox::web(row);
     let id = string(&row["id"]);
@@ -335,6 +332,8 @@ pub fn row_menu(
     let folder = !string(&row["cwd"]).is_empty();
     let history = !string(&row["path"]).is_empty();
     let can_move_first = row["canMoveFirst"] == true;
+    let thread = id.to_owned();
+    let receipts = client.active.receipts.fork();
     let tx = tx.clone();
     actions.set_create_popup_func(move |button| {
         let menu = gtk::Popover::new();
@@ -402,6 +401,35 @@ pub fn row_menu(
                 }
                 menu_item(&menu, &list, &tx, "Archive…", ask(Edit::Archive));
             }
+        }
+        if !archived {
+            // Menus can be reopened after the server changes a receipt,
+            // without rebuilding the sidebar row. Capture it on each show.
+            let mark = gtk::Button::new();
+            let label = ui::label("Mark as unread", "");
+            mark.set_child(Some(&label));
+            let choice = std::rc::Rc::new(std::cell::RefCell::new(None));
+            let next = choice.clone();
+            let receipts = receipts.fork();
+            let id = thread.clone();
+            menu.connect_show(move |_| {
+                let action = receipts.toggle(login, web, &id);
+                label.set_text(action.label());
+                next.replace(Some(action));
+            });
+            let tx = tx.clone();
+            let weak = menu.downgrade();
+            mark.connect_clicked(move |_| {
+                if let Some(menu) = weak.upgrade() {
+                    menu.popdown()
+                }
+                if let Some(action) = choice.take() {
+                    dispatch(&tx, Op::Mark(action))
+                }
+            });
+            list.append(&mark);
+        }
+        if let Some(target) = &target {
             list.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
             for (show, field, label) in [
                 (true, "id", "Copy chat ID"),
@@ -690,6 +718,9 @@ impl Client {
     }
 
     pub fn manage(&mut self, Action(op): Action) {
+        if let Op::Mark(mark) = op {
+            return self.mark_chat(mark);
+        }
         if let Op::Section(a) = op {
             return self.section_action(a);
         }
@@ -756,7 +787,7 @@ impl Client {
             return;
         }
         let target = match &op {
-            Op::Pin { .. } | Op::Message(..) | Op::Section(_) => unreachable!(),
+            Op::Pin { .. } | Op::Message(..) | Op::Section(_) | Op::Mark(_) => unreachable!(),
             Op::View(archived) => {
                 if *archived != self.ui.archive.is_active() || self.inbox.archived == *archived {
                     return;

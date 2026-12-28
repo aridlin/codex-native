@@ -45,7 +45,12 @@ def backend():
                               nextCursor=None if p.get("cursor") else "sections-next")
             elif method == "plugin/installed":
                 result = dict(marketplaces=[], marketplaceLoadErrors=[])
-            elif method in ("thread/turns/list", "model/list"):
+            elif method == "model/list":
+                model = dict(id="fixture", model="fixture", displayName="Local model",
+                             defaultReasoningEffort="low",
+                             supportedReasoningEfforts=[dict(reasoningEffort="low", description="Fast")])
+                result = dict(data=[model], nextCursor=None)
+            elif method == "thread/turns/list":
                 result = {"data": [], "nextCursor": None}
             elif method == "thread/list":
                 result = {"data": rows}
@@ -302,6 +307,8 @@ def exercise(app, screen, home):
     main = wait(window, "GTK window")
     main.set_input_focus(X.RevertToParent, X.CurrentTime)
     open_source()
+    dialog("model", "Model and reasoning")
+    assert not seen("turn/start") and not seen("turn/settings/update")
     empty_height = dialog("status", "Codex status")
     dialog("fork", "Branch into new chat")
     assert expect("thread/read", 1) == {"threadId": "limited", "includeTurns": False}
@@ -427,6 +434,7 @@ def exercise(app, screen, home):
     type_text("paused")
     key("Return", "Control_L")
     key("Tab")  # Attach
+    key("Tab")  # Model is available during regular local turns
     key("Tab")  # Stop in Beta's composer
     key("space")
     assert expect("turn/interrupt", 2) == {"threadId": "beta", "turnId": "second"}

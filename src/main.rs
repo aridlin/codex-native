@@ -36,6 +36,7 @@ mod icons;
 mod inbox;
 mod library;
 mod management;
+mod model_picker;
 mod preferences;
 mod press;
 mod preview;
@@ -47,6 +48,7 @@ mod sections;
 mod usage;
 use reviews::{Action as Choice, Review};
 mod server;
+mod sign_in;
 mod syntax;
 mod transcript;
 mod ui;
@@ -131,6 +133,8 @@ enum Event {
     BrowserToggle,
     BrowserDone(browser::Call, Value),
     Remote(remote::Action),
+    SignIn(sign_in::Action),
+    Adjust(model_picker::Action),
     Rpc(u64, Value),
     Offline(u64),
     New,
@@ -169,6 +173,7 @@ fn emit(tx: &Sender, e: Event) {
             | Event::BudgetExpired(_)
             | Event::Flow(_)
             | Event::Model
+            | Event::Adjust(_)
             | Event::Preferences
             | Event::Folder(_)
             | Event::Automatic
@@ -194,10 +199,12 @@ enum Request {
     StartReview,
     Pins(u64, u64),
     Locate(u64, String, u64, Option<String>),
-    Read(u64, String, String),
+    Read(receipts::Mark),
     Manage(management::Request),
     Flow(u64),
     Remote(remote::Request),
+    SignIn(sign_in::Request),
+    Adjust(model_picker::Change),
     Init,
     Compact,
     Account(u64),
@@ -239,6 +246,7 @@ struct Conversation {
     log: Transcript,
     receipts: receipts::Receipts,
     efforts: Vec<String>,
+    picker: model_picker::State,
     older: Value,
     path: String,
     automatic: bool,
@@ -289,6 +297,7 @@ impl Conversation {
             id: None,
             attached: false,
             active_model: String::new(),
+            picker: Default::default(),
             plan_sent: false,
             proposal: None,
             compacting: false,
@@ -512,6 +521,7 @@ impl Client {
         }));
         self.web_sync();
         self.flow_sync();
+        self.picker_sync();
         self.management_sync();
     }
     fn dismiss_questions(&mut self) {
@@ -526,6 +536,7 @@ impl Client {
         self.active.goal.reset();
         self.active.terminals.reset();
         self.active.tools.reset();
+        self.active.picker.reset();
         self.ui.recall.reset();
         if self.foreground {
             self.ui.preview.leave_workspace();
@@ -679,6 +690,10 @@ impl Client {
                     Command::Plugins => tools::Kind::Plugins,
                     _ => tools::Kind::Mcp,
                 });
+            }
+            Command::Model => {
+                self.ui.prompt.buffer().set_text("");
+                self.picker_action(model_picker::Action::Open);
             }
             Command::Status => {
                 self.ui.prompt.buffer().set_text("");
@@ -974,6 +989,7 @@ impl Client {
         self.enforce();
     }
     fn finish(&mut self) {
+        self.active.picker.reset();
         self.active.code_review = None;
         self.active.goal.outcome = None;
         self.active.goal.preparing = None;
@@ -1218,6 +1234,7 @@ impl Client {
             Event::RestoreDraft(target) => self.open_draft(target),
             Event::Flow(a) => self.flow_action(a),
             Event::Preferences => self.preferences_changed(),
+            Event::Adjust(action) => self.picker_action(action),
             Event::RemoteConflict(_) => self.ui.remote.conflict(),
             Event::FocusAnswer => {
                 if self.foreground && self.ui.questions.focus() {
@@ -1339,6 +1356,11 @@ impl Client {
                     self.ui.message(output, true);
                 }
             }
+            Event::SignIn(action) => {
+                if let Some((req, method, args)) = self.ui.sign_in.action(action) {
+                    self.request(Request::SignIn(req), method, args);
+                }
+            }
             Event::Remote(action) => {
                 if let Some((req, method, args)) = self.ui.remote.action(action) {
                     self.request(Request::Remote(req), method, args);
@@ -1379,6 +1401,8 @@ impl Client {
                         | Command::Plugins
                         | Command::Export
                         | Command::Artifacts
+                        | Command::Model
+                        | Command::Status
                         | Command::Sections),
                     ) = commands::parse(&content(&self.ui.prompt))
                 {
@@ -1528,6 +1552,9 @@ impl Client {
         if let Request::Terminals(op) = req {
             return self.terminals_reply(op, v);
         }
+        if let Request::Adjust(op) = req {
+            return self.picker_reply(op, v);
+        }
         if let Request::Tools(op) = req {
             return self.tools_reply(op, v);
         }
@@ -1561,8 +1588,8 @@ impl Client {
                 self.pin_reply(*n, *seq, v);
                 return;
             }
-            Request::Read(n, id, rev) => {
-                self.read_reply(*n, id, rev, &v["result"]);
+            Request::Read(mark) => {
+                self.read_reply(mark, &v["result"]);
                 return;
             }
             Request::BudgetSteer(serial) => {
@@ -1615,6 +1642,10 @@ impl Client {
         }
         if let Request::Remote(op) = req {
             self.ui.remote.response(op, v);
+            return;
+        }
+        if let Request::SignIn(op) = req {
+            self.ui.sign_in.response(op, v);
             return;
         }
         if let Request::Steer {
@@ -1683,6 +1714,8 @@ impl Client {
             | Request::Manage(_)
             | Request::Flow(_)
             | Request::Remote(_)
+            | Request::SignIn(_)
+            | Request::Adjust(_)
             | Request::Usage(_)
             | Request::Image(..)
             | Request::Steer { .. } => {
@@ -1696,6 +1729,9 @@ impl Client {
             Request::Account(_) => {
                 let connecting = !self.ready;
                 let changed = tasks::different_account(&self.identity, r);
+                // account/updated can clear the old identity before the
+                // verified account/read arrives. Refresh the catalog then too.
+                let refresh = connecting || changed || !self.identity.is_object();
                 if changed {
                     self.change_account();
                 }
@@ -1704,6 +1740,7 @@ impl Client {
                     self.ui.remote.online();
                 }
                 self.ui.remote.account(r);
+                self.ui.sign_in.account(r);
                 self.ui.usage.plan(string(&r["account"]["planType"]));
                 self.identity = json!({"account":{"type":r["account"]["type"]},"userId":r["userId"],"workspaceRouting":{"chatgptAccountId":r["workspaceRouting"]["chatgptAccountId"]}});
                 self.pin_account(r);
@@ -1712,11 +1749,11 @@ impl Client {
                 let name = match string(&r["account"]["type"]) {
                     "chatgpt" => "ChatGPT",
                     "apiKey" => "API key",
-                    "" if r["requiresOpenaiAuth"] == true => "Run codex login",
+                    "" if r["requiresOpenaiAuth"] == true => "Signed out",
                     _ => "Local Codex",
                 };
                 self.ui.account.set_text(name);
-                if connecting || changed {
+                if refresh {
                     self.list(false);
                     self.request(Request::Models, "model/list", json!({}));
                 }
@@ -1925,6 +1962,12 @@ impl Client {
             self.ui
                 .account
                 .set_tooltip_text(Some(&self.ui.usage.summary()));
+            return;
+        }
+        if m == "account/login/completed" {
+            if self.ui.sign_in.completed(p) {
+                self.account_read();
+            }
             return;
         }
         if m == "account/updated" {

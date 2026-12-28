@@ -36,6 +36,7 @@ impl Request {
         matches!(
             self,
             Self::Image(..)
+                | Self::Adjust(_)
                 | Self::Goal(_)
                 | Self::Terminals(_)
                 | Self::Tools(_)
@@ -185,6 +186,7 @@ impl Client {
         }
         self.active.browser.reset();
         self.active.goal.reset();
+        self.active.picker.reset();
         self.active.terminals.reset();
         self.active.tools.reset();
         self.retire_requests(page);
@@ -209,12 +211,15 @@ impl Client {
         }
         self.tasks.pages.clear();
         self.end_local_session();
-        self.pending.retain(|_, r| !matches!(r, Request::Manage(_)));
+        self.pending
+            .retain(|_, r| !matches!(r, Request::Manage(_) | Request::Models));
+        self.models.clear();
         self.reset_management();
         self.web.disconnect();
         self.web.clear();
         self.web.active = false;
         self.ui.remote.account(&Value::Null);
+        self.ui.sign_in.offline();
         self.ui.usage.unavailable();
         self.ui.account.set_tooltip_text(None);
         // Discard editor history as well as staged text. Late callbacks and
@@ -408,6 +413,7 @@ impl Client {
         !self.active.retain(&self.ui.page)
     }
     fn enter_page(&mut self, mut target: Hidden, keep_current: bool) {
+        self.active.picker.close();
         self.active.terminals.reset();
         self.active.tools.reset();
         self.ui.preview.leave_workspace();
@@ -466,6 +472,7 @@ impl Client {
         if web == self.web.active && id == self.current_id() {
             self.ui.dismiss_drawer();
             self.ui.prompt.grab_focus();
+            self.active.receipts.revisit(web, id);
             self.viewed();
             return;
         }
@@ -486,6 +493,7 @@ impl Client {
         if let Some(target) = target.and_then(|k| self.tasks.pages.remove(&k)) {
             self.enter_page(target, keep);
             self.ui.prompt.grab_focus();
+            self.active.receipts.revisit(web, id);
             self.viewed();
         } else {
             if keep {

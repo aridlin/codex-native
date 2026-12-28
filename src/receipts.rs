@@ -17,6 +17,35 @@ use std::{
     rc::Rc,
 };
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Mark {
+    login: u64,
+    id: String,
+    revision: String,
+    web: bool,
+    // None is an automatic read receipt. Explicit actions capture the
+    // intended value and the revision at the time the menu was shown.
+    manual: Option<bool>,
+}
+impl Mark {
+    pub fn label(&self) -> &'static str {
+        if self.manual == Some(true) {
+            "Mark as unread"
+        } else {
+            "Mark as read"
+        }
+    }
+
+    fn params(&self) -> Value {
+        let operation = if self.manual == Some(true) {
+            "unread"
+        } else {
+            "read"
+        };
+        json!({"threadId":self.id,"operation":{"type":operation},"expectedRevision":self.revision})
+    }
+}
+
 #[derive(Default)]
 pub struct Receipts {
     shared: Rc<RefCell<Shared>>,
@@ -24,10 +53,14 @@ pub struct Receipts {
     // These describe the contents of one transcript, never another task's.
     opened: Option<(String, Value)>,
     rendered: Option<(String, HashSet<String>)>,
+    // A window-only marker on the currently visible chat survives a focus
+    // change. Explicitly opening it again releases the marker.
+    held: Option<(bool, String)>,
 }
 
 struct Shared {
     states: HashMap<String, Value>,
+    local: HashSet<String>,
     dir: PathBuf,
     // Hashed filenames only. A single directory scan includes negative hits
     // and avoids opening every row's marker each time the list is rebuilt.
@@ -38,6 +71,7 @@ impl Default for Shared {
     fn default() -> Self {
         Self {
             states: HashMap::new(),
+            local: HashSet::new(),
             dir: std::env::var_os("XDG_STATE_HOME")
                 .map(PathBuf::from)
                 .filter(|p| p.is_absolute())
@@ -74,6 +108,9 @@ impl Shared {
 
     fn mark(&mut self, web: bool, id: &str, unread: bool) {
         let name = key(web, id);
+        if !unread {
+            self.local.remove(&name);
+        }
         if unread && self.markers().insert(name.clone()) {
             if !web && self.states.contains_key(id) {
                 return;
@@ -99,6 +136,7 @@ impl Receipts {
             alerts: self.alerts.clone(),
             opened: None,
             rendered: None,
+            held: None,
         }
     }
     pub fn reset_account(&mut self) {
@@ -111,14 +149,46 @@ impl Receipts {
     }
     pub fn unread(&self, web: bool, id: &str) -> bool {
         let mut shared = self.shared.borrow_mut();
+        let name = key(web, id);
         (!web
             && shared
                 .states
                 .get(id)
                 .is_some_and(|s| !s["firstUnread"].is_null()))
-            || shared.markers().contains(&key(web, id))
+            || shared.local.contains(&name)
+            || shared.markers().contains(&name)
+    }
+    pub fn toggle(&self, login: u64, web: bool, id: &str) -> Mark {
+        let revision = if web {
+            String::new()
+        } else {
+            self.shared
+                .borrow()
+                .states
+                .get(id)
+                .map(|s| string(&s["revision"]).to_string())
+                .unwrap_or_default()
+        };
+        Mark {
+            login,
+            id: id.into(),
+            revision,
+            web,
+            manual: Some(!self.unread(web, id)),
+        }
+    }
+    fn local_mark(&mut self, web: bool, id: &str, unread: bool, current: bool) {
+        if unread {
+            self.shared.borrow_mut().local.insert(key(web, id));
+        } else {
+            self.mark(web, id, false);
+        }
+        if current {
+            self.held = unread.then(|| (web, id.into()));
+        }
     }
     pub fn reset_view(&mut self) {
+        self.held = None;
         self.opened = None;
         self.rendered = None;
     }
@@ -135,8 +205,29 @@ impl Receipts {
         ));
     }
 
+    pub fn revisit(&mut self, web: bool, id: Option<&str>) {
+        self.held = None;
+        let Some(id) = id.filter(|_| !web) else {
+            return;
+        };
+        // A manual unread mark is anchored at the start of the thread, not
+        // on a new turn. Only adopt that revision after a deliberate revisit.
+        // An unseen result from another client still needs its own reload.
+        let shared = self.shared.borrow();
+        if let Some(state) = shared.states.get(id)
+            && state["firstUnread"]["type"] == "threadStart"
+            && self.visible(true, web, id)
+        {
+            self.opened = Some((id.into(), state.clone()));
+        }
+    }
+
     fn visible(&self, foreground: bool, web: bool, id: &str) -> bool {
         foreground
+            && !self
+                .held
+                .as_ref()
+                .is_some_and(|(source, other)| web == *source && id == other)
             && (web
                 || self.opened.as_ref().is_some_and(|(thread, _)| thread == id)
                 || self
@@ -199,6 +290,57 @@ impl Receipts {
     }
 }
 impl Client {
+    pub fn mark_chat(&mut self, mark: Mark) {
+        let Some(unread) = mark.manual else { return };
+        let (web, id) = (mark.web, mark.id.as_str());
+        if mark.login != self.login
+            || self.inbox.archived
+            || !self
+                .chats
+                .iter()
+                .any(|r| inbox::web(r) == web && r["id"] == id)
+        {
+            return;
+        }
+        if mark != self.active.receipts.toggle(self.login, web, id) {
+            self.ui
+                .message("This chat changed. Reopen its menu and try again.", true);
+            return;
+        }
+        if mark.revision.is_empty() {
+            let selected = if web { &self.web.id } else { &self.active.id };
+            let current = self.web.active == web && selected.as_deref() == Some(id);
+            self.active.receipts.local_mark(web, id, unread, current);
+            self.repaint_receipt(web, id);
+            self.ui.message(
+                if unread {
+                    "Marked unread for this session"
+                } else {
+                    "Marked read on this device"
+                },
+                false,
+            );
+            return;
+        }
+        if !self.ready {
+            self.ui
+                .message("Reconnect to update this chat’s read marker.", true);
+            return;
+        }
+        if self
+            .pending
+            .values()
+            .any(|r| matches!(r,Request::Read(m) if m.login==self.login && m.id==id))
+        {
+            self.ui.message(
+                "A read update is still in progress. Try again shortly.",
+                false,
+            );
+            return;
+        }
+        let params = mark.params();
+        self.request(Request::Read(mark), "thread/readState/update", params);
+    }
     pub fn paint_receipt(&mut self, index: usize, web: bool, id: &str) {
         if let Some(row) = self.ui.list.row_at_index(index as i32) {
             if self.active.receipts.unread(web, id) {
@@ -246,31 +388,49 @@ impl Client {
             && !self
                 .pending
                 .values()
-                .any(|r| matches!(r,Request::Read(_,s,v) if s==&id && *v==rev))
+                .any(|r| matches!(r,Request::Read(mark) if mark.id==id && mark.revision==rev))
         {
-            self.request(
-                Request::Read(self.login, id.clone(), rev.clone()),
-                "thread/readState/update",
-                json!({"threadId":id,"operation":{"type":"read"},"expectedRevision":rev}),
-            );
+            let mark = Mark {
+                login: self.login,
+                id: id.clone(),
+                revision: rev,
+                web: false,
+                manual: None,
+            };
+            let params = mark.params();
+            self.request(Request::Read(mark), "thread/readState/update", params);
         }
         self.repaint_receipt(web, &id);
     }
-    pub fn read_reply(&mut self, login: u64, id: &str, revision: &str, result: &Value) {
-        if login != self.login
-            || !self
-                .active
-                .receipts
-                .shared
-                .borrow()
-                .states
-                .get(id)
-                .is_some_and(|s| s["revision"] == revision)
-        {
+    pub fn read_reply(&mut self, mark: &Mark, result: &Value) {
+        let id = mark.id.as_str();
+        if mark.login != self.login {
             return;
         }
-        if result["readState"].is_object() {
+        if !self
+            .active
+            .receipts
+            .shared
+            .borrow()
+            .states
+            .get(id)
+            .is_some_and(|s| s["revision"] == mark.revision)
+        {
+            // A newer change notification can precede this reply.
+            if mark.manual.is_some() && result["readState"].is_null() {
+                self.ui
+                    .message("This chat changed. Reopen its menu and try again.", true);
+            }
+            return;
+        }
+        if result["readState"].is_object() && !string(&result["readState"]["revision"]).is_empty() {
             self.active.receipts.update(id, &result["readState"]);
+        } else if mark.manual.is_some() {
+            self.list(false);
+            self.ui.message(
+                "Read marker not confirmed. Check Recent and try again.",
+                true,
+            );
         } else if self.active.id.as_deref() == Some(id) {
             // A newer completion may have arrived while this request was in flight.
             self.active.receipts.reset_view();
@@ -311,6 +471,69 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn menu_captures_exact_revision_account_and_action() {
+        let mut r = Receipts::default();
+        r.shared.borrow_mut().markers = Some(HashSet::new());
+        r.update("x", &json!({"revision":"r1"}));
+        let mark = r.toggle(1, false, "x");
+        assert_eq!(mark.label(), "Mark as unread");
+        assert_eq!(
+            mark.params(),
+            json!({"threadId":"x","expectedRevision":"r1","operation":{"type":"unread"}})
+        );
+        assert_ne!(mark, r.toggle(2, false, "x"));
+        assert_ne!(mark, r.toggle(1, true, "x"));
+        r.update("x", &json!({"revision":"r2"}));
+        assert_ne!(mark, r.toggle(1, false, "x"));
+        r.update(
+            "x",
+            &json!({"revision":"r3","firstUnread":{"type":"threadStart"}}),
+        );
+        let mark = r.toggle(1, false, "x");
+        assert_eq!(mark.label(), "Mark as read");
+        assert_eq!(
+            mark.params(),
+            json!({"threadId":"x","expectedRevision":"r3","operation":{"type":"read"}})
+        );
+    }
+
+    #[test]
+    fn explicit_revisit_only_accepts_a_mark_without_an_unseen_turn() {
+        let mut r = Receipts::default();
+        r.opening("x");
+        r.update(
+            "x",
+            &json!({"revision":"r2","firstUnread":{"type":"threadStart"}}),
+        );
+        assert_eq!(r.revision("x"), None);
+        r.revisit(false, Some("y"));
+        assert_eq!(r.revision("x"), None);
+        r.revisit(false, Some("x"));
+        assert_eq!(r.revision("x").as_deref(), Some("r2"));
+        r.update(
+            "x",
+            &json!({"revision":"r3","firstUnread":{"type":"turn","turnId":"new"}}),
+        );
+        r.revisit(false, Some("x"));
+        assert_eq!(r.revision("x"), None);
+    }
+
+    #[test]
+    fn session_only_marks_survive_focus_but_never_an_account_change() {
+        let mut r = Receipts::default();
+        r.shared.borrow_mut().markers = Some(HashSet::new());
+        r.local_mark(true, "x", true, true);
+        assert!(r.fork().unread(true, "x"));
+        assert!(!r.visible(true, true, "x"));
+        assert!(!r.unread(false, "x"));
+        r.revisit(true, Some("x"));
+        assert!(r.visible(true, true, "x"));
+        r.reset_account();
+        r.shared.borrow_mut().markers = Some(HashSet::new());
+        assert!(!r.unread(true, "x"));
+    }
+
     #[test]
     fn advancing_a_revision_does_not_acknowledge_unseen_work() {
         let mut r = Receipts::default();

@@ -129,7 +129,7 @@ impl Reviewer {
 }
 
 pub fn start(cwd: &str, thread: Option<&str>, write: bool, reviewer: Reviewer) -> Value {
-    let mut args = json!({"cwd":cwd,"config":{"features.default_mode_request_user_input":true},"sandbox":if write {"workspace-write"} else {"read-only"},
+    let mut args = json!({"cwd":cwd,"config":{"features.default_mode_request_user_input":true,"features.step_model_switching":true},"sandbox":if write {"workspace-write"} else {"read-only"},
         "approvalPolicy":"on-request","approvalsReviewer":reviewer.wire()});
     if let Some(id) = thread {
         args["threadId"] = json!(id);
