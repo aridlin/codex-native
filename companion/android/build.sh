@@ -11,8 +11,8 @@ tmp=$(mktemp -d "$out/build-XXXXXX")
 trap 'rm -rf -- "$tmp"' EXIT
 mkdir "$tmp/classes" "$tmp/dex"
 "$tools/aapt2" compile --dir res -o "$tmp/res.zip"
-"$tools/aapt2" link -I "$jar" --manifest AndroidManifest.xml --version-code "${VERSION_CODE:-1}" --version-name "${VERSION_NAME:-0.1.0}" --min-sdk-version 29 --target-sdk-version 35 -o "$tmp/base.apk" "$tmp/res.zip"
-javac --release 11 -Xlint:all -encoding UTF-8 -cp "$jar" -d "$tmp/classes" src/pl/aridlin/codex/*.java
+"$tools/aapt2" link -I "$jar" --manifest AndroidManifest.xml --java "$tmp" --version-code "${VERSION_CODE:-1}" --version-name "${VERSION_NAME:-0.1.0}" --min-sdk-version 29 --target-sdk-version 35 -o "$tmp/base.apk" "$tmp/res.zip"
+javac --release 11 -Xlint:all -encoding UTF-8 -cp "$jar" -d "$tmp/classes" src/pl/aridlin/codex/*.java "$tmp/pl/aridlin/codex/R.java"
 "$tools/d8" --min-api 29 --lib "$jar" --output "$tmp/dex" "$tmp/classes"/pl/aridlin/codex/*.class
 (cd "$tmp/dex" && zip -q -0 ../base.apk classes.dex)
 "$tools/zipalign" -f 4 "$tmp/base.apk" "$tmp/aligned.apk"

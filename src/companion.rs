@@ -405,9 +405,17 @@ impl Client {
             {
                 return;
             }
-            let out = self
-                .phone_request(&request)
-                .unwrap_or_else(|error| json!({"error":error}));
+            let mut out = if request["op"] == "alerts" {
+                json!({})
+            } else {
+                self.phone_request(&request)
+                    .unwrap_or_else(|error| json!({"error":error}))
+            };
+            if matches!(request["op"].as_str(), Some("state" | "alerts"))
+                && let Some(since) = request["since"].as_str()
+            {
+                out["alerts"] = self.active.receipts.alerts.phone_since(since);
+            }
             let _ = response.send(out);
         } else {
             self.ui.remote.phone.action(action)

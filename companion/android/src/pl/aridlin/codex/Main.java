@@ -7,7 +7,6 @@ import android.net.Uri;
 import android.os.*;
 import android.view.*;
 import android.widget.*;
-import java.util.concurrent.*;
 import java.io.*;
 import org.json.*;
 import static pl.aridlin.codex.Press.*;
@@ -16,18 +15,17 @@ public final class Main extends Activity {
     private Press ui;
     private LinearLayout root,body,controls;
     private ScrollView scroll;
-    private TextView status,title,delivery,modelButton;
+    private TextView status,title,delivery,modelButton,alertLink;
     private JSONObject picker,submitted,requestedModel;
     private boolean awaiting,unconfirmed;
     private String draftFile="";
     private EditText composer;
     private Pair pair;
-    private volatile long generation;
-    private volatile String selected="";
-    private volatile Tunnel live;
+    String selected="",currentThread="";
+    boolean supportsAlerts;
+    private String pendingChat="";
     private boolean started,connected,busy;
     private String previous="",phase="",turn="",fileName="",payload="",pendingLink="";
-    private BlockingQueue<JSONObject> actions=new ArrayBlockingQueue<>(1);
     private int page;
     private byte[] download;
 
@@ -50,13 +48,24 @@ public final class Main extends Activity {
     }
     @Override public void onNewIntent(Intent i){super.onNewIntent(i);incoming(i);}
     private void incoming(Intent i) {
+        String chat=Alerts.target(i);
+        if(!chat.isEmpty() && pair!=null){pendingChat=chat;openPending();}
         if(i==null||i.getData()==null)return;
         String link=i.getDataString(); i.setData(null);
         if(pair!=null){toast("Forget the current laptop before pairing another");return;}
         pendingLink=link;showHome();
     }
-    @Override public void onStart(){super.onStart();started=true;if(pair!=null)startLink();}
-    @Override public void onStop(){started=false;disconnect();super.onStop();}
+    @Override public void onStart(){
+        super.onStart();started=true;
+        if(pair!=null){
+            Link.attach(this,pair,false);
+            if(Alerts.enabled(this) && !Alerts.turnOn(this))Alerts.turnOff(this);
+        }
+    }
+    @Override public void onStop(){
+        started=false;Link.detach(this);connected=false;busy=false;
+        super.onStop();
+    }
     @SuppressWarnings("deprecation")
     @Override public void onBackPressed(){if (page==2)showHome();else super.onBackPressed();}
     private void toast(String text){Toast.makeText(this,text,Toast.LENGTH_LONG).show();}
@@ -80,6 +89,9 @@ public final class Main extends Activity {
         ui.add(root,row);
         status=ui.label("",12,GREEN);ui.add(root,status);
         status(connected?"●  CONNECTED":"○  OFFLINE",connected);
+        alertLink=ui.key("ALERT   /   OPEN OTHER CHAT   ›",false,this::followAlert);
+        alertLink.setTextColor(ALERT);
+        alertLink.setVisibility(View.GONE);ui.add(root,alertLink);
         delivery=ui.label("",13,ALERT);
         delivery.setVisibility(View.GONE);ui.add(root,delivery);
         scroll=new ScrollView(this);body=ui.box(false);scroll.addView(body);
@@ -97,7 +109,7 @@ public final class Main extends Activity {
         if(composer!=null && (composer.length()>0 || !payload.isEmpty())){
             confirm("Discard this phone draft?",()->{composer=null;fileName="";payload="";showHome();});return;
         }
-        selected="";page=pair==null?0:1;reset("///   CODEX  /  NATIVE");
+        selected="";currentThread="";Link.page(this);page=pair==null?0:1;reset("///   CODEX  /  NATIVE");
         submitted=null;awaiting=false;unconfirmed=false;draftFile="";picker=null;requestedModel=null;
         if(pair==null){
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
@@ -126,7 +138,7 @@ public final class Main extends Activity {
             if(!pair.invite.isEmpty() && !connected)waiting(pair);
         }
     }
-    private void waiting(Pair p){
+    void waiting(Pair p){
         try{
             body.removeAllViews();banner(p.code());
             ui.add(body,ui.label("CHECK THE CODE",14,GREEN));
@@ -137,17 +149,56 @@ public final class Main extends Activity {
         new AlertDialog.Builder(this).setMessage(text).setPositiveButton("Confirm",(d,i)->run.run()).setNegativeButton("Cancel",null).show();
     }
     private void manage(){
-        new AlertDialog.Builder(this).setTitle("Laptop link")
-            .setMessage("Access survives restarts. To revoke this phone, choose Forget on the laptop too.")
-            .setPositiveButton("Reconnect",(d,i)->startLink())
-            .setNeutralButton("Forget laptop",(d,i)->confirm("Remove saved pairing from this phone?",()->{
-                disconnect();
+        LinearLayout form=ui.box(false);ui.pad(form,15,14);
+        form.setBackgroundColor(PAPER);
+        Dialog dialog=new Dialog(this);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        ScrollView s=new ScrollView(this);s.addView(form);dialog.setContentView(s);
+        ui.add(form,ui.label("LAPTOP   /   LINK",16,GREEN));
+        ui.add(form,ui.label("The pairing survives restarts. To revoke access, choose Forget on the laptop too.",14,INK));
+        ui.add(form,ui.key("RECONNECT",false,()->{dialog.dismiss();startLink();}));
+        ui.add(form,ui.label("BACKGROUND ALERTS",14,GREEN));
+        boolean on=Alerts.enabled(this);
+        ui.add(form,ui.label("Keep the laptop link open for questions, permissions and results. Android shows a persistent status. This uses some battery and data.",14,INK));
+        ui.add(form,ui.key(on?"TURN OFF ALERTS":"ENABLE ALERTS",!on,()->{
+            dialog.dismiss();
+            if(on){Alerts.turnOff(this);toast("Background alerts off");return;}
+            if(!connected || !supportsAlerts){toast("Connect to a laptop running v0.48.0 or later first");return;}
+            if(Build.VERSION.SDK_INT>=33 && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                    !=android.content.pm.PackageManager.PERMISSION_GRANTED){
+                requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},48);
+            }else enableAlerts();
+        }));
+        if(on || !Alerts.allowed(this))ui.add(form,ui.key("ANDROID SETTINGS",false,()->{
+            dialog.dismiss();
+            startActivity(new Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,getPackageName()));
+        }));
+        ui.add(form,ui.key("FORGET LAPTOP",false,()->{
+            dialog.dismiss();
+            confirm("Remove saved pairing from this phone?",()->{
+                Alerts.turnOff(this);Link.close();connected=false;busy=false;pendingChat="";supportsAlerts=false;
                 try{Pair.forget(this);pair=null;composer=null;payload="";fileName="";showHome();}
                 catch(Exception e){toast("Could not remove saved pairing");}
-            })).setNegativeButton("Close",null).show();
+            });
+        }));
+        ui.add(form,ui.key("CLOSE",false,dialog::dismiss));
+        dialog.show();
+    }
+    private void enableAlerts(){
+        if(pair==null || !started)return;
+        if(!Alerts.turnOn(this)){toast("Allow notifications in Android settings first");return;}
+        toast("Background alerts on");
+    }
+    @Override public void onRequestPermissionsResult(int code,String[] permissions,int[] results){
+        super.onRequestPermissionsResult(code,permissions,results);
+        if(code==48){
+            if(results.length>0 && results[0]==android.content.pm.PackageManager.PERMISSION_GRANTED)enableAlerts();
+            else toast("Alerts off. You can enable them later in Link.");
+        }
     }
 
-    private static JSONObject msg(String op,Object... params){
+    static JSONObject msg(String op,Object... params){
         try{
             JSONObject o=new JSONObject().put("op",op);
             for(int i=0;i<params.length;i+=2)o.put((String)params[i],params[i+1]);
@@ -156,63 +207,50 @@ public final class Main extends Activity {
     }
     private void command(JSONObject o){
         if(!connected || busy){toast(busy?"Waiting for the desktop":"Waiting for the laptop to reconnect");return;}
-        busy=actions.offer(o);
-    }
-    private void disconnect(){
-        generation++;
-        Tunnel t=live;if(t!=null)t.close();
-        actions.clear();
-        if(busy)toast("Check the chat before retrying. Delivery uncertain.");
-        busy=false;connected=false;
+        busy=Link.submit(this,o);
+        if(!busy)toast("Waiting for the desktop");
     }
     private void startLink(){
-        disconnect();if(!started || pair==null)return;
-        status("○  CONNECTING",false);
-        final long id=generation;
-        Pair target=pair;
-        BlockingQueue<JSONObject> queue=new ArrayBlockingQueue<>(1);
-        actions=queue;
-        new Thread(()->loop(id,target,queue),"phone-link").start();
+        if(!started || pair==null)return;
+        if(busy){toast("Waiting for the desktop");return;}
+        Link.attach(this,pair,true);
     }
-    private void post(long id,Runnable r){runOnUiThread(()->{if(generation==id)r.run();});}
-    private void loop(long id,Pair target,BlockingQueue<JSONObject> queue){
-        boolean paired=false;
-        while(id==generation){
-            try(Tunnel t=new Tunnel()){
-                live=t;
-                if(id!=generation)return;
-                t.open(target);
-                JSONObject hello=t.exchange(msg("hello","invite",paired?"":target.invite,"token",target.token));
-                if(hello.optBoolean("denied")){
-                    post(id,()->status("ACCESS DENIED   /   PAIR AGAIN",false));return;
-                }
-                if(hello.optBoolean("pending")){
-                    post(id,()->{status("○  WAITING FOR CONFIRMATION",false);waiting(target);});
-                }else if(hello.optBoolean("paired")){
-                    paired=true;
-                    post(id,()->{ previous="";status("●  CONNECTED",true); });
-                    while(id==generation){
-                        String current=selected;
-                        JSONObject action=queue.poll(1000,TimeUnit.MILLISECONDS);
-                        if(id!=generation)return;
-                        JSONObject request=action==null?msg("state","page",current,"incremental",true):action;
-                        JSONObject answer=t.exchange(request);
-                        post(id,()->{
-                            if(action!=null)busy=false;
-                            if(action!=null || selected.equals(current))display(request,answer);
-                        });
-                    }
-                }
-            }catch(Exception e){
-                post(id,()->{
-                    if(busy){busy=false;actions.clear();toast("Check the chat before retrying. Delivery uncertain.");}
-                    status("○  RECONNECTING TO LAPTOP",false);
-                });
-            }
-            try{Thread.sleep(2300);}catch(InterruptedException e){return;}
+    void linkStatus(String text,boolean online){
+        if(!online && busy){
+            busy=false;toast("Check the chat before retrying. Delivery uncertain.");
         }
+        previous="";
+        status(text,online);
+        openPending();
     }
-
+    private boolean hasDraft(){
+        return composer!=null && (composer.length()>0 || !payload.isEmpty());
+    }
+    private void followAlert(){
+        if(!connected || busy || awaiting){toast("Waiting for the desktop");return;}
+        if(hasDraft()){
+            confirm("Discard this phone draft and open the other chat?",()->{
+                if(!connected || busy || awaiting)return;
+                composer.setText("");fileName="";payload="";buttons();alertLink.setVisibility(View.GONE);openPending();
+            });
+        }else {alertLink.setVisibility(View.GONE);openPending();}
+    }
+    private void openPending(){
+        if(!connected || !started || busy || pendingChat.isEmpty())return;
+        String id=pendingChat;
+        if(!id.equals(currentThread) && (awaiting || hasDraft())){
+            alertLink.setVisibility(View.VISIBLE);
+            return;
+        }
+        if(alertLink.getVisibility()==View.VISIBLE)return;
+        pendingChat="";
+        if(!id.equals(currentThread))command(msg("open","id",id,"fromAlert",true));
+    }
+    void reply(JSONObject req,JSONObject data,boolean action){
+        if(action)busy=false;
+        display(req,data);
+        openPending();
+    }
     private void display(JSONObject req,JSONObject data) {
         if(data.optBoolean("unchanged"))return;
         if(data.has("error")){
@@ -233,8 +271,15 @@ public final class Main extends Activity {
                 .setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE,data.optString("name")),2);return;
         }
         if(data.has("open")){
+            if(req.optBoolean("fromAlert") && (hasDraft() || awaiting)){
+                pendingChat=req.optString("id");
+                alertLink.setVisibility(View.VISIBLE);
+                return;
+            }
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
-            selected=data.optString("open");page=2;reset("CODEX");
+            selected=data.optString("open");currentThread="";Link.page(this);
+            submitted=null;awaiting=false;unconfirmed=false;draftFile="";picker=null;requestedModel=null;
+            page=2;reset("CODEX");
             composer=ui.input("Ask Codex anything");
             ui.add(controls,composer);phase="";buttons();return;
         }
@@ -273,6 +318,8 @@ public final class Main extends Activity {
             scroll.post(()->scroll.scrollTo(0,offset));
             return;
         }
+        currentThread=data.optString("thread","");
+        Alerts.viewed(this,currentThread);
         title.setText(data.optString("name","Codex"));
         String next=data.optString("phase");
         turn=data.optString("turn");

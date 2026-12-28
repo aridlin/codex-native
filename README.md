@@ -935,7 +935,7 @@ Only enable the tool for sites you trust. The browser checks labels and form typ
 
 ### Android companion
 
-[Download the Android APK](https://github.com/aridlin/codex-native/releases/download/v0.47.0/codex-native-android.apk) · [APK checksum](https://github.com/aridlin/codex-native/releases/download/v0.47.0/codex-native-android.apk.sha256) · [Relay setup and Android build](companion/README.md)
+[Download the Android APK](https://github.com/aridlin/codex-native/releases/download/v0.48.0/codex-native-android.apk) · [APK checksum](https://github.com/aridlin/codex-native/releases/download/v0.48.0/codex-native-android.apk.sha256) · [Relay setup and Android build](companion/README.md)
 
 The independent companion requires Android 10 or newer and a Linux computer configured for the private relay. The public download does not contain a relay host key. Open Codex Native on Linux, sign in through Codex, then choose **Remote → Android / Codex Native → Pair phone**. Scan the QR using a camera that supports app links or paste the invitation into the companion. Tap **Connect laptop**. Confirm **Match & pair** on Linux only if the six digits match. The invitation expires after five minutes. Treat the link and QR as private.
 
@@ -945,7 +945,19 @@ Choose **Model** in an idle chat to set the composer and new-chat defaults on th
 
 With both apps on v0.47.0 or later, the phone waits for Codex to confirm a send or steer. Queue confirms that the laptop added the item to its queue. You can keep typing while you wait. If delivery is uncertain, check the chat before retrying. You can edit the text and retry after confirmation if the original laptop draft and attachment are unchanged. The phone never resends automatically.
 
-The companion covers recent Codex conversations, new tasks, live replies, Plan, Steer, Queue, Stop, regular questions and approval decisions. The phone shows up to 80 recent message rows with a size cap. It can attach one file per message or save an available project file or image from the chat, up to 6 MiB each. Uploads stay in the laptop’s private `codex-native/phone-files` data folder so saved conversations can still reference them. Use the desktop for confidential fields, detailed tools, full history, larger files and ChatGPT plan conversations. Open the companion to reconnect after backgrounding it. It has no background alerts yet.
+The companion covers recent Codex conversations, new tasks, live replies, Plan, Steer, Queue, Stop, regular questions and approval decisions. The phone shows up to 80 recent message rows with a size cap. It can attach one file per message or save an available project file or image from the chat, up to 6 MiB each. Uploads stay in the laptop’s private `codex-native/phone-files` data folder so saved conversations can still reference them. Use the desktop for confidential fields, detailed tools, full history, larger files and ChatGPT plan conversations.
+
+#### Background alerts on Android
+
+On a paired phone, open **Link → Enable alerts** and allow notifications. This is optional. Android shows a persistent connection notification. **Stop alerts** there or **Link → Turn off alerts** disconnects background listening and keeps the pairing. Without this option, opening the app reconnects it.
+
+Questions, permissions and task results use separate Android notification channels. The laptop’s category switches, snooze and per-chat mutes apply. The phone skips alerts for the chat you’re viewing on the phone. Tap an alert to open its chat. If you have an unsent draft elsewhere, a link appears above the chat so you can finish it first. Notifications contain generic titles. They omit message text, commands and filenames.
+
+Keep the laptop awake and Codex Native running. While the app is in the background, the phone checks for new alert metadata every few seconds over the paired connection. This uses battery and data. Android power management or lost connectivity can delay delivery. After a short interruption the phone can catch up on up to 64 alerts from the last five minutes of the same desktop session. Relaunch the app after a force stop or reboot. Both apps need v0.48.0 or newer for alerts.
+
+![Android laptop link and background alert controls](screenshots/android-alerts.png)
+
+#### Companion screens
 
 | Chats on the paired computer | Live task and queued follow-up | Model and reasoning |
 | --- | --- | --- |

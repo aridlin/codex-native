@@ -3,6 +3,7 @@
 mod banner;
 mod history;
 mod mute;
+mod phone;
 mod snooze;
 use crate::{Client, Event, Sender, emit};
 use gtk::{gio, glib, prelude::*};
@@ -119,7 +120,15 @@ impl Alert {
             && client.ui.panel.is_mapped()
             && client.web.active == web
             && current == Some(id);
-        if !self.enabled(&read(), visible) || router.borrow_mut().mutes.check(web, id) {
+        let prefs = read();
+        if router.borrow_mut().mutes.check(web, id) {
+            return;
+        }
+        // Phone visibility is independent of the laptop window's focus.
+        if !web && self.enabled(&prefs, false) {
+            router.borrow_mut().phone.push(self, id);
+        }
+        if !self.enabled(&prefs, visible) {
             return;
         }
         let target = Target {
@@ -251,6 +260,7 @@ impl Router {
         let mut routes = self.0.borrow_mut();
         routes.invalidate();
         routes.mutes = Default::default();
+        routes.phone = Default::default();
         let window = routes.history.reset();
         drop(routes);
         if let Some(window) = window {
@@ -269,6 +279,7 @@ struct Target {
 struct Routes {
     banner: Option<banner::Banner>,
     history: history::History,
+    phone: phone::Feed,
     mutes: mute::Mutes,
     generation: u64,
     targets: HashMap<u32, Target>,
