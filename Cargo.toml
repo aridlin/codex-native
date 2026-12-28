@@ -1,10 +1,14 @@
 [package]
 name = "codex-native"
-version = "0.45.0"
+version = "0.46.0"
 edition = "2024"
 rust-version = "1.90"
 
 [dependencies]
+rustls = {version = "0.23", default-features = false,features = ["std","ring","tls12"]}
+webpki-roots = "1"
+ring = "0.17"
+base64 = "0.22"
 native-chat = { path = "native-chat" }
 gtk = { package = "gtk4", version = "0.10", features = ["v4_12"] }
 serde = { version = "1", features = ["derive"] }

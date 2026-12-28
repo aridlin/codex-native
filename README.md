@@ -2,7 +2,7 @@
 
 An independent Linux desktop client for [Codex](https://developers.openai.com/codex/app-server/), written in Rust with GTK 4. The window, chat history, editor, menus and previews are native widgets. The design uses [Aridlin Recovery’s Dither Press](https://github.com/aridlin/aridlin-recovery/tree/main/dither-press) artwork and screen patterns. Optional browser features run in separate processes.
 
-[Download the latest Linux release](https://github.com/aridlin/codex-native/releases/latest) · [Install](#install) · [Commands](#commands-and-questions) · [Usage and budgets](#usage-and-chat-budgets) · [Build](#implementation-and-verification)
+[Android companion](#android-companion) · [Download the latest Linux release](https://github.com/aridlin/codex-native/releases/latest) · [Install](#install) · [Commands](#commands-and-questions) · [Usage and budgets](#usage-and-chat-budgets) · [Build](#implementation-and-verification)
 
 ![Codex Native with a unified recent list and Codex or ChatGPT switch](screenshots/welcome.png)
 
@@ -662,7 +662,7 @@ This experimental mode uses [Sign in with ChatGPT for open-source clients](https
 
 - Click the **model name** beside **Manage usage** to choose a model and its reasoning level. The list comes from the signed-in account. **Model default** leaves the reasoning setting up to the service. When the service lists no levels, the selector is disabled.
 - **Use for new chats** remembers the model and effort for this registration, even with local history off. Leave it unchecked to change only the current chat. **Apply** never sends a message.
-- **Stay signed in with the Linux keyring** is off by default. Enable it when approving this app’s own sign-in. On later launches, choose **Use plan → Use saved login** to reconnect without a browser. Your keyring may ask to unlock. The app waits for you to select the login before connecting. Only one window can use that saved login at a time.
+- **Reconnect on startup with the Linux keyring** is off by default for new sign-ins. With a saved login, Codex Native reconnects in the background without opening a browser, switching the selected tab or sending a message. The keyring may ask to unlock. Only one window can use that saved login at a time. If you have several saved registrations from an older version, choose **Use plan → Use saved login** once to select the one to restore. Sign out to stop reconnecting.
 - **Save local chats on this computer** is off by default. Turn it on at sign-in to keep completed turns. On your next launch, use the same registration with saving enabled. Open a chat in Recent to continue it. Saved chats keep their own model and reasoning choices. If a level disappears, the client uses the model default. If a model disappears, it shows the first model in the current list. Signing in or opening a saved chat does not submit its text.
 - Each request includes the text of earlier turns in this local chat. OpenAI receives a [streaming Responses request](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference) with `store: false`. This mode has no tools.
 - Chats appear in Recent alongside your other conversations. They do not sync with the ChatGPT website or mobile app. [The authorization does not grant access to personal conversations.](https://developers.openai.com/cookbook/articles/sign-in-with-chatgpt) Use **Website** for those.
@@ -932,6 +932,22 @@ Uploads and downloads support common audio, video, image, PDF and text formats u
 Only enable the tool for sites you trust. The browser checks labels and form types for sensitive actions. A website can still behave unexpectedly or transmit data immediately when a file is selected. Handle sign-in, personal details, checkout and payment yourself. For example, Codex can help compare listings on Allegro and leave the site open for you. This release has not been tested with a live shopping account.
 
 ## Phone access
+
+### Android companion
+
+[Download the Android APK](https://github.com/aridlin/codex-native/releases/download/v0.46.0/codex-native-android.apk) · [APK checksum](https://github.com/aridlin/codex-native/releases/download/v0.46.0/codex-native-android.apk.sha256) · [Relay setup and Android build](companion/README.md)
+
+The independent companion requires Android 10 or newer and a Linux computer configured for the private relay. The public download does not contain a relay host key. Open Codex Native on Linux, sign in through Codex, then choose **Remote → Android / Codex Native → Pair phone**. Scan the QR using a camera that supports app links or paste the invitation into the companion. Tap **Connect laptop**. Confirm **Match & pair** on Linux only if the six digits match. The invitation expires after five minutes. Treat the link and QR as private.
+
+The pairing survives restarts on both devices. Keep the desktop app running. **Pause** persists across restarts without unpairing. **Resume** reconnects. **Forget** on Linux revokes access and disconnects the active phone. **Link → Forget laptop** on Android removes its local key. One phone pairs with one Codex account and workspace at a time.
+
+The first version covers recent Codex conversations, new tasks, live replies, Plan, Steer, Queue, Stop, regular questions and approval decisions. The phone shows up to 80 recent message rows with a size cap. It can attach one file per message or save an available project file or image from the chat, up to 6 MiB each. Uploads stay in the laptop’s private `codex-native/phone-files` data folder so saved conversations can still reference them. Use the desktop for confidential fields, detailed tools, full history, larger files and ChatGPT plan conversations. Open the companion to reconnect after backgrounding it. It has no background alerts yet.
+
+| Chats on the paired computer | Live task and queued follow-up |
+| --- | --- |
+| ![Android recent chats on an emulator](screenshots/android-home.png) | ![Android task with an attached file and a question](screenshots/android-work.png) |
+
+### ChatGPT Remote
 
 Turn on **Remote** and select **Pair phone**. Scan the QR code privately with your own phone while signed into the same ChatGPT account and workspace. Complete verification on the phone. Keep Codex Native open and the computer awake. A paired device may have access to local chats, files and tools. Keep pairing codes private.
 

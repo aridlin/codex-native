@@ -19,7 +19,7 @@ from Xlib.ext import xtest
 from provider import serve
 
 SAVE_CASES = {"save-plan", "files-plan", "model-plan", "profile-plan"}
-KEY_CASES = {"keyring", "key-expiry", "key-forget"}
+KEY_CASES = {"key-auto", "keyring", "key-expiry", "key-forget"}
 TIMED = {"active-plan", "idle-plan"}
 PLAN_CASES = SAVE_CASES | KEY_CASES | TIMED | {"key-first", "resume-plan", "plan", "stop-plan", "drop-plan", "nonce", "audience", "expired", "issuer", "signature", "permission"}
 
@@ -166,7 +166,8 @@ def exercise(app, screen, home, service, stop, env):
     main.configure(x=24, y=34, width=850, height=565)
     focus(main)
     time.sleep(0.9)
-    click(177, 262)  # ChatGPT
+    click(177, 253)  # ChatGPT
+    time.sleep(0.5)
     if stop in PLAN_CASES:
         service.scenario = stop
 
@@ -193,8 +194,21 @@ def exercise(app, screen, home, service, stop, env):
                 key("Return")
                 assert registration(home)["slot"] and not registration(home)["save"]
                 return
+            if stop == "key-auto":
+                until("models", 2)
+                assert service.events.count("authorize") == 1 and not window(True)
+                assert service.events.count("refresh") == 2 and not service.history
+                click(796, 318)
+                until("revoked")
+                check_removed(home, env)
+                return
+            if stop == "key-expiry":
+                until("expired")
+                check_removed(home, env)
+                return
             slot = registration(home)["slot"]
             if stop == "keyring":
+                until("outage")
                 # Hold the same directory lease as a second window.
                 lock, = (home / "CONFIG_HOME/codex-native/chat-plan/locks").iterdir()
                 fd = os.open(lock, os.O_DIRECTORY)
@@ -205,9 +219,9 @@ def exercise(app, screen, home, service, stop, env):
                     assert service.events.count("refresh") == 1 and not service.failures
                 finally:
                     os.close(fd)
-            sign_in()
+            if stop == "key-forget":
+                sign_in()
             if stop == "keyring":
-                until("outage")
                 assert registration(home)["slot"] == slot
                 sign_in()
                 until("models", 2)
@@ -494,6 +508,11 @@ def run(stop):
                 env["G_DEBUG"] = "fatal-criticals"
             with keyring:
                 for scenario in scenarios:
+                    if scenario in KEY_CASES:
+                        service.scenario = scenario
+                        if scenario == "key-forget":
+                            config = home / "CONFIG_HOME/codex-native/chat-plan/registrations.json"
+                            config.write_text(json.dumps({**json.loads(config.read_text()), "auto_slot": ""}))
                     with process(["/fixture/app"], env=env, cwd=home) as app:
                         exercise(app, screen, home, service, scenario, env)
         print("PASS", stop or "login, stream, refresh, offline")

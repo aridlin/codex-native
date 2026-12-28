@@ -154,15 +154,19 @@ dependencies = [
 
 [[package]]
 name = "codex-native"
-version = "0.45.0"
+version = "0.46.0"
 dependencies = [
+ "base64 0.22.1",
  "futures-channel",
  "futures-util",
  "gtk4",
  "libc",
  "native-chat",
+ "ring",
+ "rustls",
  "serde",
  "serde_json",
+ "webpki-roots",
 ]
 
 [[package]]
@@ -1009,6 +1013,7 @@ dependencies = [
  "aws-lc-rs",
  "log",
  "once_cell",
+ "ring",
  "rustls-pki-types",
  "rustls-webpki",
  "subtle",

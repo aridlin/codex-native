@@ -1014,6 +1014,12 @@ impl Attachments {
     pub fn pending(&self) -> bool {
         self.0.loading.get() || self.0.pasting.get()
     }
+    pub(crate) fn phone_file(&self, path: &Path) -> Result<(), String> {
+        let file = File::reload(path)?;
+        self.0.files.borrow_mut().push(file);
+        self.0.render();
+        Ok(())
+    }
     pub fn validate(&self) -> bool {
         if !self.ready() {
             return false;

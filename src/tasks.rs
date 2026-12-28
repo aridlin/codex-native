@@ -84,7 +84,7 @@ impl Conversation {
                 || page.approvals.property::<bool>("visible")
                 || page.questions.widget().property::<bool>("visible"))
     }
-    fn badge(&self, page: &ui::Page) -> &'static str {
+    pub(crate) fn badge(&self, page: &ui::Page) -> &'static str {
         if page.questions.widget().property::<bool>("visible") {
             "ANSWER"
         } else if page.approvals.property::<bool>("visible") {
@@ -248,6 +248,7 @@ impl Client {
         self.tasks.navigation += 1;
         self.index_serial += 1;
         self.children = Default::default();
+        self.ui.remote.phone.account(None);
         self.identity = Value::Null;
         self.inbox = inbox::Inbox {
             limit: 40,
@@ -283,6 +284,25 @@ impl Client {
         self.ui.show_chat(false);
         self.ui.prompt.grab_focus();
         self.render_list();
+    }
+    pub(crate) fn phone_tab(&mut self, row: Option<Value>) -> String {
+        let next = self.blank_page();
+        let key = next.task.tx.page;
+        let id = next.task.phone_id.clone();
+        self.tasks.order.push(key);
+        self.tasks.pages.insert(key, next);
+        self.with_hidden(key, |c| {
+            c.init_page();
+            if let Some(row) = row {
+                c.load_row(row)
+            } else {
+                c.set_product(false);
+                c.ui.show_chat(false)
+            }
+            c.sync()
+        });
+        self.sync_tabs();
+        id
     }
     fn blank_page(&mut self) -> Hidden {
         self.tasks.next += 1;
@@ -386,6 +406,12 @@ impl Client {
             }
             Event::Rpc(_, v) if !self.ready && !v["method"].is_null() => return,
             _ => {}
+        }
+        // Read-only phone polls must not invalidate the entire GTK layout.
+        if let Event::Companion(crate::companion::Action::Request(_, ref request, _)) = e
+            && matches!(string(&request["op"]), "state" | "download")
+        {
+            return self.event(e);
         }
         // Terminal traffic is independent of task state. Avoid redrawing
         // every sidebar badge, approval, composer and task for each key.

@@ -17,6 +17,10 @@ struct Registry {
     host: String,
     accounts: Vec<Binding>,
     welcomed: bool,
+    // Legacy profiles with one unambiguous remembered login can resume.
+    // An explicitly empty value means the user signed out.
+    #[serde(default)]
+    auto_slot: Option<String>,
 }
 #[derive(Serialize, Deserialize)]
 struct Binding {
@@ -47,6 +51,33 @@ enum Mode {
     Forget(String),
 }
 impl Registry {
+    fn automatic(&self) -> Option<Choice> {
+        let mut saved = self
+            .accounts
+            .iter()
+            .filter(|a| a.subject.is_some() && a.slot.is_some());
+        let a = match &self.auto_slot {
+            Some(id) if !id.is_empty() => saved.find(|a| a.slot.as_ref() == Some(id))?,
+            Some(_) => return None,
+            None => {
+                let a = saved.next()?;
+                if saved.next().is_some() {
+                    return None;
+                }
+                a
+            }
+        };
+        let slot = a.slot.clone()?;
+        if !glib::uuid_string_is_valid(&slot) {
+            return None;
+        }
+        Some(Choice {
+            host: self.host.clone(),
+            client: Some(a.client.clone()),
+            save: a.save,
+            mode: Mode::Resume(slot),
+        })
+    }
     fn edit<T>(f: impl FnOnce(&mut Self) -> Result<T, Error>) -> Result<T, Error> {
         let path = glib::user_config_dir().join("codex-native/chat-plan/registrations.json");
         let _lock = FileLock::private_parent(&path).map_err(|_| Error::InvalidData)?;
@@ -120,7 +151,61 @@ impl Account {
         registered() || self.using_plan() || self.signing_in()
     }
 }
+impl Direct {
+    pub(super) fn stop_auto_connect(&self) {
+        let _ = Registry::edit(|r| {
+            if r.automatic().and_then(|c| c.client).as_ref() == Some(&self.registration) {
+                r.auto_slot = Some(String::new());
+            }
+            Ok(())
+        });
+    }
+}
 impl Client {
+    // Restore the account globally. No GTK page owns this request, and the
+    // foreground Codex draft and tab can change during keyring access.
+    pub fn restore_saved_plan(&mut self) {
+        if registered() || self.native.connected() || self.native.signing_in() {
+            return;
+        }
+        let path = glib::user_config_dir().join("codex-native/chat-plan/registrations.json");
+        let Ok(Some(bytes)) = read_private(&path, 64 * 1024) else {
+            return;
+        };
+        let Ok(data) = serde_json::from_slice::<Registry>(&bytes) else {
+            return;
+        };
+        let Some(Choice {
+            host,
+            client,
+            save,
+            mode: Mode::Resume(slot),
+        }) = data.automatic()
+        else {
+            return;
+        };
+        let tx = self.active.tx.clone();
+        let epoch = self.native.epoch;
+        let active = Arc::new(AtomicBool::new(true));
+        self.native.login = Some(active.clone());
+        std::thread::spawn(move || {
+            let pending = || active.load(Ordering::Acquire) && !tx.is_closed();
+            let result = connect(
+                &host,
+                client.as_deref(),
+                Mode::Resume(slot),
+                None,
+                save,
+                pending,
+            );
+            if pending() {
+                emit(
+                    &tx,
+                    Event::PlanRestored(Box::new(Reply::Restored(epoch, Box::new(result)))),
+                )
+            }
+        });
+    }
     fn plan_available(&self) -> bool {
         !registered()
             && self.web.active
@@ -183,7 +268,7 @@ impl Client {
         pane.append(&picker);
         let save = gtk::CheckButton::with_label("Save local chats on this computer");
         pane.append(&save);
-        let remember = gtk::CheckButton::with_label("Stay signed in with the Linux keyring");
+        let remember = gtk::CheckButton::with_label("Reconnect on startup with the Linux keyring");
         if !["/usr/bin/secret-tool", "/usr/bin/timeout"]
             .iter()
             .all(|p| std::path::Path::new(p).is_file())
@@ -195,7 +280,7 @@ impl Client {
         }
         pane.append(&remember);
         let note = crate::ui::label(
-            "Local history saves unencrypted messages. The keyring stores a separate login for this app. Sign out to remove it.",
+            "Local history saves unencrypted messages. A saved login reconnects automatically. Sign out to remove it.",
             "minor",
         );
         note.set_wrap(true);
@@ -343,9 +428,11 @@ impl Client {
             }
         });
     }
-    pub(super) fn plan_ready(&mut self, result: Result<Direct, Error>) {
+    pub(super) fn plan_ready(&mut self, result: Result<Direct, Error>, automatic: bool) {
         self.native.login = None;
-        self.web.pending = None;
+        if !automatic {
+            self.web.pending = None;
+        }
         self.tasks.sync_chat_controls = true;
         match result {
             Ok(mut session) => {
@@ -366,6 +453,9 @@ impl Client {
                 }
                 self.ui.history_search.local_changed();
                 self.native.direct = Some(session);
+                if automatic && !self.web.active {
+                    return;
+                }
                 if let Some(note) = warning {
                     self.ui.message(note, true)
                 } else if resumed {
@@ -386,11 +476,14 @@ impl Client {
                         false,
                     );
                 }
-                if Registry::edit(|r| Ok(!std::mem::replace(&mut r.welcomed, true))).unwrap_or(true)
+                if !automatic
+                    && Registry::edit(|r| Ok(!std::mem::replace(&mut r.welcomed, true)))
+                        .unwrap_or(true)
                 {
                     gtk::AlertDialog::builder().message("You’re using your ChatGPT plan").detail("Manage plan usage and credit limits in ChatGPT settings. Each message sends this chat’s text and any files you attach to that message.").buttons(["Got it"]).build().show(Some(&self.ui.window));
                 }
             }
+            Err(_) if automatic && !self.web.active => (),
             Err(e) => self.ui.message(&e.to_string(), true),
         }
     }
@@ -589,6 +682,7 @@ fn connect(
             return Err(Error::Login);
         }
         binding.save = save;
+        r.auto_slot = Some(binding.slot.clone().unwrap_or_default());
         Ok((binding.client.clone(), binding.preferred.clone()))
     })?;
     let loaded = if save {

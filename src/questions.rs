@@ -307,6 +307,41 @@ pub(crate) fn action(text: &str, style: press::Style) -> gtk::Button {
     b
 }
 impl Questions {
+    pub(crate) fn phone_question(&self) -> Option<Value> {
+        let req = self.requests.front()?;
+        let form = req.form.as_ref()?;
+        let mut fields = Vec::new();
+        for field in &form.fields {
+            if matches!(field.edit, Editor::Secret(_)) {
+                return None;
+            }
+            fields.push(json!({"text":field.question.text().as_str(),"options":field.options.iter().map(|(_,label)|label).collect::<Vec<_>>()}));
+        }
+        Some(json!({"ref":req.id.to_string(),"fields":fields}))
+    }
+    pub(crate) fn phone_answer(&self, request: &Value) -> Option<(Value, Value)> {
+        let req = self.requests.front()?;
+        if self.phone_question()?["ref"] != request["ref"] {
+            return None;
+        }
+        let form = req.form.as_ref()?;
+        let answers = request["answers"].as_array()?;
+        if answers.len() != form.fields.len()
+            || answers.iter().any(|a| {
+                !a.is_string() || string(a).chars().count() > LIMIT || string(a).contains('\0')
+            })
+        {
+            return None;
+        }
+        let result = response(
+            form.fields
+                .iter()
+                .zip(answers)
+                .map(|(f, a)| (f.id.clone(), string(a).to_owned())),
+        )?;
+        Some((req.id.clone(), result))
+    }
+
     pub fn new(tx: &Sender) -> Self {
         let pane = gtk::Box::new(Vertical, 0);
         pane.add_css_class("questions");

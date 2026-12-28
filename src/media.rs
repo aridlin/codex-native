@@ -540,6 +540,12 @@ pub(super) struct Context {
 }
 
 impl Context {
+    pub fn phone_files(&self) -> serde_json::Value {
+        self.files.phone_files(self.cwd.as_deref())
+    }
+    pub fn phone_download(&self, id: &str) -> Option<(String, Vec<u8>)> {
+        self.files.phone_download(self.cwd.as_deref(), id)
+    }
     pub fn clear(&mut self) {
         self.files = Default::default();
         self.pending.borrow_mut().clear();

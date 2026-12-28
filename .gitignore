@@ -7,3 +7,8 @@
 .env.*
 
 /native-chat/target/
+
+/companion/android/build/
+*.apk
+*.p12
+*.jks

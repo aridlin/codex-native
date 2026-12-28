@@ -179,6 +179,59 @@ impl Slot {
 }
 
 impl Files {
+    // Serve only the already indexed cards. Never accept a file path from a
+    // request, or follow a model link outside the project on a download.
+    fn shareable(entry: &Entry, cwd: Option<&Path>) -> bool {
+        match &entry.source {
+            Source::Embedded(_) => true,
+            Source::Local(path) => {
+                entry.mine
+                    || cwd.is_some_and(|root| {
+                        root.is_absolute()
+                            && root.parent().is_some()
+                            && path.starts_with(root)
+                            && path.components().all(|c| {
+                                matches!(
+                                    c,
+                                    std::path::Component::RootDir | std::path::Component::Normal(_)
+                                )
+                            })
+                    })
+            }
+        }
+    }
+    pub fn phone_files(&self, cwd: Option<&Path>) -> serde_json::Value {
+        serde_json::Value::Array(self.index.borrow().items.iter().filter(|(_,e)| Self::shareable(e,cwd)).take(40).map(|((page,Reverse(seq)),e)|serde_json::json!({"id":format!("{page}-{seq}"),"name":e.name})).collect())
+    }
+    pub fn phone_download(&self, cwd: Option<&Path>, id: &str) -> Option<(String, Vec<u8>)> {
+        use std::io::Read;
+        const MAX: usize = 6 * 1024 * 1024;
+        let index = self.index.borrow();
+        let (_, entry) = index
+            .items
+            .iter()
+            .find(|((page, Reverse(seq)), _)| id == format!("{page}-{seq}"))?;
+        if !Self::shareable(entry, cwd) {
+            return None;
+        }
+        let data = match &entry.source {
+            Source::Embedded(data) if data.len() <= MAX => data.to_vec(),
+            Source::Embedded(_) => return None,
+            Source::Local(path) => {
+                let (_, file) = explorer::Selection::for_path(path).ok()?.open().ok()?;
+                if file.metadata().ok()?.len() > MAX as u64 {
+                    return None;
+                }
+                let mut data = vec![];
+                file.take((MAX + 1) as u64).read_to_end(&mut data).ok()?;
+                if data.len() > MAX {
+                    return None;
+                }
+                data
+            }
+        };
+        Some((entry.name.clone(), data))
+    }
     pub fn older(&self) -> Self {
         let mut state = self.index.borrow_mut();
         state.pages += 1;

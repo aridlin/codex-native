@@ -133,6 +133,10 @@ pub struct Queue {
     grants: Vec<Value>,
 }
 impl Queue {
+    pub(crate) fn phone_review(&self) -> Option<Value> {
+        let r = self.entries.first()?;
+        Some(json!({"ref":r.serial.to_string(),"title":r.title,"detail":r.detail,"late":r.late}))
+    }
     pub fn counts(&self) -> (usize, usize) {
         let late = self.entries.iter().filter(|r| r.late).count();
         (self.entries.len() - late, late)

@@ -81,16 +81,16 @@ class Fixture:
             form = {k: v[0] for k, v in parse_qs(body.decode()).items()}
             assert form['client_id'] == client and 'client_secret' not in form
             if path.path.endswith('revoke'):
-                assert form['token'] == ('rotated' if self.scenario == 'keyring' else 'replacement') and form['token_type_hint'] == 'refresh_token'
+                assert form['token'] == ('rotated' if self.scenario in ('keyring', 'key-auto') else 'replacement') and form['token_type_hint'] == 'refresh_token'
                 self.note('revoked')
                 req.send_response(200)
                 req.end_headers()
                 return
             assert path.path.endswith('token') and form['resource'] == resource
             if form['grant_type'] == 'refresh_token':
-                if self.scenario in ('keyring', 'key-expiry'):
+                if self.scenario in ('keyring', 'key-auto', 'key-expiry'):
                     assert form['refresh_token'] == 'replacement'
-                    if self.scenario == 'key-expiry' or "outage" not in self.events:
+                    if self.scenario == 'key-expiry' or (self.scenario == 'keyring' and "outage" not in self.events):
                         expired = self.scenario == 'key-expiry'
                         self.note('expired' if expired else 'outage')
                         req.send_response(400 if expired else 503)
@@ -123,7 +123,7 @@ class Fixture:
                 self.key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
             self.note('token')
             return reply(dict(access_token='short', id_token=jwt, scope=self.q['scope'], expires_in=2, refresh_token='test-renew', token_type='Bearer'))
-        assert self.scenario in ('plan', 'stop-plan', 'drop-plan', 'active-plan', 'idle-plan', 'save-plan', 'files-plan', 'model-plan', 'profile-plan', 'resume-plan', 'key-first', 'keyring')
+        assert self.scenario in ('plan', 'stop-plan', 'drop-plan', 'active-plan', 'idle-plan', 'save-plan', 'files-plan', 'model-plan', 'profile-plan', 'resume-plan', 'key-first', 'keyring', 'key-auto')
         assert req.headers['Authorization'] == 'Bearer renewed'
         if path.path == '/v1/models':
             self.note('models')

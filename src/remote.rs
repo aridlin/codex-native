@@ -1,5 +1,5 @@
-// The bundled app server owns the remote connection. This client never opens a
-// listener, persists pairing material or starts a separate background daemon.
+// The bundled app server owns ChatGPT Remote. The separate Android companion
+// handles its own outbound connection and durable pairing in companion.rs.
 mod devices;
 
 use crate::{
@@ -228,6 +228,9 @@ fn pair_link(code: &str) -> String {
 }
 
 fn qr_image(code: &str) -> Option<Vec<u8>> {
+    qr_link(&pair_link(code))
+}
+pub(crate) fn qr_link(link: &str) -> Option<Vec<u8>> {
     // A pairing code belongs on the private pipe, never in the process list.
     let mut child = Command::new("/usr/bin/qrencode")
         .args(["-t", "PNG", "-o", "-", "-l", "M", "-s", "5", "-m", "4"])
@@ -239,7 +242,7 @@ fn qr_image(code: &str) -> Option<Vec<u8>> {
     let wrote = child
         .stdin
         .take()
-        .is_some_and(|mut pipe| pipe.write_all(pair_link(code).as_bytes()).is_ok());
+        .is_some_and(|mut pipe| pipe.write_all(link.as_bytes()).is_ok());
     let out = child.wait_with_output().ok()?;
     (wrote && out.status.success()).then_some(out.stdout)
 }
@@ -261,6 +264,7 @@ fn key(name: &str, style: Style, tx: &Sender, action: fn() -> Action) -> gtk::Bu
 }
 
 pub struct Remote {
+    pub phone: crate::companion::Phone,
     pub button: gtk::Button,
     tx: Sender,
     window: gtk::Window,
@@ -315,8 +319,9 @@ impl Remote {
         body.set_margin_bottom(18);
         body.set_margin_start(20);
         body.set_margin_end(20);
+        let phone = crate::companion::Phone::new(&window, tx);
         body.append(&label(
-            "PHONE ACCESS   /   EXPERIMENTAL ON LINUX",
+            "CHATGPT REMOTE   /   EXPERIMENTAL ON LINUX",
             "section",
         ));
         let row = gtk::Box::new(Horizontal, 10);
@@ -355,6 +360,7 @@ impl Remote {
         body.append(&explain("Paired devices can access projects, files and tools on this computer. Pair only your own phone.",""));
         let warning = explain("", "error");
         body.append(&warning);
+        body.append(&phone.button);
         // Keep the pairing controls within a laptop-height window, even
         // when GTK would otherwise scale the square QR to the panel width.
         let qr = gtk::Overlay::new();
@@ -420,6 +426,7 @@ impl Remote {
         });
         window.add_controller(keys);
         let remote = Self {
+            phone,
             button,
             window,
             tx: tx.clone(),
@@ -481,6 +488,7 @@ impl Remote {
     }
 
     fn render(&self) {
+        self.phone.button.set_visible(self.ticket.is_none());
         let (mark, description) = if self.conflict {
             ("!", "Already online elsewhere")
         } else {
@@ -581,6 +589,7 @@ impl Remote {
         if self.host == Host::Offline {
             return;
         }
+        self.phone.account(account_key(r));
         let preference = Preference::read(&glib::user_config_dir().join("codex-native/remote"), r);
         if self.signed && preference.file.is_some() && self.preference.file == preference.file {
             return;
@@ -627,6 +636,7 @@ impl Remote {
     }
 
     pub fn offline(&mut self) {
+        self.phone.account(None);
         self.issue = None;
         self.restarting = false;
         self.revision += 1;

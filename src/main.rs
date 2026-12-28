@@ -44,6 +44,7 @@ mod catalog;
 mod chat;
 mod chat_export;
 mod commands;
+mod companion;
 mod connection;
 mod file_lock;
 mod find;
@@ -98,6 +99,8 @@ impl Sender {
     }
 }
 enum Event {
+    Companion(companion::Action),
+    PlanRestored(Box<chat::native::Reply>),
     Tab(tabs::Action),
     From(u64, Box<Event>),
     Reveal(bool, String),
@@ -320,6 +323,7 @@ enum Phase {
     Stopping,
 }
 struct Conversation {
+    phone_id: String,
     access: access::State,
     interrupted: bool,
     goal: goal::State,
@@ -372,6 +376,7 @@ impl Conversation {
         log.context(None, &tx);
         let path = String::new();
         Self {
+            phone_id: glib::uuid_string_random().to_string(),
             access: Default::default(),
             interrupted: false,
             goal: goal::State::default(),
@@ -515,6 +520,7 @@ impl Client {
             settings: budget::Settings::load(),
         };
         c.connect(true);
+        c.restore_saved_plan();
         c.sync();
         c
     }
@@ -735,6 +741,7 @@ impl Client {
         self.draw_reviews();
         self.ui.browser.set_active(false);
         self.active.id = None;
+        self.active.phone_id = glib::uuid_string_random().to_string();
         self.active.attached = false;
         self.active.access = Default::default();
         self.active.turn = None;
@@ -1448,6 +1455,8 @@ impl Client {
     }
     fn event(&mut self, e: Event) {
         match e {
+            Event::Companion(action) => self.phone_event(action),
+            Event::PlanRestored(reply) => self.native_reply(*reply),
             Event::Tab(action) => self.tab_action(action),
             Event::Access(write) => self.access_changed(write),
             Event::AccessTimeout(token) => self.access_timeout(token),

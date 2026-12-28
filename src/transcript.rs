@@ -490,6 +490,7 @@ impl Reply {
 }
 
 pub struct Transcript {
+    phone: crate::companion::Messages,
     rows: gtk::Box,
     navigator: jump::Navigator,
     media: media::Context,
@@ -530,6 +531,7 @@ impl Transcript {
     }
     fn page(rows: gtk::Box) -> Self {
         Self {
+            phone: Default::default(),
             navigator: jump::Navigator::new(&rows),
             rows,
             media: media::Context::default(),
@@ -655,7 +657,17 @@ impl Transcript {
             self.rows.prepend(&row);
         }
     }
+    pub(crate) fn phone_messages(&self) -> Value {
+        self.phone.list()
+    }
+    pub(crate) fn phone_files(&self) -> Value {
+        self.media.phone_files()
+    }
+    pub(crate) fn phone_download(&self, id: &str) -> Option<(String, Vec<u8>)> {
+        self.media.phone_download(id)
+    }
     pub fn reset(&mut self) {
+        self.phone = Default::default();
         self.navigator.close();
         self.media.clear();
         self.thread = None;
@@ -679,6 +691,7 @@ impl Transcript {
         self.prompt(s, files, draft);
     }
     fn prompt(&mut self, s: &str, files: &[String], draft: Option<String>) {
+        self.phone.user(s);
         self.first_prompt = false;
         self.tools = None;
         self.live.clear();
@@ -691,6 +704,7 @@ impl Transcript {
         self.rows.append(&row);
     }
     pub fn delta(&mut self, id: &str, s: &str) {
+        self.phone.reply(id, s, true);
         self.tools = None;
         self.live
             .entry(id.into())
@@ -745,6 +759,7 @@ impl Transcript {
             "agentMessage" | "plan" => {
                 self.tools = None;
                 let text = string(&i["text"]);
+                self.phone.reply(string(&i["id"]), text, false);
                 let proposal = i["type"] == "plan";
                 let actions = proposal || i["phase"] != "commentary";
                 let id = string(&i["id"]);

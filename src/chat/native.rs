@@ -134,6 +134,7 @@ pub enum Reply {
     ApplyModel(u64, u64, Preference, bool),
     Profile(u64, u64, Box<direct::profile::Edit>),
     Plan(u64, Box<Result<Direct, Error>>),
+    Restored(u64, Box<Result<Direct, Error>>),
     RevokeFailed(u64, Error),
     Accept(u64, u64),
     Login(u64, Result<Arc<Transport>, Error>),
@@ -334,6 +335,7 @@ impl Client {
             return;
         }
         if let Some(direct) = self.native.direct.take() {
+            direct.stop_auto_connect();
             let tx = self.active.tx.clone();
             let epoch = self.native.epoch.wrapping_add(1);
             std::thread::spawn(move || {
@@ -712,7 +714,8 @@ impl Client {
             Reply::Profile(e,n,edit) if epoch==e && current==n=>self.apply_profile(*edit),
             Reply::ApplyModel(e,n,preference,save) if epoch==e && current==n=>self.apply_plan_model(preference,save),
             Reply::RemoveLocal(e,id,parent) if e==epoch=>self.remove_local(&id,&parent),
-            Reply::Plan(e,result) if epoch==e && self.web.pending==Some(Action::Connect)=>self.plan_ready(*result),
+            Reply::Plan(e,result) if epoch==e && self.web.pending==Some(Action::Connect)=>self.plan_ready(*result,false),
+            Reply::Restored(e,result) if epoch==e && self.native.signing_in()=>self.plan_ready(*result,true),
             Reply::RevokeFailed(e,Error::Keyring) if epoch==e=>self.ui.message("Check your keyring and disconnect in ChatGPT settings. Removal unconfirmed.",true),
             Reply::RevokeFailed(e,_) if epoch==e=>self.ui.message("Signed out locally. Remote revocation unconfirmed. Disconnect in ChatGPT settings.",true),
             Reply::Accept(e, n)
