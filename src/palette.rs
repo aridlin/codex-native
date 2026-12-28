@@ -35,6 +35,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ),
     ("/tasks", "See waiting, active and unread chats"),
     ("/queue", "Manage queued follow-ups"),
+    ("/bookmarks", "Open a bookmarked Codex reply"),
     ("/jump", "Jump to a message in this chat"),
     ("/agents", "Inspect delegated tasks and messages"),
     ("/changes", "Review Git changes in this folder"),

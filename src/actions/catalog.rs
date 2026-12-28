@@ -54,6 +54,7 @@ const ITEMS: &[Item] = &[
     entry("Expand or restore draft", "", "Ctrl Shift Enter", "large editor composer multiline prompt", Open(||Event::ExpandDraft)),
     entry("Go back to previous chat", "", "Alt Left", "return history navigate", Open(||Event::Travel(true))),
     entry("Go forward to next chat", "", "Alt Right", "return history navigate", Open(||Event::Travel(false))),
+    entry("Bookmarked replies", "/bookmarks", "F9", "saved favorite find labels", Open(||Event::Bookmarks(None))),
     entry("Jump to a message", "/jump", "Ctrl Shift N", "find my prompts", Open(||Event::Jump)),
     entry("Queued follow-ups", "/queue", "Ctrl Shift Q", "steer manage tasks", Codex(||Event::Flow(flow::Action::Open))),
     entry("Workspace files", "/files", "Ctrl Shift E", "search folder explorer project attach", Codex(||Event::Explore)),

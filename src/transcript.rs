@@ -426,8 +426,15 @@ impl Reply {
                 ));
                 use_plan.add_css_class("use-plan");
                 let tx = tx.clone();
+                let raw = raw.clone();
                 use_plan.connect_clicked(move |_| emit(&tx, Event::UsePlan(raw.as_ref().clone())));
                 bar.append(&use_plan);
+            }
+            if let Some(thread) = thread
+                && let Some(key) = row_key(self.body.upcast_ref())
+                && let Some(button) = media.bookmarks.button(tx, thread, key, &raw)
+            {
+                bar.append(&button);
             }
             self.body.append(&bar);
         }
@@ -449,7 +456,7 @@ pub struct Transcript {
     last_changes: Option<Changes>,
 }
 impl Transcript {
-    pub fn new(rows: gtk::Box) -> Self {
+    pub fn new(rows: gtk::Box, bookmarks: crate::bookmarks::Index) -> Self {
         thread_local! { static STYLED: Cell<bool> = const { Cell::new(false) }; }
         if !STYLED.with(|x| x.replace(true)) {
             let css = gtk::CssProvider::new();
@@ -466,7 +473,12 @@ impl Transcript {
         rows.set_margin_bottom(8);
         rows.set_margin_start(6);
         rows.set_margin_end(28);
-        Self::page(rows)
+        let mut log = Self::page(rows);
+        log.media.bookmarks = bookmarks;
+        log
+    }
+    pub fn mark_reply(&self, row: &gtk::Widget) {
+        self.navigator.mark(row)
     }
     fn page(rows: gtk::Box) -> Self {
         Self {

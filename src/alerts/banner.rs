@@ -51,6 +51,10 @@ impl Alert {
         let Some(window) = window.upgrade() else {
             return;
         };
+        // The user may have paused while we waited for the desktop service.
+        if super::snooze::blocks(self, &super::read(), super::snooze::now()) {
+            return;
+        }
         if !window.is_active() || !window.is_mapped() {
             self.hyprland_banner();
             return;

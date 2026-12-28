@@ -486,7 +486,7 @@ impl Find {
         self.field.grab_focus();
         self.field.select_region(0, -1);
     }
-    fn close(&self, focus: bool) {
+    pub fn close(&self, focus: bool) {
         if !self.visible() {
             return;
         }

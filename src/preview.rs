@@ -915,12 +915,12 @@ impl State {
                         .await
                     {
                         Ok((bytes, _)) => {
-                            if ui::content(&s.editor).as_bytes() == bytes {
-                                s.editor.buffer().set_modified(false);
-                            }
-                            if let Some(name) = target.basename() {
-                                s.saved_name(&name.to_string_lossy());
-                            }
+                            let changed = ui::content(&s.editor).as_bytes() != bytes;
+                            s.saved_canvas(
+                                target.basename().as_deref(),
+                                String::from_utf8(bytes).expect("Canvas text is UTF-8"),
+                            );
+                            s.editor.buffer().set_modified(changed);
                             s.status(if s.dirty() {
                                 "Earlier version saved · unsaved edits"
                             } else {

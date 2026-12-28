@@ -4,6 +4,7 @@ mod agents;
 mod alerts;
 mod app_icon;
 mod board;
+mod bookmarks;
 mod changes;
 mod chat_memory;
 mod code_review;
@@ -107,6 +108,8 @@ enum Event {
     PreviewImage(String, std::sync::Arc<[u8]>),
     Board(board::Action),
     Jump,
+    Bookmarks(Option<bookmarks::Mark>),
+    OpenBookmark(u64, bookmarks::Key),
     Quote(String),
     SavedPrompts,
     Approvals,
@@ -252,6 +255,7 @@ enum Request {
     Pins(u64, u64),
     Locate(u64, String, u64, Option<String>),
     Visit(tasks::Lookup),
+    OpenBookmark(u64, u64, bookmarks::Key),
     Read(receipts::Mark),
     Manage(management::Request),
     Batch(management::batch::Request),
@@ -330,8 +334,13 @@ struct Conversation {
     changes: HashMap<String, Value>,
 }
 impl Conversation {
-    fn new(page: &ui::Page, tx: Sender, receipts: receipts::Receipts) -> Self {
-        let mut log = Transcript::new(page.transcript.clone());
+    fn new(
+        page: &ui::Page,
+        tx: Sender,
+        receipts: receipts::Receipts,
+        bookmarks: bookmarks::Index,
+    ) -> Self {
+        let mut log = Transcript::new(page.transcript.clone(), bookmarks);
         log.context(None, &tx);
         let path = String::new();
         Self {
@@ -384,6 +393,7 @@ struct Client {
     drafts: drafts::Drafts,
     recovery: drafts::Recovery,
     prompts: prompts::Library,
+    bookmarks: bookmarks::Index,
     export: export::State,
     sections: sections::State,
     batch: management::batch::State,
@@ -425,8 +435,15 @@ impl Client {
         ui.project(&path);
         let prefs = preferences::Preferences::load();
         ui.review.set_selected(u32::from(prefs.manual));
+        let bookmarks = bookmarks::Index::default();
         let mut c = Self {
-            active: Conversation::new(&ui.page, tx.for_page(1), Default::default()),
+            active: Conversation::new(
+                &ui.page,
+                tx.for_page(1),
+                Default::default(),
+                bookmarks.clone(),
+            ),
+            bookmarks,
             foreground: true,
             drafts: Default::default(),
             recovery: Default::default(),
@@ -806,11 +823,12 @@ impl Client {
                 self.ui.prompt.grab_focus();
                 self.ui.prompt.buffer().set_text("$");
             }
-            Command::Queue | Command::Tasks | Command::Jump => {
+            Command::Queue | Command::Tasks | Command::Jump | Command::Bookmarks => {
                 self.ui.prompt.buffer().set_text("");
                 match cmd {
                     Command::Queue => self.flow_action(flow::Action::Open),
                     Command::Jump => self.open_jump(),
+                    Command::Bookmarks => self.bookmark_panel(None),
                     _ => self.board_action(board::Action::Open),
                 }
             }
@@ -1395,6 +1413,8 @@ impl Client {
             }
             Event::Board(action) => self.board_action(action),
             Event::Jump => self.open_jump(),
+            Event::Bookmarks(mark) => self.bookmark_panel(mark),
+            Event::OpenBookmark(login, key) => self.open_bookmark(login, key),
             Event::Quote(text) if self.foreground => self.quote(&text),
             Event::PreviewImage(name, bytes) => {
                 if self.foreground {
@@ -1641,6 +1661,7 @@ impl Client {
                         | Command::Drafts
                         | Command::Files
                         | Command::Jump
+                        | Command::Bookmarks
                         | Command::Terminals
                         | Command::Shell
                         | Command::SkillList
@@ -1852,6 +1873,9 @@ impl Client {
                 return;
             }
             Request::Visit(lookup) => return self.visit_reply(lookup, v),
+            Request::OpenBookmark(login, epoch, key) => {
+                return self.bookmark_reply(*login, *epoch, key, v);
+            }
             Request::Locate(login, id, epoch, query) => {
                 if *login == self.login {
                     self.located(id, *epoch, &v["result"], query.as_deref());
@@ -1995,6 +2019,7 @@ impl Client {
             | Request::Export(_)
             | Request::Sections(_)
             | Request::Visit(_)
+            | Request::OpenBookmark(..)
             | Request::Locate(..)
             | Request::Suggest(..)
             | Request::HistorySearch(..)
@@ -2036,6 +2061,7 @@ impl Client {
                 self.identity = json!({"account":{"type":r["account"]["type"]},"userId":r["userId"],"workspaceRouting":{"chatgptAccountId":r["workspaceRouting"]["chatgptAccountId"]}});
                 self.load_recovery();
                 self.load_bookmark();
+                self.bookmarks.account(&self.identity);
                 self.active.receipts.alerts.account(r);
                 self.pin_account(r);
                 self.desktop_read();

@@ -1,5 +1,6 @@
 //! Separate GTK buffers keep edits, selections and undo histories local. Only
 //! the active document needs the editor, search bar and syntax timer.
+mod changes;
 mod lines;
 
 use super::{H, Pane, State, V, click, file_name, icon, ui};
@@ -47,6 +48,8 @@ fn step(current: usize, count: usize, previous: bool) -> usize {
 
 struct Document {
     buffer: gtk::TextBuffer,
+    baseline: RefCell<String>,
+    saved: Cell<bool>,
     name: RefCell<String>,
     cursor: Cell<(i32, i32)>,
     scroll: Cell<f64>,
@@ -63,6 +66,8 @@ pub(super) struct Documents {
     badge: gtk::Label,
     add: gtk::Button,
     lines: gtk::MenuButton,
+    changes: gtk::Button,
+    changes_window: glib::WeakRef<gtk::Window>,
     quitting: Cell<bool>,
 }
 
@@ -110,6 +115,8 @@ impl Documents {
             badge,
             add,
             lines: gtk::MenuButton::new(),
+            changes: gtk::Button::with_label("Changes"),
+            changes_window: glib::WeakRef::new(),
             quitting: Cell::new(false),
         }
     }
@@ -138,6 +145,7 @@ impl Documents {
             .collect()
     }
     pub fn sync(&self, buffer: &gtk::TextBuffer) {
+        self.changes.set_sensitive(buffer.is_modified());
         let docs = self.docs.borrow();
         self.button.set_visible(!docs.is_empty());
         if docs.is_empty() {
@@ -162,6 +170,7 @@ impl Documents {
 pub(super) fn connect(s: &Pane) {
     let list = &s.canvases;
     lines::connect(s);
+    changes::connect(s);
     click(s, &list.add, |s| {
         s.canvases.button.popdown();
         s.write_canvas("", "");
@@ -190,6 +199,9 @@ pub(super) fn connect(s: &Pane) {
             return pass;
         }
         match key {
+            gdk::Key::d if s.editor.is_editable() => {
+                changes::show(&s);
+            }
             gdk::Key::Page_Up | gdk::Key::Page_Down => {
                 let n = list.docs.borrow().len();
                 if n == 0 {
@@ -331,7 +343,8 @@ impl State {
         buffer.set_enable_undo(true);
         buffer.set_max_undo_levels(if text.len() > 128 * 1024 { 12 } else { 120 });
         buffer.begin_irreversible_action();
-        buffer.set_text(&text.replace('\0', "�"));
+        let initial = text.replace('\0', "�");
+        buffer.set_text(&initial);
         buffer.end_irreversible_action();
         buffer.set_modified(false);
         super::watch_buffer(self, &buffer);
@@ -345,6 +358,8 @@ impl State {
         });
         let doc = Rc::new(Document {
             buffer,
+            baseline: RefCell::new(initial),
+            saved: Cell::new(false),
             name: RefCell::new(name),
             cursor: Cell::new((0, 0)),
             scroll: Cell::new(0.0),
@@ -408,11 +423,16 @@ impl State {
         }
     }
 
-    pub(super) fn saved_name(&self, name: &str) {
+    pub(super) fn saved_canvas(&self, name: Option<&std::path::Path>, text: String) {
         if let Some(doc) = self.canvases.active(&self.editor.buffer()) {
-            doc.name.replace(name.into());
-            self.name.set_text(name);
-            self.name.set_tooltip_text(Some(name));
+            doc.baseline.replace(text);
+            doc.saved.set(true);
+            if let Some(name) = name {
+                let name = name.to_string_lossy();
+                doc.name.replace(name.to_string());
+                self.name.set_text(&name);
+                self.name.set_tooltip_text(Some(&name));
+            }
         }
     }
 

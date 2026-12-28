@@ -115,6 +115,8 @@
 .transcript .reply-actions button.code-action {padding:1px 5px;min-height:18px;color:#abcbab;}
 .transcript .reply-actions button.code-action label {font-size:12px;}
 .transcript .reply-actions button.code-action:hover {color:#86ee76;}
+.transcript .reply-actions button.bookmarked {color:#86ee76;}
+.transcript .jump-target {background-color:#0f4227; box-shadow:-4px 0 #86ee76;}
 
 /* Table rules show through the one-pixel gutters of the native grid. */
 .transcript .table-window {

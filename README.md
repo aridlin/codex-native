@@ -45,6 +45,7 @@ Click the green project strip before sending to work in a particular folder. Use
 | Mark, archive or restore several chats | F8 or `/manage` |
 | See progress for the current or most recent live turn | F4, the footer timer or `/progress` |
 | Manage queued follow-ups | Ctrl Shift Q or `/queue` |
+| Open a bookmarked Codex reply | F9 or `/bookmarks` |
 | Jump to one of your messages | Ctrl Shift N or `/jump` |
 | Quote selected message text or code in a draft | Ctrl R with text selected in the chat |
 | Choose a model and reasoning level | Ctrl Shift I or `/model` |
@@ -86,6 +87,7 @@ Click the green project strip before sending to work in a particular folder. Use
 | Toggle Markdown preview or switch a table to source | Ctrl M in Canvas, Markdown, CSV or TSV |
 | Switch Canvas documents | Ctrl Page Up or Ctrl Page Down with Preview focused |
 | Close one Canvas document | Ctrl W with Canvas focused |
+| Compare edits with the opened or last saved Canvas | Ctrl D in Canvas |
 | Find and replace in Canvas | Ctrl H |
 | Save a copy from Canvas | Ctrl S |
 | Interrupt the current turn | Stop |
@@ -201,7 +203,21 @@ You can return to a conversation while a sidebar filter hides it. Unsent drafts 
 
 This option starts off and requires a verified ChatGPT user and workspace. On a normal close the app saves one Codex thread ID, a hashed message reference and scroll measurements under `$XDG_STATE_HOME/codex-native/last-chat`. Turning the option off deletes that saved visit. Draft recovery is a separate choice. No messages, file paths or ChatGPT conversations go into the saved visit.
 
+### Bookmark a reply
+
+Click the bookmark icon below a Codex reply or plan. Edit the suggested label and press **Enter** to save. Press **F9** or type **/bookmarks** to search labels and loaded chat titles. Use **↑** and **↓** to select a result, then **Enter** to open the original reply. **Edit** lets you rename the bookmark or remove it without deleting the message.
+
+![A bookmarked reply highlighted after returning from another chat](screenshots/bookmark.png)
+
+Opening a bookmark does not send a prompt. The app looks up the original message by its identifiers, even when replies have identical text. It can load up to 15 additional pages of older turns while idle. For an older reply, load earlier messages and try again. Restore archived chats first.
+
+With a verified ChatGPT user and workspace, the app keeps up to 256 labels and local references in `$XDG_STATE_HOME/codex-native/bookmarks`. Check the suggested label before saving, since it can include text from the reply. Without a verified identity, bookmarks last for this window. This feature covers Codex conversations.
+
 ### Revisit alerts
+
+In **Settings → App**, pause notifications for 15 minutes or 1, 4 or 8 hours. Enable **Allow questions and requests during a pause** to let those alerts through, subject to your category, background and mute settings. The pause applies across local windows, survives a restart and ends at the displayed time or when you choose **Resume now**. New alerts still appear in Activity, unread chats stay orange and old alerts are never replayed.
+
+![Pausing notifications with an exception for questions and permission requests](screenshots/pause-alerts.png)
 
 To silence desktop banners from a single conversation, right-click its row or open **⋮ → Mute chat**. The crossed-out bell marks a muted chat. Choose **Unmute chat** to restore its banners. For the open conversation you can also press **F1** and type `mute`. Unread results still turn orange, and the requests remain in Activity.
 
@@ -327,6 +343,7 @@ Type `/` at the start of an idle Codex message. Filter by typing more letters. C
 | `/tasks` | View waiting, running and unread chats |
 | `/manage` | Select several chats to mark read or unread, archive or restore |
 | `/queue` | Pause, resume or rearrange this chat’s follow-ups |
+| `/bookmarks` | Find a saved Codex reply and open it in context |
 | `/jump` | Find one of your messages in the current transcript |
 | `/agents` | Check agents spawned directly by this chat and inspect their saved messages |
 | `/memory` | Show memory status or change whether this chat can contribute to memory |
@@ -434,6 +451,10 @@ Press **Ctrl Shift Y** to see profile memory status. **Show** requests the selec
 Press **Ctrl Shift H** or type **/changes** to inspect the Git working tree containing this chat’s folder. Filter by path or group and select a file to see its current patch. A file with both staged and unstaged edits appears twice. Press **F5** to refresh. The view covers the whole working tree, including changes made outside Codex. Use `/diff` for the latest recorded chat patch.
 
 ![Git changes in the current working tree](screenshots/changes.png)
+
+Choose **History** or press **Ctrl L** in Git changes to browse the latest 200 commits reachable from HEAD. Search subjects, authors, dates or hashes. Choose a commit and file to inspect its patch. **Copy hash** copies the full commit ID. **F5** reloads local history. Merge commits are compared with the first parent. A shallow checkout can lack the parent needed to show a patch.
+
+![Inspecting the selected commit and its files in local Git history](screenshots/git-history.png)
 
 Select an eligible file, choose **Stage** or **Unstage**, and review the confirmation. **Stage** replaces the staged version with the whole working file, including edits you previously left unstaged. **Unstage** removes all staged edits for that path. Unstaging a rename affects both paths. Working files and unrelated staged content stay in place. Staging leaves the branch history unchanged. If the branch, file or selected staging entry has changed, refresh and review it again.
 
@@ -608,6 +629,12 @@ Select **Preview Markdown** or press **Ctrl M** to see headings, emphasis, check
 
 Preview accepts up to 64 KiB, 128 blocks and 1,024 pipe characters per document. Larger documents stay editable as source.
 
+In an edited Canvas, choose **Changes** or press **Ctrl D** to compare your draft with the text you opened or last saved. **Ctrl F** searches the patch, **Alt ↑** and **Alt ↓** move between changes and **Copy diff** copies the comparison. **Esc** returns to the editor with the selection and undo history intact.
+
+![Reviewing two changed sections of a Canvas](screenshots/canvas-changes.png)
+
+Comparisons run locally in memory. Each version can have up to 100,000 lines. The patch can contain up to 50,000 lines or 2 MiB. The comparison may group repetitive lines.
+
 A window can hold up to eight canvases. New documents can have up to 1,048,576 characters. Opening one also checks that the combined contents fit within 4,194,304 characters.
 
 Press **Ctrl F** with focus in a text preview or Canvas, or select its search icon. Search is case-insensitive and independent of the conversation search. Enter or F3 moves forward, Shift Enter or Shift F3 moves back and Esc closes Find. This works with extracted office text too. Queries are limited to 512 characters. Canvas search supports up to 1,048,576 characters.
@@ -734,6 +761,8 @@ cargo clippy --locked --all-targets -- -D warnings
 ```
 
 ### Verification
+
+An isolated restart with the installed Codex app server, a local model and synthetic account metadata verified bookmark lookup by thread, turn and item. Tests also checked an unread result while viewing an older reply, separate workspaces, notification pauses and expiry, changes before and after a Canvas save, and Git history with root, merge and shallow commits.
 
 An isolated Codex app-server with a local model tested steering a background turn, queuing a follow-up and handling unconfirmed delivery. Additional checks covered a turn ending mid-edit, selection during a burst of alerts, multi-file attachment order, changed files and page excerpts from a 55-page PDF. The attachment tests compared the submitted text to the local extraction.
 

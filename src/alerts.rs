@@ -3,6 +3,7 @@
 mod banner;
 mod history;
 mod mute;
+mod snooze;
 use crate::{Client, Event, Sender, emit};
 use gtk::{gio, glib, prelude::*};
 use serde_json::{Value, json};
@@ -208,7 +209,9 @@ impl Alert {
     }
 
     fn enabled(self, prefs: &Value, visible: bool) -> bool {
-        prefs[self.message().0] != false && !(prefs["background"] == true && visible)
+        prefs[self.message().0] != false
+            && !(prefs["background"] == true && visible)
+            && !snooze::blocks(self, prefs, snooze::now())
     }
 }
 
@@ -360,9 +363,9 @@ fn read() -> Value {
         .filter(Value::is_object)
         .unwrap_or_else(|| json!({}))
 }
-fn save(key: &str, enabled: bool) -> Result<(), String> {
+fn save(key: &str, value: impl Into<Value>) -> Result<(), String> {
     let mut prefs = read();
-    prefs[key] = json!(enabled);
+    prefs[key] = value.into();
     let path = file();
     fs::DirBuilder::new()
         .recursive(true)
@@ -377,36 +380,55 @@ fn save(key: &str, enabled: bool) -> Result<(), String> {
     )
     .map_err(|e| e.to_string())
 }
+const HINT: &str = "Changes apply immediately. Message text stays private.";
+fn feedback(note: &gtk::Label, saved: bool) {
+    if saved {
+        note.set_text(HINT);
+        note.remove_css_class("error");
+    } else {
+        note.set_text("Could not save notification settings.");
+        note.add_css_class("error");
+    }
+}
 pub fn controls(body: &gtk::Box) {
     let title = crate::ui::label("DESKTOP NOTIFICATIONS", "section");
     title.set_margin_top(10);
     body.append(&title);
     let prefs = read();
-    let status = crate::ui::label(
-        "Changes apply immediately. Message text stays private.",
-        "minor",
-    );
-    for (key, name, default) in [
-        ("questions", "Questions", true),
-        ("approvals", "Permission requests", true),
-        ("results", "Completions, failures and chat limits", true),
-        (
-            "background",
-            "Only when this chat is in the background",
-            false,
-        ),
-    ] {
+    let status = crate::ui::label(HINT, "minor");
+    let add_toggle = |key: &'static str, name: &str, default| {
         let toggle = gtk::CheckButton::with_label(name);
         toggle.set_active(prefs[key].as_bool().unwrap_or(default));
         let note = status.clone();
+        let reverting = std::cell::Cell::new(false);
         toggle.connect_toggled(move |b| {
-            if save(key, b.is_active()).is_err() {
-                note.set_text("Could not save notification settings.");
-                note.add_css_class("error");
+            if reverting.get() {
+                return;
+            }
+            let saved = save(key, b.is_active()).is_ok();
+            feedback(&note, saved);
+            if !saved {
+                reverting.set(true);
+                b.set_active(!b.is_active());
+                reverting.set(false);
             }
         });
         body.append(&toggle);
-    }
+    };
+    add_toggle("questions", "Questions", true);
+    add_toggle("approvals", "Permission requests", true);
+    add_toggle("results", "Completions, failures and chat limits", true);
+    add_toggle(
+        "background",
+        "Only when this chat is in the background",
+        false,
+    );
+    snooze::controls(body, &status, &prefs);
+    add_toggle(
+        "allowRequests",
+        "Allow questions and requests during a pause",
+        false,
+    );
     body.append(&status);
 }
 #[cfg(test)]

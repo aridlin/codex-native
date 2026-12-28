@@ -31,7 +31,10 @@ impl Dialog {
         let next = icons::button("go-next-symbolic");
         next.set_tooltip_text(Some("Next hunk  ·  Alt →"));
         let number = ui::label("", "action");
-        let path = super::git::label(&s.path);
+        let Some(path) = s.path.as_deref() else {
+            return;
+        };
+        let path = super::git::label(path);
         let filename = ui::short(&path);
         filename.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
         filename.set_tooltip_text(Some(&path));

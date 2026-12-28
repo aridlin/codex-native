@@ -218,6 +218,11 @@ button.goal-card:hover,button.goal-card:focus-visible {background:#12432a; color
 .connection button:hover,.connection button:focus-visible {background:#ffa35d;color:#031c10;}
 .connection button label {font-size:13px;font-weight:700;}
 .task-footnote {background:#031c10; padding:2px 6px;}
+.bookmark-list list {background:#031c10;}
+.bookmark-list row {margin:0; padding:5px 1px; border-left:3px solid #216c41;}
+.bookmark-list row:selected {background:#155835; border-left-color:#86ee76;}
+.bookmark-list row:selected label, .bookmark-list row:selected .press-icon {color:#f4f1d9;}
+.bookmark-list row:selected label.minor {color:#abcbab; font-weight:400;}
 entry.task-search {border-bottom:1px solid #216c41; padding:3px 8px; background:#092c1a;}
 entry.task-search:focus-within {border-color:#86ee76;}
 button.task-filter {border:1px solid #216c41; color:#abcbab;}

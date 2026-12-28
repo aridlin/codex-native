@@ -262,16 +262,28 @@ impl Review {
         format!("{n} {noun}  ·  +{plus}  −{minus}")
     }
     pub fn widget(self) -> gtk::Box {
+        self.build_widget(false)
+    }
+
+    /// Canvas already displays its document name above the comparison.
+    pub(crate) fn canvas_widget(self) -> gtk::Box {
+        let single = self.files.len() == 1;
+        self.build_widget(single)
+    }
+
+    fn build_widget(self, single: bool) -> gtk::Box {
         let panel = gtk::Box::new(V, 6);
         panel.add_css_class("patch");
         panel.set_vexpand(true);
         let menu = selector(&self.files);
         let top = gtk::Box::new(H, 4);
         menu.set_hexpand(true);
-        top.append(&menu);
         let find = reader::button("edit-find-symbolic", "Find in file diff  ·  Ctrl F");
-        top.append(&find);
-        panel.append(&top);
+        if !single {
+            top.append(&menu);
+            top.append(&find);
+            panel.append(&top);
+        }
 
         let row = gtk::Box::new(H, 6);
         let status = ui::short("");
@@ -283,6 +295,9 @@ impl Review {
         let down = reader::button("go-down-symbolic", "Next hunk  ·  Alt ↓");
         for l in [&status, &plus, &minus] {
             row.append(l);
+        }
+        if single {
+            row.append(&find);
         }
         row.append(&up);
         row.append(&position);
@@ -339,6 +354,9 @@ impl Review {
         foot.append(&headers);
         let doc = Rc::new(self);
         for (caption, all) in [("Copy diff", false), ("Copy all", true)] {
+            if single && all {
+                continue;
+            }
             let button = gtk::Button::with_label(caption);
             button.set_tooltip_text(Some(if all {
                 "Copy the complete patch for all files"

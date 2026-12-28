@@ -1,6 +1,7 @@
 //! Window-local back and forward lists. Retain identifiers and a reading
 //! position only. Drafts and active tasks still use the ordinary page switch.
 mod bookmark;
+mod replies;
 use super::{Client, Hidden, Request, inbox};
 use crate::{
     Phase,
@@ -48,6 +49,7 @@ pub(super) struct Visits {
     back: Vec<Visit>,
     forward: Vec<Visit>,
     returning: Option<(Position, u8)>,
+    reply: Option<(String, u8)>,
     scroll: Option<Rc<()>>,
 }
 pub struct Lookup {
@@ -99,6 +101,7 @@ impl Visits {
     }
     pub(super) fn commit(&mut self, from: Visit, direction: Option<bool>, restore: bool) {
         self.returning = None;
+        self.reply = None;
         self.scroll = None;
         if let Some(back) = direction {
             if let Some(target) = self.pop(back, &from.chat) {
@@ -175,7 +178,7 @@ impl Client {
         };
         let Chat { web, id } = next.chat.clone();
         let Some(id) = id else {
-            return self.change_page(None, web, Some(back));
+            return self.change_page(None, web, Some(back), None);
         };
         let row = if web {
             self.inbox
@@ -200,7 +203,7 @@ impl Client {
                 })
         };
         if let Some(row) = row {
-            return self.change_page(Some(row), web, Some(back));
+            return self.change_page(Some(row), web, Some(back), None);
         }
         if web || !inbox::valid_id(&id) {
             self.tasks.visits.pop(back, &from);
@@ -261,7 +264,7 @@ impl Client {
         self.active
             .receipts
             .update(&lookup.id, &r["readStates"][&lookup.id]);
-        self.change_page(Some(row.clone()), false, Some(lookup.back));
+        self.change_page(Some(row.clone()), false, Some(lookup.back), None);
     }
     fn reading_position(&self) -> Option<Position> {
         if self.web.active
@@ -300,6 +303,7 @@ impl Client {
     }
     pub fn cancel_restore(&mut self) {
         self.tasks.visits.returning = None;
+        self.tasks.visits.reply = None;
         self.tasks.visits.scroll = None;
     }
     // Called after the saved turns have been rendered but before sending any
@@ -307,6 +311,9 @@ impl Client {
     pub fn restore_visit(&mut self) -> bool {
         if !self.foreground || self.active.phase != Phase::Idle {
             return false;
+        }
+        if self.restore_reply() {
+            return true;
         }
         let Some((pos, left)) = self.tasks.visits.returning.take() else {
             return false;

@@ -42,7 +42,7 @@ impl Navigator {
         self.marked.set(None);
     }
 
-    fn mark(&self, row: &gtk::Widget) {
+    pub(super) fn mark(&self, row: &gtk::Widget) {
         self.clear();
         self.marked.set(Some(row));
         row.add_css_class("jump-target");

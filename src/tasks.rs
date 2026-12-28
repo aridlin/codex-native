@@ -210,6 +210,7 @@ impl Client {
         self.stats.close();
         self.export.reset();
         self.prompts.reset();
+        self.bookmarks.reset();
         self.sections.reset();
         self.batch.reset();
         self.decisions.reset();
@@ -256,7 +257,12 @@ impl Client {
         self.tasks.next += 1;
         let tx = self.active.tx.for_page(self.tasks.next + 1);
         let page = ui::Page::new(&self.ui.window, &self.ui.account, &tx);
-        let task = Conversation::new(&page, tx, self.active.receipts.fork());
+        let task = Conversation::new(
+            &page,
+            tx,
+            self.active.receipts.fork(),
+            self.bookmarks.clone(),
+        );
         Hidden { task, page }
     }
     fn init_page(&mut self) {
@@ -501,9 +507,15 @@ impl Client {
     }
     pub fn navigate(&mut self, row: Option<Value>) {
         let web = row.as_ref().is_some_and(inbox::web);
-        self.change_page(row, web, None);
+        self.change_page(row, web, None, None);
     }
-    fn change_page(&mut self, row: Option<Value>, web: bool, direction: Option<bool>) {
+    fn change_page(
+        &mut self,
+        row: Option<Value>,
+        web: bool,
+        direction: Option<bool>,
+        bookmark: Option<String>,
+    ) {
         self.board.close();
         self.stats.close();
         if !self.can_navigate() {
@@ -527,8 +539,12 @@ impl Client {
             self.ui.set_expanded(false);
             self.ui.dismiss_drawer();
             self.ui.prompt.grab_focus();
-            self.active.receipts.revisit(web, id);
-            self.viewed();
+            if let Some(key) = bookmark {
+                self.start_bookmark(key)
+            } else {
+                self.active.receipts.revisit(web, id);
+                self.viewed();
+            }
             return;
         }
         let target = if web {
@@ -554,8 +570,12 @@ impl Client {
         if let Some(target) = target.and_then(|k| self.tasks.pages.remove(&k)) {
             self.enter_page(target, keep);
             self.ui.prompt.grab_focus();
-            self.active.receipts.revisit(web, id);
-            self.viewed();
+            if let Some(key) = bookmark {
+                self.start_bookmark(key)
+            } else {
+                self.active.receipts.revisit(web, id);
+                self.viewed();
+            }
         } else {
             if keep {
                 let blank = self.blank_page();
@@ -564,6 +584,9 @@ impl Client {
             }
             if let Some(row) = row {
                 self.load_row(row);
+                if let Some(key) = bookmark {
+                    self.start_bookmark(key)
+                }
             } else {
                 self.set_product(web);
                 self.drafts.clone().restore(self);

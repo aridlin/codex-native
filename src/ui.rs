@@ -377,6 +377,7 @@ impl Ui {
             ("Export chat to Markdown or PDF…", || Event::ShowExport),
             ("Chat files  ·  Ctrl Shift J", || Event::ChatFiles),
             ("Select chats…  ·  F8", crate::management::batch::open),
+            ("Bookmarks  ·  F9", || Event::Bookmarks(None)),
         ] {
             let b = gtk::Button::with_label(text);
             let pop = menu.downgrade();
@@ -631,7 +632,12 @@ impl Ui {
             }
             if matches!(
                 k,
-                gdk::Key::F1 | gdk::Key::F4 | gdk::Key::F6 | gdk::Key::F7 | gdk::Key::F8
+                gdk::Key::F1
+                    | gdk::Key::F4
+                    | gdk::Key::F6
+                    | gdk::Key::F7
+                    | gdk::Key::F8
+                    | gdk::Key::F9
             ) && !mods.intersects(
                 gdk::ModifierType::CONTROL_MASK
                     | gdk::ModifierType::ALT_MASK
@@ -639,7 +645,9 @@ impl Ui {
             ) {
                 emit(
                     &keys,
-                    if k == gdk::Key::F8 {
+                    if k == gdk::Key::F9 {
+                        Event::Bookmarks(None)
+                    } else if k == gdk::Key::F8 {
                         crate::management::batch::open()
                     } else if k == gdk::Key::F7 {
                         Event::Approvals

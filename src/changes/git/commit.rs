@@ -381,6 +381,55 @@ mod tests {
     }
 
     #[test]
+    fn history_reads_stored_trees_even_after_the_branch_moves() {
+        use super::super::history::recent;
+        let r = Repo::new();
+        let latest = || recent(&scan(&r.0).unwrap()).unwrap();
+        assert!(latest().is_empty());
+        r.run(&["commit", "-qm", "Write first note"]);
+        r.stage("memo", "two\n");
+        r.stage("other", "visible\n");
+        r.run(&["commit", "-qm", "Revise the note"]);
+        let previous = latest();
+        assert_eq!(previous.len(), 2);
+        r.run(&["commit", "-q", "--allow-empty", "-m", "New tip"]);
+        r.stage("memo", "three\n");
+        fs::write(r.0.join("memo"), "four\n").unwrap();
+        let index = fs::read(r.0.join(".git/index")).unwrap();
+        assert!(latest()[0].patch(&r.0).unwrap().is_none());
+        let (patch, info) = previous[0].patch(&r.0).unwrap().unwrap();
+        assert!(info.summary().starts_with("2 files"));
+        assert!(patch.contains("-one\n+two\n"));
+        assert!(!patch.contains("three") && !patch.contains("four"));
+        let (first, _) = previous[1].patch(&r.0).unwrap().unwrap();
+        assert!(first.contains("--- /dev/null\n") && first.contains("+one\n"));
+        assert_eq!(fs::read(r.0.join(".git/index")).unwrap(), index);
+        assert_eq!(fs::read(r.0.join("memo")).unwrap(), b"four\n");
+    }
+    #[test]
+    fn history_compares_merges_to_the_first_parent_and_excludes_shallow_roots() {
+        use super::super::history::recent;
+        let r = Repo::new();
+        r.run(&["commit", "-qm", "Start"]);
+        r.run(&["checkout", "-qb", "side"]);
+        r.stage("side-note", "side\n");
+        r.run(&["commit", "-qm", "Write on the side"]);
+        r.run(&["checkout", "-q", "topic"]);
+        r.stage("main-note", "main\n");
+        r.run(&["commit", "-qm", "On topic"]);
+        r.run(&["merge", "-qm", "Join", "side"]);
+        let commits = recent(&scan(&r.0).unwrap()).unwrap();
+        let top = &commits[0];
+        assert!(top.detail().contains("first parent"));
+        let (patch, _) = top.patch(&r.0).unwrap().unwrap();
+        assert!(patch.contains("+side\n") && !patch.contains("main-note"));
+        fs::write(r.0.join(".git/shallow"), format!("{}\n", top.id)).unwrap();
+        let shallow = recent(&scan(&r.0).unwrap()).unwrap();
+        assert_eq!(shallow.len(), 1);
+        assert!(shallow[0].patch(&r.0).err().unwrap().contains("shallow"));
+    }
+
+    #[test]
     fn commits_only_reviewed_index_and_leaves_working_files_in_place() {
         let r = Repo::new();
         let first = r.review();

@@ -1,6 +1,7 @@
 //! Current repository state, distinct from edits recorded in the chat.
 mod commit;
 mod git;
+mod history;
 mod hunks;
 use git::index::{Edit, Hunks};
 
@@ -65,7 +66,9 @@ impl Client {
         body.set_margin_bottom(12);
         window.set_child(Some(&body));
         let top = gtk::Box::new(H, 10);
-        top.append(&ui::label("GIT    /    CHANGES", "section"));
+        let heading = ui::label("GIT    /    CHANGES", "section");
+        top.append(&heading);
+        let history = history::Mode::new(heading);
         let branch = ui::short("Reading repository…");
         branch.add_css_class("title");
         let refresh = key("REFRESH", press::Style::Key);
@@ -77,6 +80,7 @@ impl Client {
         press::key(&stage, &action, press::Style::Key);
         stage.set_sensitive(false);
         top.append(&branch);
+        top.append(&history.switch);
         top.append(&commit);
         top.append(&stage);
         top.append(&refresh);
@@ -105,6 +109,10 @@ impl Client {
             let Some(value) = item.item().and_downcast::<glib::BoxedAnyObject>() else {
                 return;
             };
+            if let Ok(commit) = value.try_borrow::<git::history::Commit>() {
+                item.set_child(Some(&history::row(&commit)));
+                return;
+            }
             let entry = value.borrow::<git::Entry>();
             let row = gtk::Box::new(V, 1);
             row.set_margin_top(4);
@@ -159,6 +167,7 @@ impl Client {
         }
         bottom.append(&close);
         bottom.append(&status);
+        bottom.append(&history.copy);
         bottom.append(&hunks);
         bottom.append(&copy);
         bottom.append(&open);
@@ -166,6 +175,8 @@ impl Client {
 
         let dialog = Rc::new(Dialog {
             folder,
+            history,
+            selection: selection.clone(),
             commit,
             mode: self.ui.mode.downgrade(),
             message: gtk::TextBuffer::new(None),
@@ -187,6 +198,7 @@ impl Client {
         });
         let link = Rc::downgrade(&dialog);
         let weak = window.downgrade();
+        dialog.bind_history(&list);
         dialog.hunks.connect_clicked(move |_| {
             if let Some(d) = link.upgrade()
                 && let Some(w) = weak.upgrade()
@@ -239,15 +251,19 @@ impl Client {
         let link = Rc::downgrade(&dialog);
         dialog.filter.connect_activate(move |_| {
             if let Some(d) = link.upgrade() {
-                selection.set_selected(0);
-                d.inspect(0)
+                if d.history.active.get() {
+                    d.inspect(selection.selected());
+                } else {
+                    selection.set_selected(0);
+                    d.inspect(0)
+                }
             }
         });
         let link = Rc::downgrade(&dialog);
         dialog.copy.connect_clicked(move |b| {
             if let Some(d) = link.upgrade()
                 && let Some(s) = d.selected.borrow().as_ref()
-                && let Some(text) = s.path.to_str()
+                && let Some(text) = s.path.as_ref().and_then(|p| p.to_str())
             {
                 b.clipboard().set_text(text);
                 d.status.set_text("Copied relative path");
@@ -292,6 +308,12 @@ impl Client {
                     }
                 }
                 gdk::Key::F5 if d.refresh.is_sensitive() => d.reload(),
+                gdk::Key::l
+                    if state.contains(gdk::ModifierType::CONTROL_MASK)
+                        && d.refresh.is_sensitive() =>
+                {
+                    d.toggle_history()
+                }
                 gdk::Key::h
                     if state.contains(gdk::ModifierType::CONTROL_MASK) && d.hunks.is_visible() =>
                 {
@@ -324,6 +346,8 @@ fn key(text: &str, style: press::Style) -> gtk::Button {
 }
 struct Dialog {
     folder: PathBuf,
+    history: history::Mode,
+    selection: gtk::SingleSelection,
     commit: gtk::Button,
     mode: glib::WeakRef<gtk::DropDown>,
     message: gtk::TextBuffer,
@@ -344,7 +368,7 @@ struct Dialog {
     epoch: Cell<u64>,
 }
 struct Selection {
-    path: PathBuf,
+    path: Option<PathBuf>,
     raw: String,
     edit: Option<Edit>,
     hunks: Option<Hunks>,
@@ -357,6 +381,7 @@ impl Dialog {
     }
     fn clear(&self) {
         self.selected.take();
+        self.history.clear();
         self.action.set_text("STAGE");
         self.stage.set_sensitive(false);
         self.hunks.set_visible(false);
@@ -391,20 +416,36 @@ impl Dialog {
         self.branch.set_text("Reading repository…");
         self.branch.set_tooltip_text(None);
         self.count.set_text("");
-        self.note("Checking changes…");
+        let history = self.history.active.get();
+        self.note(if history {
+            "Reading commits…"
+        } else {
+            "Checking changes…"
+        });
         let folder = self.folder.clone();
         let link = Rc::downgrade(self);
         glib::MainContext::default().spawn_local(async move {
-            let result = gio::spawn_blocking(move || git::scan(&folder))
-                .await
-                .unwrap_or(Err("Unable to read Git changes."));
+            let result = gio::spawn_blocking(move || {
+                let snapshot = git::scan(&folder)?;
+                let commits = if history {
+                    git::history::recent(&snapshot)?
+                } else {
+                    Vec::new()
+                };
+                Ok((snapshot, commits))
+            })
+            .await
+            .unwrap_or(Err("Unable to read Git changes."));
             let Some(d) = link.upgrade().filter(|d| d.epoch.get() == n) else {
                 return;
             };
             d.refresh.set_sensitive(true);
             match result {
-                Ok(snapshot) => {
-                    d.commit_state(&snapshot);
+                Ok((snapshot, commits)) => {
+                    d.history.commits.replace(commits);
+                    if !history {
+                        d.commit_state(&snapshot);
+                    }
                     let root = git::label(&snapshot.root);
                     let base = root.rsplit('/').next().unwrap_or(&root);
                     d.branch
@@ -429,6 +470,10 @@ impl Dialog {
         let Some(data) = listing.as_ref() else { return };
         self.next();
         let needle = self.filter.text().trim().to_lowercase();
+        if self.history.active.get() {
+            self.filter_commits(&needle);
+            return;
+        }
         let matches: Vec<_> = data
             .entries
             .iter()
@@ -458,6 +503,12 @@ impl Dialog {
         let Some(value) = self.store.item(i).and_downcast::<glib::BoxedAnyObject>() else {
             return;
         };
+        if self.history.active.get() {
+            if let Ok(commit) = value.try_borrow::<git::history::Commit>() {
+                self.inspect_commit(commit.clone());
+            }
+            return;
+        }
         let entry = value.borrow::<git::Entry>().clone();
         let Some((root, branch, head)) = self
             .listing
@@ -520,7 +571,7 @@ impl Dialog {
                             "Stage just one hunk…  ·  Ctrl H"
                         }));
                     d.selected.replace(Some(Selection {
-                        path: entry.path,
+                        path: Some(entry.path),
                         raw,
                         edit: edit.ok(),
                         hunks,
@@ -609,7 +660,7 @@ impl Dialog {
     }
     fn apply(self: &Rc<Self>, hunk: Option<usize>) {
         let Some(Selection {
-            path,
+            path: Some(path),
             raw,
             edit: Some(edit),
             hunks,

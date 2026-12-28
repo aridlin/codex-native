@@ -531,6 +531,7 @@ type PendingImages = HashMap<u64, (glib::WeakRef<gtk::Box>, bool, artifacts::Slo
 
 #[derive(Clone, Default)]
 pub(super) struct Context {
+    pub bookmarks: crate::bookmarks::Index,
     pub cwd: Option<PathBuf>,
     pub tx: Option<Sender>,
     pub turn: String,

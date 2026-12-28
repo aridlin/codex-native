@@ -86,6 +86,29 @@ fn stamp<const N: usize>(rows: [&[u8; 14]; N]) -> Glyph {
 
 fn glyph(name: &str) -> Glyph {
     match name {
+        "bookmark" | "bookmark-filled" => {
+            let mut rows = stamp([
+                b"..##########..",
+                b"..##########..",
+                b"..##......##..",
+                b"..##......##..",
+                b"..##......##..",
+                b"..##......##..",
+                b"..##......##..",
+                b"..##......##..",
+                b"..##..##..##..",
+                b"..##.####.##..",
+                b"..####..####..",
+                b"..###....###..",
+                b"..##......##..",
+            ]);
+            if name == "bookmark-filled" {
+                for row in &mut rows[3..11] {
+                    *row |= 0b111111 << 5
+                }
+            }
+            rows
+        }
         "chat-muted" => stamp([
             b"##....##......",
             b"###..####.....",

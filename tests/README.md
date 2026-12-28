@@ -10,6 +10,7 @@ python3 -B tests/remote.py target/debug/codex-native
 python3 -B tests/select_chats.py target/debug/codex-native
 python3 -B tests/approvals.py target/debug/codex-native
 python3 -B tests/last_chat.py target/debug/codex-native
+python3 -B tests/bookmarks.py target/debug/codex-native
 ```
 
 Set `XVFB` to an executable path if Xvfb is outside `PATH`. If the system temporary directory forbids execution, set `TMPDIR` to a writable directory that permits it.
@@ -25,6 +26,10 @@ The test also checks orange unread markers through the outgoing read receipts. D
 ## Last chat
 
 `last_chat.py` prepares a saved reading position outside the first page of history. Startup must wait for Alt ← before requesting the thread. Returning to the earlier page keeps the new result unread. A second run with a different workspace verifies that the saved thread ID stays local. Neither run should resume the chat or send a prompt.
+
+## Bookmarks
+
+`bookmarks.py` opens F9 with five saved labels. It filters to two rows and uses the keyboard to choose the second. The target is on an older page outside Recent. A new result must stay unread. In a separate workspace the same keys must trigger no lookup. Neither run may start or resume a chat.
 
 ## Remote
 
