@@ -51,3 +51,13 @@
 .preview .file-list row:hover { background:#103922; }
 .preview .file-list row:selected { background:#15452b; border-left-color:#86ee76; }
 .preview .file-list .folder-row { color:#86ee76; font-weight:700; margin-right:6px; }
+.preview .pdf { background:#0b2d1d; border-left:3px solid #86ee76; padding:2px 3px; }
+.preview .pdf button.image-button { padding:2px 4px; }
+.preview .pdf entry { background:#031c10; border:1px solid #33724d; padding:1px 5px; font-size:13px; min-height:22px; }
+.preview .pdf entry:focus-within { border-color:#86ee76; }
+.preview .pdf label { color:#abcbab; font-size:13px; }
+.preview .pdf button.text-button { border:1px solid #33724d; padding:1px 5px; }
+.preview .pdf button.text-button label { color:#86ee76; font-weight:700; font-size:12px; }
+.preview .pdf button.text-button.active { background:#86ee76; }
+.preview .pdf button.text-button.active label { color:#031c10; }
+.preview .pdf button.text-button:hover, .preview .pdf button.text-button:focus-visible { border-color:#f4f1d9; }

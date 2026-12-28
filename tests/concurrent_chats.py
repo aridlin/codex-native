@@ -131,6 +131,11 @@ def backend():
                 complete(p["threadId"], p["turnId"], "interrupted")
             elif method == "turn/start":
                 if turn.startswith("snapshot"):
+                    send(method="item/completed", params=dict(
+                        threadId="branch", turnId=turn, item=dict(
+                            type="agentMessage", id="links", text=(
+                                "[Notes](notes.md) · [Local copy](notes.md) · "
+                                "[Online](https://example.invalid/report.pdf)"))))
                     for n in range(12):
                         output = "glacierlight\nAll checks passed." if n == 11 else "OK"
                         item = dict(type="commandExecution", id=f"check-{n}", status="completed",
@@ -281,6 +286,10 @@ def exercise(app, screen, home):
                 assert expect("skills/list", 2)["cwds"] == [str(home)]
             elif command == "sections":
                 assert expect("threadSection/list", 2)["cursor"] == "sections-next"
+            elif command == "artifacts":
+                type_text("notes")
+                assert len(seen("thread/turns/list")) == 2
+                assert not seen("thread/images/read")
             elif command == "export":
                 page = expect("thread/turns/list", 3)
                 assert page["threadId"] == "branch" and page["itemsView"] == "full"
@@ -332,6 +341,7 @@ def exercise(app, screen, home):
     dialog("apps", "Codex tools")
     dialog("plugins", "Codex tools")
     dialog("sections", "Codex sections")
+    dialog("artifacts", "Chat files")
     dialog("export", "Export Codex chat")
     assert not seen("thread/section/move") and not seen("plugin/install")
     dialog("terminals", "Background terminals")

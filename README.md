@@ -46,6 +46,7 @@ Click the green project strip before sending to work in a particular folder. Use
 | Toggle sidebar | Ctrl B |
 | Attach files | Ctrl O or the paperclip |
 | Browse the chat folder | Ctrl Shift E or `/files` |
+| Find and save files from messages | Ctrl Shift J or `/artifacts` |
 | Find a tool or mention an app | Ctrl Shift M |
 | Inspect background commands | Ctrl Shift T |
 | Mention a file or select a skill | Type `@` or `$` in the composer |
@@ -79,8 +80,8 @@ Start a task, press **Ctrl N**, and send another request while the first one run
 - **Steer** sends a change of direction to the running Codex turn. **Queue** saves a separate follow-up until that turn succeeds. Select the queued text to edit it, use the arrows to reorder it, or remove it. [**Steer now**](screenshots/steer.png) sends just the selected follow-up to the current turn and leaves your composer draft alone. If delivery is uncertain, check the chat before retrying. Stop, an unconfirmed steer, a failure or either usage limit pauses automatic sending. Use **Start** to resume. Queued work belongs to this window and disappears when you close it.
 - **Right-click** a Codex row or open its ⋮ menu to rename it, archive it, or copy its ID and available paths. Use the archive icon beside Recent to find and restore archived conversations. Finish active work and send or clear any draft before archiving.
 - **Branch into new chat** copies an idle Codex conversation through the server. Give the branch a name, then continue from its saved history. It opens read-only with Browser off. Branching sends no prompt and leaves drafts in the original chat. Both chats share the same folder and files.
-- **Orange rows** flag unread results. Bring the conversation into view and return to the latest message to clear the marker. When available, Codex supplies revisioned read state. A local marker for other completions contains no message text.
-- **Settings → App** controls notifications for questions, manual approvals, completed tasks, failures, disconnects during work and limits. Background-only mode still alerts you about other chats while this window has focus. Notifications omit prompts, commands and filenames. Click an alert to open its conversation, even if a search hides the row. This requires an open client and a Linux notification service that supports actions. Window focus also depends on the compositor.
+- [**Orange rows**](screenshots/unread.png) flag unread results. Bring the conversation into view and return to the latest message to clear the marker. When available, Codex supplies revisioned read state. A local marker for other completions contains no message text.
+- **Settings → App** controls notifications for questions, manual approvals, completed tasks, failures, disconnects during work and limits. Background-only mode still alerts you about other chats and about the current chat when a full-width preview covers it. A completed result stays unread until you can see the latest message. Notifications omit prompts, commands and filenames. Click an alert to open its conversation, even if a search hides the row. This requires an open client and a Linux notification service that supports actions. Window focus also depends on the compositor.
 
 ### Organize chats into sections
 
@@ -147,6 +148,7 @@ Type `/` at the start of an idle Codex message. Filter by typing more letters. C
 | `/status` | Inspect the folder, model, reasoning, permissions, token counts, account allowance and chat limits |
 | `/diff` | Open the most recent available patch in the loaded conversation |
 | `/files` | Browse the current chat folder |
+| `/artifacts` | Search file cards in loaded messages and save a copy |
 | `/drafts` | Open the list of unsent drafts |
 | `/sections` | Manage Codex chat sections or filter Recent |
 | `/export` | Preview a saved Codex conversation as Markdown |
@@ -251,11 +253,19 @@ Use the switch in [New chat](screenshots/chatgpt.png). The recent list combines 
 
 ## Files, media and Canvas
 
+Press **Ctrl Shift J**, type **/artifacts** or choose **Chat files** from the ••• menu beside Recent. This view collects the local file cards and embedded images in the loaded Codex messages, newest first. Filter by sender, images or audio and video. Search by name, caption or path. Enter opens the first result. Use the copy icon for the full local path or **Save as** for a new copy. Existing files are protected from replacement.
+
+![Chat files with a video, two images, an attachment and notes](screenshots/chat-files.png)
+
+The list is a snapshot. Reopen it after loading earlier messages or receiving another file. Local links point to the current file on disk. A moved or deleted file may be unavailable. Repeated paths appear once. The list retains up to 1,024 entries and 40 MiB of embedded image originals per chat. The saved image uses the original bytes even when the preview is smaller.
+
 Open **Ctrl Shift E** or **/files** to browse the current folder without leaving the conversation. Filter the list, show hidden files, open a subfolder, preview a file, copy its path or attach it to the draft. The browser is read-only. It scans up to 10,000 entries per directory and skips symbolic links, special files and filenames it cannot safely display. Choose a project or send the first message in **No project** to give the chat a folder.
 
 ![Workspace files and a draft with a selected skill](screenshots/files.png)
 
-Codex can display generated images, local image links, audio and video in the conversation. Play media with the inline controls. Remote media links do not trigger background downloads. A file link or **Ctrl P** opens a side preview. PDFs support page navigation. ODT, DOCX and supported office documents show extracted text, so layout can differ. The preview can take the full width on small screens.
+Codex can display generated images, local image links, audio and video in the conversation. Play media with the inline controls or click **Preview** on an audio or video card for a separate player. Remote media links do not trigger background downloads. A document link or **Ctrl P** opens a side preview. ODT, DOCX and supported office documents show extracted text, so layout can differ. The preview can take the full width on small screens.
+
+With the PDF pane focused, use **Page Up** and **Page Down**, **Home** and **End**, or **Ctrl L** to enter a page number. Press **+** or **−** to zoom, **0** to fit the page, **W** to fit the width or **R** to rotate clockwise. Drag to pan. Zoom and rotation carry over to the next page. Zoom enlarges the existing 1,440-pixel rendering, so fine print may soften at high magnification.
 
 Fenced code blocks offer copy and **Canvas** actions. Open a code block or start an empty local Canvas with **Ctrl Shift C**. Edit text with syntax highlighting, undo, redo and Save As. This editor does not run code or synchronize to hosted ChatGPT Canvas.
 
@@ -275,7 +285,7 @@ Markdown tables have selectable text, column alignment and local file links that
 
 | PDF preview | Editable Canvas |
 | --- | --- |
-| ![Two page document preview](screenshots/preview.png) | ![Rust in Canvas](screenshots/canvas.png) |
+| ![Page two of a six-page PDF with zoom and rotate controls](screenshots/preview.png) | ![Rust in Canvas](screenshots/canvas.png) |
 
 ![Generated artwork displayed inside a message](screenshots/image.png)
 
@@ -298,7 +308,9 @@ Type `$` or use `/skills` to see enabled skills from the Codex server. Selecting
 
 ![Skill suggestions above a draft with a file mention](screenshots/skills.png)
 
-Drop local files onto the composer, use the picker or paste. Click a chip to remove it. Attachments are sent with your message. You can select up to 16 files with 40 MiB of inline data in total.
+Drop local files onto the composer, use the picker or paste. Click an attachment's name to inspect what will be sent. Click **×** to remove it. If a local file changes, choose **Reload** and review the new contents or path before clicking **Use update**. Attachments are sent with your message. You can select up to 16 files with 40 MiB of inline data in total.
+
+![Inspecting a pasted image before sending the draft](screenshots/inspect.png)
 
 | Chip | What Codex receives |
 | --- | --- |
@@ -363,5 +375,7 @@ Code review checks used the installed backend, a temporary Git repository and a 
 Tests with the installed server covered branching before and after a turn, restoring an unsent first-turn edit, listing temporary MCP servers, inserting a tool name into a draft and stopping individual background commands. The server accepted and replayed structured app mentions. The populated Apps screenshot uses synthetic data. Live connector activation, a personal ChatGPT session, phone pairing, real purchases and performance benchmarks were outside these tests.
 
 The installed server stored and reordered synthetic chats in sections, returned filtered search results and kept the chats when a section was deleted. An export check saved 12 turns from two history pages. Another compared copied Markdown with a private file and checked that a sample command appeared only after opting in. A fixture plugin supplied a skill to the local model on Send. Canvas checks covered selection, case matching, replacement, undo and redo at 1120 × 700 and 850 × 565.
+
+An isolated notification service checked questions, approval requests and completed tasks with a full-width Canvas. Alerts opened the correct chat without answering a question or granting permission. Returning to the latest message cleared the orange row and sent a single read receipt. File checks covered original image bytes, private copies, attachment changes, video playback and a six-page PDF.
 
 This is an independent project. OpenAI does not publish or support this client.

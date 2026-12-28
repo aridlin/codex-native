@@ -12,6 +12,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("/review", "Ask Codex for a code review"),
     ("/diff", "Inspect the last patch"),
     ("/files", "Browse the chat folder"),
+    ("/artifacts", "Find and save files from this chat"),
     ("/drafts", "Return to an unsent message"),
     ("/export", "Save this Codex chat as Markdown"),
     ("/sections", "Organize and filter Codex chats"),

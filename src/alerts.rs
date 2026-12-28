@@ -102,6 +102,7 @@ impl Alert {
         };
         let visible = client.foreground
             && window.is_active()
+            && client.ui.panel.is_mapped()
             && client.web.active == web
             && current == Some(id);
         if !self.enabled(&read(), visible) {

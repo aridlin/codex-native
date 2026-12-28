@@ -1,6 +1,7 @@
 //! Draft-scoped attachments. Selected files travel with the submitted input.
 //! The app server accepts native images, but has no generic document upload
 //! input. Send small UTF-8 documents as data and label local-only paths.
+mod inspect;
 use crate::{Event, Sender, emit};
 use gtk::{gdk, gio, glib, prelude::*};
 use serde_json::{Value, json};
@@ -26,7 +27,7 @@ enum Payload {
     Text(String),
     Local,
 }
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 struct Version(u64, u64, u64, i64, i64, i64, i64);
 impl From<&fs::Metadata> for Version {
     fn from(m: &fs::Metadata) -> Self {
@@ -58,10 +59,12 @@ fn filename(path: &str) -> &str {
 impl File {
     fn load(path: PathBuf) -> Result<Self, String> {
         let path = fs::canonicalize(&path).map_err(|e| e.to_string())?;
-        if !path.is_file() {
-            return Err("Select a regular file".into());
-        }
-        let reader = fs::File::open(&path).map_err(|e| e.to_string())?;
+        Self::reload(&path)
+    }
+
+    // Only the original explicit picker/drop may resolve a symlink.
+    fn reload(path: &Path) -> Result<Self, String> {
+        let (path, reader) = crate::explorer::Selection::for_path(path)?.open()?;
         Self::read(path, reader)
     }
 
@@ -110,14 +113,18 @@ impl File {
         } else {
             (Payload::Local, 0)
         };
-        Ok(Self {
+        let file = Self {
             name,
             path: path.to_owned(),
             size,
             payload,
             version: Some(version),
             stale: false,
-        })
+        };
+        if !file.current() {
+            return Err("File changed while reading it.".into());
+        }
+        Ok(file)
     }
 
     fn from_texture(texture: gdk::Texture) -> Result<Self, String> {
@@ -289,6 +296,7 @@ struct Draft {
     button: gtk::Button,
     strip: gtk::ScrolledWindow,
     row: gtk::Box,
+    inspector: glib::WeakRef<gtk::Window>,
     files: RefCell<Vec<File>>,
     references: RefCell<Vec<crate::suggestions::Reference>>,
     error: RefCell<Option<String>>,
@@ -504,19 +512,38 @@ impl Draft {
     }
 
     fn chip(self: &Rc<Self>, label: &str, tip: &str, index: Option<usize>) {
-        let remove = gtk::Button::new();
-        remove.add_css_class("file-chip");
-        if index.is_none() {
-            remove.add_css_class("file-error");
-        }
-        let inner = gtk::Box::new(gtk::Orientation::Horizontal, 7);
+        let chip = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        chip.add_css_class("file-chip");
         let text = gtk::Label::new(Some(label));
         text.set_max_width_chars(if index.is_some() { 22 } else { 44 });
         text.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-        inner.append(&text);
-        inner.append(&crate::icons::icon("window-close-symbolic"));
-        remove.set_tooltip_text(Some(&format!("{tip}\nClick to remove")));
-        remove.set_child(Some(&inner));
+        if let Some(i) = index {
+            let inspect = gtk::Button::new();
+            inspect.set_child(Some(&text));
+            inspect.set_tooltip_text(Some(&format!("{tip}\nInspect attachment")));
+            let weak = Rc::downgrade(self);
+            inspect.connect_clicked(move |b| {
+                if b.is_mapped()
+                    && let Some(d) = weak.upgrade()
+                {
+                    d.inspect(i);
+                }
+            });
+            chip.append(&inspect);
+        } else {
+            chip.add_css_class("file-error");
+            text.set_margin_start(6);
+            text.set_tooltip_text(Some(tip));
+            chip.append(&text);
+        }
+        let remove = crate::icons::button("window-close-symbolic");
+        remove.add_css_class("file-remove");
+        let title = index.map_or_else(
+            || "Dismiss error".to_string(),
+            |_| format!("Remove {label}"),
+        );
+        remove.set_tooltip_text(Some(&title));
+        remove.update_property(&[gtk::accessible::Property::Label(&title)]);
         let weak = Rc::downgrade(self);
         let owner = self.epoch.get();
         remove.connect_clicked(move |_| {
@@ -537,10 +564,14 @@ impl Draft {
             }
             d.render();
         });
-        self.row.append(&remove);
+        chip.append(&remove);
+        self.row.append(&chip);
     }
 
     fn render(self: &Rc<Self>) {
+        if let Some(inspector) = self.inspector.upgrade() {
+            inspector.close();
+        }
         while let Some(w) = self.row.first_child() {
             self.row.remove(&w);
         }
@@ -551,7 +582,7 @@ impl Draft {
             if file.stale {
                 self.chip(
                     &format!("Changed · {}", file.name),
-                    "Remove and attach this file again",
+                    "Review the updated file or remove the attachment",
                     Some(i),
                 );
                 if let Some(chip) = self.row.last_child() {
@@ -617,6 +648,7 @@ impl Attachments {
             button: button.clone(),
             strip,
             row,
+            inspector: glib::WeakRef::new(),
             files: RefCell::default(),
             references: RefCell::default(),
             error: RefCell::default(),
@@ -627,6 +659,14 @@ impl Attachments {
             clipboard_signal: RefCell::default(),
             revision: Cell::new(0),
             enabled: Cell::new(true),
+        });
+        let weak = Rc::downgrade(&draft);
+        draft.strip.connect_unmap(move |_| {
+            if let Some(d) = weak.upgrade()
+                && let Some(w) = d.inspector.upgrade()
+            {
+                w.close();
+            }
         });
         let weak = Rc::downgrade(&draft);
         let clipboard = prompt.clipboard();

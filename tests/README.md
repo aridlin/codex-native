@@ -24,7 +24,7 @@ The test opens `/status` with and without a token snapshot and checks the dialog
 
 The branch also receives twelve synthetic command results. The test opens `/mcp`, `/apps` and `/terminals`, checks discovery and pagination, then verifies that browsing alone never invokes a tool, stops a command or sends a turn. It opens Find three times and checks for the green highlight in the rendered transcript on the second page of results. This catches a GTK layout issue where the match counter updated while the line itself remained clipped.
 
-The branch opens `/plugins`, `/sections` and `/export`. The test checks plugin discovery in the chat folder, the next page of sections, a full history request for the correct chat and no automatic plugin install or chat move.
+The branch opens `/plugins`, `/sections`, `/artifacts` and `/export`. The test checks plugin discovery in the chat folder, the next page of sections and a full history request for the correct export. Filtering chat files uses the loaded messages without fetching history again. These dialogs must never start a new turn, install a plugin or move a chat by themselves.
 
 The branch then runs a custom code review. The test checks that the dialog waits for confirmation, the custom target is sent inline, the client avoids unsupported steering and Stop interrupts the matching child even after an unrelated turn starts.
 

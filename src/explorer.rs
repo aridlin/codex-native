@@ -87,6 +87,16 @@ pub struct Selection {
     relative: PathBuf,
 }
 impl Selection {
+    /// Pin the existing parent of a single absolute file. Like a browser
+    /// selection, this rejects symlinks in every component and special files.
+    pub(crate) fn for_path(path: &Path) -> Result<Self, String> {
+        let parent = path.parent().ok_or(INVALID)?;
+        Ok(Self {
+            root: Root::new(parent.to_owned())?,
+            relative: path.file_name().ok_or(INVALID)?.into(),
+        })
+    }
+
     pub fn path(&self) -> PathBuf {
         self.root.path.join(&self.relative)
     }

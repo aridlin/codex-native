@@ -162,3 +162,11 @@ label.web-address {
     background: #082718;
     padding: 8px 11px;
 }
+
+.chat-files {margin:16px 18px;}
+.chat-files entry {padding:5px 11px;}
+.chat-files .file-rows {margin:6px 16px 8px 7px;}
+.chat-files .file-row {padding:3px 4px; border-bottom:1px solid #216c41;}
+.chat-files .file-row .press-icon {color:#86ee76;}
+.chat-files .file-row:hover {background:#0b321f;}
+.chat-files .file-row .action {font-size:12px;}

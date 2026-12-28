@@ -1,6 +1,7 @@
 mod inline;
 #[path = "media.rs"]
 mod media;
+pub(crate) use media::thumbnail;
 mod table;
 use crate::{
     Event, Sender, emit,
@@ -534,12 +535,15 @@ impl Transcript {
     pub fn image(&self, token: u64, result: &Value) {
         self.media.image(token, result);
     }
+    pub fn files(&self, window: &gtk::ApplicationWindow) {
+        self.media.files(window);
+    }
     pub fn attached(&self, paths: Vec<String>, pasted: Vec<String>) {
         self.media.attached(&self.rows, paths, pasted);
     }
     pub fn prepend(&mut self, turns: &[Value]) {
         let mut older = Self::page(gtk::Box::new(gtk::Orientation::Vertical, 0));
-        older.media = self.media.clone();
+        older.media = self.media.older();
         older.thread.clone_from(&self.thread);
         for turn in turns.iter().rev() {
             older.turn(string(&turn["id"]));

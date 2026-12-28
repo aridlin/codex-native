@@ -11,6 +11,9 @@ use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[path = "transcript/artifacts.rs"]
+mod artifacts;
+
 const MAX_BYTES: usize = 20 * 1024 * 1024;
 const MAX_ENCODED: usize = 4 * MAX_BYTES.div_ceil(3) + 96;
 
@@ -270,7 +273,7 @@ fn image_data(encoded: &str) -> Option<Vec<u8>> {
     (bytes.len() <= MAX_BYTES).then_some(bytes)
 }
 
-fn decode(data: &[u8], small: bool) -> Option<Pixels> {
+fn image_format(data: &[u8]) -> Option<&'static str> {
     // Whitelist raster decoders. SVG and arbitrary document loaders are excluded.
     let format = if data.starts_with(b"\x89PNG\r\n\x1a\n") {
         "png"
@@ -283,7 +286,11 @@ fn decode(data: &[u8], small: bool) -> Option<Pixels> {
     } else {
         return None;
     };
-    let loader = gtk::gdk_pixbuf::PixbufLoader::with_type(format).ok()?;
+    Some(format)
+}
+
+fn decode(data: &[u8], small: bool) -> Option<Pixels> {
+    let loader = gtk::gdk_pixbuf::PixbufLoader::with_type(image_format(data)?).ok()?;
     let rejected = Rc::new(Cell::new(false));
     let check = rejected.clone();
     loader.connect_size_prepared(move |loader, w, h| {
@@ -315,7 +322,26 @@ fn decode(data: &[u8], small: bool) -> Option<Pixels> {
     })
 }
 
-fn raster(holder: &gtk::Box, path: Option<PathBuf>, data: Option<String>, small: bool) {
+fn texture(p: Pixels) -> gdk::Texture {
+    let format = if p.alpha {
+        gdk::MemoryFormat::R8g8b8a8
+    } else {
+        gdk::MemoryFormat::R8g8b8
+    };
+    gdk::MemoryTexture::new(p.width, p.height, format, &p.bytes, p.stride).upcast()
+}
+
+pub(crate) fn thumbnail(data: &[u8]) -> Option<gdk::Texture> {
+    decode(data, true).map(texture)
+}
+
+fn raster(
+    holder: &gtk::Box,
+    path: Option<PathBuf>,
+    data: Option<String>,
+    small: bool,
+    slot: Option<artifacts::Slot>,
+) {
     let weak = holder.downgrade();
     glib::MainContext::default().spawn_local(async move {
         if weak.upgrade().is_none() {
@@ -337,10 +363,11 @@ fn raster(holder: &gtk::Box, path: Option<PathBuf>, data: Option<String>, small:
                     && bytes.len() <= MAX_BYTES
                     && let Some(pixels) = decode(&bytes, small)
                 {
-                    return Some(pixels);
+                    return Some((pixels, None));
                 }
             }
-            decode(&image_data(&data?)?, small)
+            let bytes = image_data(&data?)?;
+            Some((decode(&bytes, small)?, Some(bytes)))
         })
         .await
         .ok()
@@ -348,17 +375,15 @@ fn raster(holder: &gtk::Box, path: Option<PathBuf>, data: Option<String>, small:
         let Some(holder) = weak.upgrade() else {
             return;
         };
-        let Some(p) = pixels else {
+        let Some((p, original)) = pixels else {
             holder.append(&hint("Inline image unavailable"));
             return;
         };
-        let format = if p.alpha {
-            gdk::MemoryFormat::R8g8b8a8
-        } else {
-            gdk::MemoryFormat::R8g8b8
-        };
-        let texture = gdk::MemoryTexture::new(p.width, p.height, format, &p.bytes, p.stride);
-        let image = gtk::Picture::for_paintable(&texture);
+        if let (Some(slot), Some(bytes)) = (slot, original) {
+            slot.image(bytes);
+        }
+        let height = p.height;
+        let image = gtk::Picture::for_paintable(&texture(p));
         image.set_can_shrink(true);
         image.set_content_fit(gtk::ContentFit::Contain);
         image.set_halign(if small {
@@ -366,7 +391,7 @@ fn raster(holder: &gtk::Box, path: Option<PathBuf>, data: Option<String>, small:
         } else {
             gtk::Align::Start
         });
-        bounded_widget(&holder, &image, p.height.min(if small { 140 } else { 320 }));
+        bounded_widget(&holder, &image, height.min(if small { 140 } else { 320 }));
     });
 }
 
@@ -387,7 +412,25 @@ fn bounded_widget(holder: &gtk::Box, child: &impl IsA<gtk::Widget>, height: i32)
     holder.append(&frame);
 }
 
-fn player(holder: &gtk::Box, path: PathBuf, video: bool) {
+fn playback_window(parent: &gtk::Window, path: &Path) {
+    let video = kind(path) == Kind::Video;
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let window = gtk::Window::builder()
+        .title(name.as_ref())
+        .transient_for(parent)
+        .modal(true)
+        .destroy_with_parent(true)
+        .default_width(if video { 720 } else { 540 })
+        .default_height(if video { 450 } else { 80 })
+        .build();
+    artifacts::escape(&window);
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    window.set_child(Some(&content));
+    player(&content, path.to_owned(), video, true);
+    window.present();
+}
+
+fn player(holder: &gtk::Box, path: PathBuf, video: bool, expanded: bool) {
     let weak = holder.downgrade();
     glib::MainContext::default().spawn_local(async move {
         let file = gio::spawn_blocking(move || {
@@ -426,7 +469,12 @@ fn player(holder: &gtk::Box, path: PathBuf, video: bool) {
         if video {
             let video = gtk::Video::for_media_stream(Some(&stream));
             video.set_autoplay(false);
-            bounded_widget(&holder, &video, 252);
+            if expanded {
+                video.set_vexpand(true);
+                holder.append(&video);
+            } else {
+                bounded_widget(&holder, &video, 252);
+            }
         } else {
             let controls = gtk::MediaControls::new(Some(&stream));
             holder.append(&controls);
@@ -444,7 +492,7 @@ fn player(holder: &gtk::Box, path: PathBuf, video: bool) {
     });
 }
 
-type PendingImages = HashMap<u64, (glib::WeakRef<gtk::Box>, bool)>;
+type PendingImages = HashMap<u64, (glib::WeakRef<gtk::Box>, bool, artifacts::Slot)>;
 
 #[derive(Clone, Default)]
 pub(super) struct Context {
@@ -452,13 +500,25 @@ pub(super) struct Context {
     pub tx: Option<Sender>,
     pub turn: String,
     pending: Rc<RefCell<PendingImages>>,
+    files: artifacts::Files,
 }
 
 impl Context {
     pub fn clear(&mut self) {
+        self.files = Default::default();
         self.pending.borrow_mut().clear();
         self.turn.clear();
         self.cwd = None;
+    }
+    pub fn older(&self) -> Self {
+        Self {
+            files: self.files.older(),
+            ..self.clone()
+        }
+    }
+    pub fn files(&self, parent: &gtk::ApplicationWindow) {
+        self.files
+            .show(parent, self.tx.as_ref(), self.cwd.as_deref());
     }
     pub fn prose(&self, rows: &gtk::Box, text: &str) {
         let paragraph = |text: &str| {
@@ -502,6 +562,8 @@ impl Context {
             return;
         };
         let card = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        let slot = self.files.slot(small);
+        slot.path(&path, name);
         card.add_css_class("asset");
         if small {
             card.set_margin_start(52);
@@ -531,24 +593,32 @@ impl Context {
         line.append(&gtk::Label::new(Some("Preview  ›")));
         button.set_child(Some(&line));
         let target = path.clone();
-        button.connect_clicked(move |_| emit(&tx, Event::Preview(target.clone())));
+        button.connect_clicked(move |b| {
+            if matches!(kind(&target), Kind::Audio | Kind::Video)
+                && let Some(parent) = b.root().and_downcast::<gtk::Window>()
+            {
+                playback_window(&parent, &target);
+            } else {
+                emit(&tx, Event::Preview(target.clone()));
+            }
+        });
         card.append(&button);
         match kind(&path) {
-            Kind::Image => raster(&card, Some(path), fallback, small),
-            Kind::Audio => player(&card, path, false),
-            Kind::Video => player(&card, path, true),
+            Kind::Image => raster(&card, Some(path), fallback, small, Some(slot)),
+            Kind::Audio => player(&card, path, false, false),
+            Kind::Video => player(&card, path, true, false),
             Kind::File => {}
         }
         rows.append(&card);
     }
 
-    fn inline(&self, rows: &gtk::Box, encoded: &str, small: bool) {
+    fn inline(&self, rows: &gtk::Box, encoded: &str, small: bool, slot: artifacts::Slot) {
         if encoded.len() > MAX_ENCODED {
             rows.append(&hint("Image exceeds the inline preview limit"));
             return;
         }
         let box_ = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        raster(&box_, None, Some(encoded.to_owned()), small);
+        raster(&box_, None, Some(encoded.to_owned()), small, Some(slot));
         rows.append(&box_);
     }
     fn saved(&self, rows: &gtk::Box, id: &str, index: u32, small: bool) {
@@ -567,14 +637,14 @@ impl Context {
         rows.append(&holder);
         self.pending
             .borrow_mut()
-            .insert(token, (holder.downgrade(), small));
+            .insert(token, (holder.downgrade(), small, self.files.slot(small)));
         emit(
             tx,
             Event::ReadImage(self.turn.clone(), id.into(), index, token),
         );
     }
     pub fn image(&self, token: u64, result: &Value) {
-        let Some((weak, small)) = self.pending.borrow_mut().remove(&token) else {
+        let Some((weak, small, slot)) = self.pending.borrow_mut().remove(&token) else {
             return;
         };
         if let Some(holder) = weak.upgrade() {
@@ -586,7 +656,7 @@ impl Context {
                 .or_else(|| result["result"].as_str())
                 .filter(|s| !s.is_empty())
             {
-                self.inline(&holder, data, small);
+                self.inline(&holder, data, small, slot);
             } else {
                 holder.append(&hint("Stored image unavailable"));
             }
@@ -602,7 +672,7 @@ impl Context {
             }
         }
         for uri in pasted {
-            self.inline(rows, &uri, true);
+            self.inline(rows, &uri, true, self.files.slot(true));
         }
     }
     pub fn history(&self, rows: &gtk::Box, item: &Value) {
@@ -624,7 +694,7 @@ impl Context {
                 "image" => {
                     let url = string(&piece["url"]);
                     if url.starts_with("data:image/") {
-                        self.inline(rows, url, true);
+                        self.inline(rows, url, true, self.files.slot(true));
                     } else if piece["fileId"].is_string() || url.is_empty() {
                         self.saved(rows, string(&item["id"]), index, true);
                     }
@@ -663,7 +733,7 @@ impl Context {
             let fallback = (!data.is_empty() && data.len() <= MAX_ENCODED).then(|| data.to_owned());
             self.file(rows, cwd.join(path), "", false, fallback);
         } else if !data.is_empty() {
-            self.inline(rows, data, false);
+            self.inline(rows, data, false, self.files.slot(false));
         } else if item["status"] == "failed" {
             rows.append(&hint("Image generation failed"));
         } else {

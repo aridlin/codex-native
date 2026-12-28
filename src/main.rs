@@ -100,6 +100,7 @@ enum Event {
     Terminals(terminals::Action),
     Tools(tools::Action),
     ShowExport,
+    ChatFiles,
     Sections(sections::Action),
     Export(export::Action),
     AttachWorkspace(explorer::Selection),
@@ -651,6 +652,10 @@ impl Client {
                 self.ui.prompt.buffer().set_text("");
                 self.open_export();
             }
+            Command::Artifacts => {
+                self.ui.prompt.buffer().set_text("");
+                self.active.log.files(&self.ui.window);
+            }
             Command::Sections => {
                 self.ui.prompt.buffer().set_text("");
                 self.section_action(sections::Action::Open);
@@ -1163,6 +1168,14 @@ impl Client {
             Event::Terminals(action) => self.terminals_action(action),
             Event::Tools(action) => self.tools_action(action),
             Event::ShowExport => self.open_export(),
+            Event::ChatFiles if self.foreground => {
+                if self.web.active {
+                    self.ui
+                        .message("Open a Codex chat to browse its files.", false);
+                } else {
+                    self.active.log.files(&self.ui.window);
+                }
+            }
             Event::Sections(a) => self.section_action(a),
             Event::Export(action) => self.export_action(action),
             Event::CodeReview(action) => self.code_review_action(action),
@@ -1365,6 +1378,7 @@ impl Client {
                         | Command::Mcp
                         | Command::Plugins
                         | Command::Export
+                        | Command::Artifacts
                         | Command::Sections),
                     ) = commands::parse(&content(&self.ui.prompt))
                 {

@@ -344,6 +344,7 @@ impl Ui {
                 Event::Sections(crate::sections::Action::Open)
             }),
             ("Export Codex chat…", || Event::ShowExport),
+            ("Chat files  ·  Ctrl Shift J", || Event::ChatFiles),
         ] {
             let b = gtk::Button::with_label(text);
             let pop = menu.downgrade();
@@ -544,6 +545,9 @@ impl Ui {
                         Event::Cycle(mods.contains(gdk::ModifierType::SHIFT_MASK)),
                     ),
                     gdk::Key::p => emit(&keys, Event::ChoosePreview),
+                    gdk::Key::J if mods.contains(gdk::ModifierType::SHIFT_MASK) => {
+                        emit(&keys, Event::ChatFiles)
+                    }
                     gdk::Key::R if mods.contains(gdk::ModifierType::SHIFT_MASK) => {
                         emit(&keys, Event::CodeReview(crate::code_review::Action::Open))
                     }
@@ -873,6 +877,10 @@ impl Page {
         let flow = crate::flow::Controls::new(tx);
         col.append(&flow.strip);
         let follow = crate::scroll::Follow::mount(&history, &jump);
+        // A full-width preview hides the transcript without changing focus
+        // or the scroll position. Recheck unread results when it reappears.
+        let watch = tx.clone();
+        panel.connect_map(move |_| emit(&watch, Event::Viewed));
         let watch = tx.clone();
         jump.connect_visible_notify(move |b| {
             if !b.property::<bool>("visible") {

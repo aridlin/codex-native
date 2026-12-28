@@ -1,6 +1,7 @@
 //! Local read-only preview and a separate, unsaved text canvas. No document is
 //! executed. All converters consume an open file descriptor, never a shell or
 //! a filename interpreted as a command, URL, wildcard or archive destination.
+mod pdf;
 mod search;
 use crate::{explorer, patch, press, ui};
 use gtk::{
@@ -293,6 +294,7 @@ struct State {
     heading: gtk::Label,
     name: gtk::Label,
     info: gtk::Label,
+    status_row: gtk::Box,
     editor: gtk::TextView,
     search: search::Search,
     picture: gtk::Picture,
@@ -306,14 +308,11 @@ struct State {
     redo: gtk::Button,
     save: gtk::Button,
     copy: gtk::Button,
-    prev: gtk::Button,
-    next: gtk::Button,
-    number: gtk::Label,
+    pdf: pdf::Viewer,
     zoom: gtk::ToggleButton,
     edit: gtk::Button,
     external: gtk::Button,
     file: RefCell<Option<PathBuf>>,
-    page: Cell<u32>,
     epoch: Cell<u64>,
     review_id: Cell<u64>,
     prompting: Cell<bool>,
@@ -388,18 +387,17 @@ impl Preview {
         root.append(&scroll);
         let info = ui::short("");
         info.add_css_class("minor");
-        root.append(&info);
+        let line = gtk::Box::new(H, 4);
+        line.append(&info);
+        root.append(&line);
         let toolbar = gtk::Box::new(H, 4);
-        let prev = icon("go-previous-symbolic", "Previous page");
-        let next = icon("go-next-symbolic", "Next page");
-        let number = ui::label("", "minor");
+        let pdf = pdf::Viewer::new();
+        line.append(&pdf.pages);
+        toolbar.append(&pdf.tools);
         let zoom = gtk::ToggleButton::new();
         zoom.add_css_class("image-button");
         zoom.set_child(Some(&crate::icons::icon("zoom-in-symbolic")));
         zoom.set_tooltip_text(Some("Toggle full resolution"));
-        toolbar.append(&prev);
-        toolbar.append(&number);
-        toolbar.append(&next);
         toolbar.append(&zoom);
         let undo = icon("edit-undo-symbolic", "Undo · Ctrl Z");
         let redo = icon("edit-redo-symbolic", "Redo · Ctrl Shift Z");
@@ -423,6 +421,7 @@ impl Preview {
             heading,
             name,
             info,
+            status_row: line,
             editor,
             search,
             picture,
@@ -436,28 +435,24 @@ impl Preview {
             redo,
             save,
             copy,
-            prev,
-            next,
-            number,
+            pdf,
             zoom,
             edit,
             external,
             file: RefCell::default(),
-            page: Cell::new(1),
             epoch: Cell::new(0),
             review_id: Cell::new(0),
             prompting: Cell::new(false),
             saving: Cell::new(false),
         });
         search::connect(&s, window);
+        pdf::connect(&s);
         click(&s, &close, |s| {
             s.search.close();
             s.clear_browser();
             s.review_id.set(s.review_id.get().wrapping_add(1));
             s.root.set_visible(false);
         });
-        click(&s, &s.prev, |s| s.render(s.page.get().saturating_sub(1), 0));
-        click(&s, &s.next, |s| s.render(s.page.get() + 1, 0));
         click(&s, &s.undo, |s| s.editor.buffer().undo());
         click(&s, &s.redo, |s| s.editor.buffer().redo());
         click(&s, &s.copy, |s| {
@@ -596,7 +591,7 @@ impl Preview {
         self.0.guard(move |s| {
             s.clear_browser();
             s.file.replace(Some(path));
-            s.render(1, line);
+            s.render(None, line);
         });
     }
     pub fn canvas(&self, language: String, text: String) {
@@ -617,7 +612,7 @@ impl Preview {
                 };
                 if let Some(file) = choice {
                     s.file.replace(Some(file.path()));
-                    s.render(1, 0);
+                    s.render(None, 0);
                 } else {
                     s.folder();
                 }
@@ -664,7 +659,7 @@ impl Preview {
                     s.heading.set_text("CHANGES");
                     s.toolbar.set_visible(false);
                     s.scroll.set_visible(false);
-                    s.info.set_visible(false);
+                    s.status_row.set_visible(false);
                     s.review.append(&doc.widget());
                     s.review.set_visible(true);
                 }),
@@ -701,7 +696,7 @@ impl State {
         self.heading.set_text("FILES");
         self.toolbar.set_visible(false);
         self.scroll.set_visible(false);
-        self.info.set_visible(false);
+        self.status_row.set_visible(false);
     }
     fn status(&self, text: &str) {
         self.info.set_text(text);
@@ -764,7 +759,7 @@ impl State {
         self.review.set_visible(false);
         self.toolbar.set_visible(true);
         self.scroll.set_visible(true);
-        self.info.set_visible(true);
+        self.status_row.set_visible(true);
         self.root.set_visible(true);
         self.heading
             .set_text(if canvas { "CANVAS" } else { "PREVIEW" });
@@ -773,10 +768,10 @@ impl State {
         self.picture.set_paintable(gdk::Paintable::NONE);
         self.zoom.set_active(false);
         self.zoom.set_visible(false);
-        for b in [&self.prev, &self.next, &self.edit, &self.copy] {
+        self.pdf.clear();
+        for b in [&self.edit, &self.copy] {
             b.set_visible(false);
         }
-        self.number.set_visible(false);
         self.external.set_visible(!canvas);
         for b in [&self.undo, &self.redo, &self.save] {
             b.set_visible(canvas);
@@ -806,17 +801,27 @@ impl State {
         self.update_actions();
         self.editor.grab_focus();
     }
-    fn render(self: &Pane, page: u32, line: usize) {
+    fn render(self: &Pane, turn_page: Option<u32>, line: usize) {
         let Some(path) = self.file.borrow().clone() else {
             return;
         };
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let epoch = self.prepare(&name, false);
-        self.editor.grab_focus();
+        let page = turn_page.unwrap_or(1);
+        let epoch = if turn_page.is_some() {
+            if !self.pdf.request(page) {
+                return;
+            }
+            self.status(&format!("Loading page {page}…"));
+            self.epoch.set(self.epoch.get().wrapping_add(1));
+            self.epoch.get()
+        } else {
+            let epoch = self.prepare(&name, false);
+            self.editor.grab_focus();
+            epoch
+        };
         let selection = self.browser.borrow().as_ref().and_then(|b| b.selection());
         let scoped = selection.is_some();
         self.external.set_visible(!scoped);
-        self.page.set(page);
         self.name.set_tooltip_text(Some(&path.to_string_lossy()));
         let weak = Rc::downgrade(self);
         glib::MainContext::default().spawn_local(async move {
@@ -826,8 +831,17 @@ impl State {
             let Some(s) = weak.upgrade().filter(|s| s.epoch.get() == epoch) else {
                 return;
             };
+            if turn_page.is_some() {
+                s.pdf.pages.set_sensitive(true);
+            }
             match result {
                 Err(e) => s.status(&e),
+                Ok(Page::Picture(data, count)) if count > 0 => {
+                    if let Err(message) = pdf::show(&s, data, page, count) {
+                        s.status(message);
+                    }
+                }
+                Ok(_) if turn_page.is_some() => s.status("The PDF changed. Reopen the file."),
                 Ok(Page::Text(text, meta)) => {
                     s.set_text(&text);
                     if line == 0 {
@@ -840,27 +854,15 @@ impl State {
                     s.copy.set_visible(true);
                     s.edit.set_visible(!scoped);
                 }
-                Ok(Page::Picture(data, count)) => {
+                Ok(Page::Picture(data, _)) => {
                     match gdk::Texture::from_bytes(&glib::Bytes::from_owned(data)) {
                         Ok(image) => {
                             s.picture.set_paintable(Some(&image));
                             s.scroll.set_child(Some(&s.picture));
                             s.zoom.set_visible(true);
-                            s.status(if count > 0 {
-                                "PDF · select + to magnify"
-                            } else {
-                                "Image · select + to magnify"
-                            });
+                            s.status("Image · select + to magnify");
                         }
                         Err(_) => s.status("Could not display this image."),
-                    }
-                    if count > 0 {
-                        s.prev.set_visible(true);
-                        s.next.set_visible(true);
-                        s.number.set_visible(true);
-                        s.prev.set_sensitive(page > 1);
-                        s.next.set_sensitive(page < count);
-                        s.number.set_text(&format!("{page} / {count}"));
                     }
                 }
             }
