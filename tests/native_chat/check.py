@@ -15,7 +15,7 @@ from Xlib.ext import xtest
 
 from provider import serve
 
-PLAN_CASES = {"plan", "stop-plan", "nonce", "audience", "expired", "issuer", "signature", "permission"}
+PLAN_CASES = {"save-plan", "resume-plan", "plan", "stop-plan", "nonce", "audience", "expired", "issuer", "signature", "permission"}
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from reconnect import isolated_screen, process, wait
@@ -168,11 +168,44 @@ def exercise(app, screen, home, service, stop):
             click(657, 318)
             dialog = wait(lambda: window(True), "plan consent")
             size = dialog.get_geometry()
+            if stop == "save-plan":
+                click(29, 218, dialog)
             click(size.width - 85, size.height - 35, dialog)
 
         sign_in()
+        def files():
+            return list((home / "STATE_HOME/codex-native/chat-plan").glob("*/*.json"))
+
+        if stop == "resume-plan":
+            until("models", 2)
+            assert not window(True) and service.events.count("partial spring") == 1
+            focus(main)
+            key("b", ctrl)
+            click(86, 212)
+            time.sleep(0.6)
+            expect_text(72, 188, service.cases["spring"][2], copy_button=True)
+            click(106, 528)
+            type_text(service.cases["alpha"][0])
+            expect_text(106, 528, service.cases["alpha"][0])
+            key("Return")
+            until("partial alpha")
+            service.gate("alpha").set()
+            until("final alpha")
+            assert len(files()) == 1 and service.cases["alpha"][2] in files()[0].read_text()
+            time.sleep(8.5)
+            click(106, 528)
+            type_text("keep this draft")
+            click(656, 68)
+            dialog = wait(lambda: window(True), "delete confirmation")
+            size = dialog.get_geometry()
+            click(3 * size.width // 4, size.height - 20, dialog)
+            time.sleep(0.6)
+            assert not files()
+            expect_text(112, 362, "keep this draft")
+            assert not service.failures and len(service.history) == 4
+            return
         until("keys")
-        if stop not in {"plan", "stop-plan"}:
+        if stop not in {"plan", "stop-plan", "save-plan"}:
             time.sleep(0.7)
             assert service.events == ["authorize", "token", "keys"] and not service.failures
             return
@@ -185,10 +218,19 @@ def exercise(app, screen, home, service, stop):
         key("Return")
         until("partial spring")
         expect_text(60, 157, service.cases["spring"][1])
+        assert not files()
         if stop == "stop-plan":
             click(775, 518)
         service.gate("spring").set()
         until("final spring")
+        if stop == "save-plan":
+            wait(lambda: len(files()) == 1, "one saved conversation", 4)
+            assert files()[0].stat().st_mode & 0o077 == 0
+            raw = files()[0].read_text()
+            assert "Willows thrive" in raw and "which trees" in raw
+            assert all(v not in raw for v in ("replacement", "test-renew", "synthetic-person", "renewed", "issued_fixture_1"))
+            return
+        assert not files()
         if stop == "stop-plan":
             expect_text(115, 361, service.cases["spring"][0])
             click(797, 318)
@@ -196,6 +238,7 @@ def exercise(app, screen, home, service, stop):
             time.sleep(8.5)
             click(110, 514)
             type_text(service.cases["alpha"][0])
+            expect_text(106, 528, service.cases["alpha"][0])
             key("Return")
             until("partial alpha")
             service.gate("alpha").set()
@@ -282,8 +325,10 @@ def run(stop):
             from plan_provider import serve as provider
         with isolated_screen(home) as (screen, env), provider() as service:
             install_standins(home, env)
-            with process(["/fixture/app"], env=env, cwd=home) as app:
-                exercise(app, screen, home, service, stop)
+            scenarios = ("save-plan", "resume-plan") if stop == "save-plan" else (stop,)
+            for scenario in scenarios:
+                with process(["/fixture/app"], env=env, cwd=home) as app:
+                    exercise(app, screen, home, service, scenario)
         print("PASS", stop or "login, stream, refresh, offline")
 
 
@@ -298,7 +343,7 @@ if __name__ == "__main__":
     watcher.start()
     try:
         for case in sys.argv[1:] or ["full", "spring", "alpha"]:
-            assert case in PLAN_CASES | {"full", "spring", "alpha"}
+            assert case != "resume-plan" and case in PLAN_CASES | {"full", "spring", "alpha"}
             run(None if case == "full" else case)
     finally:
         done.set()

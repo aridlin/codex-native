@@ -33,6 +33,7 @@ pub enum Input {
     Switch(bool),
     Native(Box<native::Reply>),
     Plan,
+    DeleteLocal,
     Connect,
     Refresh,
     Window,

@@ -101,7 +101,7 @@ class Fixture:
                 self.key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
             self.note('token')
             return reply(dict(access_token='short', id_token=jwt, scope=self.q['scope'], expires_in=2, refresh_token='test-renew', token_type='Bearer'))
-        assert self.scenario in ('plan', 'stop-plan')
+        assert self.scenario in ('plan', 'stop-plan', 'save-plan', 'resume-plan')
         assert req.headers['Authorization'] == 'Bearer renewed'
         if path.path == '/v1/models':
             self.note('models')

@@ -495,6 +495,11 @@ impl Client {
                         c.ui.recall.reset();
                         c.web.window_end = None;
                         c.web_render(false);
+                        if c.native.using_plan()
+                            && c.web.id.as_ref().is_some_and(|id| id.starts_with("plan-"))
+                        {
+                            c.native_open();
+                        }
                     }
                     c.web_sync();
                 }

@@ -19,6 +19,8 @@ struct Registry {
 struct Binding {
     client: String,
     subject: Option<String>,
+    #[serde(default)]
+    save: bool,
 }
 impl Registry {
     fn edit<T>(f: impl FnOnce(&mut Self) -> Result<T, Error>) -> Result<T, Error> {
@@ -50,6 +52,7 @@ impl Registry {
                 self.accounts.push(Binding {
                     client: client.into(),
                     subject: None,
+                    save: false,
                 });
                 self.accounts.len() - 1
             });
@@ -71,10 +74,18 @@ pub struct Direct {
     pub transport: Arc<Plan>,
     pub index: usize,
     pub parents: HashMap<String, String>,
+    pub models: HashMap<String, String>,
+    pub latest_model: Option<String>,
+    pub(super) loaded: history::Loaded,
 }
 impl Account {
     pub fn using_plan(&self) -> bool {
         self.direct.is_some()
+    }
+    pub fn saving_history(&self) -> bool {
+        self.direct
+            .as_ref()
+            .is_some_and(|d| d.loaded.storage.is_some())
     }
     pub fn uses_native(&self) -> bool {
         registered() || self.using_plan() || self.signing_in()
@@ -100,7 +111,7 @@ impl Client {
                 r.host.clone(),
                 r.accounts
                     .iter()
-                    .map(|a| a.client.clone())
+                    .map(|a| (a.client.clone(), a.save))
                     .collect::<Vec<_>>(),
             ))
         }) else {
@@ -127,7 +138,7 @@ impl Client {
         let heading = crate::ui::label("CHATGPT PLAN    /    LOCAL CHAT", "section");
         pane.append(&heading);
         let text = crate::ui::label(
-            "Sign in at auth.openai.com, then close the browser. OpenAI receives the text in this local chat. Usage counts toward your ChatGPT plan and may use credits.\n\nChats stay in memory until you disconnect or quit. Personal history stays separate. Connecting clears offline copies. Draft autosave still applies.",
+            "Sign in at auth.openai.com, then close the browser. OpenAI receives the text in this local chat. Usage counts toward your ChatGPT plan and may use credits.\n\nPersonal history stays separate. Connecting clears offline copies. Draft autosave still applies.",
             "",
         );
         text.set_wrap(true);
@@ -141,6 +152,29 @@ impl Client {
             gtk::DropDown::from_strings(&names.iter().map(String::as_str).collect::<Vec<_>>());
         picker.set_visible(!accounts.is_empty());
         pane.append(&picker);
+        let save = gtk::CheckButton::with_label("Save local chats on this computer");
+        let choices = accounts.iter().map(|a| a.1).collect::<Vec<_>>();
+        save.set_active(choices.first().copied().unwrap_or(false));
+        let weak = save.downgrade();
+        picker.connect_selected_notify(move |picker| {
+            if let Some(button) = weak.upgrade() {
+                button.set_active(
+                    choices
+                        .get(picker.selected() as usize)
+                        .copied()
+                        .unwrap_or(false),
+                );
+            }
+        });
+        pane.append(&save);
+        let note = crate::ui::label(
+            "Save completed messages as private, unencrypted files. Sign in here again to restore them. Off keeps this session in memory and leaves saved chats untouched.",
+            "minor",
+        );
+        note.set_wrap(true);
+        note.set_max_width_chars(47);
+        note.add_css_class("plan-storage-note");
+        pane.append(&note);
         let actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let cancel = gtk::Button::new();
         press::key(&cancel, &crate::ui::label("Cancel", "action"), Style::Key);
@@ -172,13 +206,16 @@ impl Client {
                     epoch,
                     serial,
                     host.clone(),
-                    accounts.get(picker.selected() as usize).cloned(),
+                    accounts
+                        .get(picker.selected() as usize)
+                        .map(|a| a.0.clone()),
+                    save.is_active(),
                 ),
             )
         });
         dialog.present();
     }
-    pub(super) fn start_plan(&mut self, host: String, client: Option<String>) {
+    pub(super) fn start_plan(&mut self, host: String, client: Option<String>, save: bool) {
         if !self.plan_available() {
             return;
         }
@@ -203,20 +240,47 @@ impl Client {
         std::thread::spawn(move || {
             let pending = || active.load(Ordering::Acquire) && !tx.is_closed();
             let mut index = 0;
+            let mut scope = None;
             let result = login
                 .finish(pending, |id, sub| {
                     index = Registry::edit(|r| {
                         if r.host != host {
                             return Err(Error::Login);
                         }
-                        r.bind(id, sub)
+                        let idx = r.bind(id, sub)?;
+                        if let Some(sub) = sub {
+                            scope = Some(history::scope(&host, id, sub));
+                        }
+                        Ok(idx)
                     })?;
                     Ok(())
                 })
-                .map(|transport| Direct {
-                    transport: Arc::new(transport),
-                    index,
-                    parents: HashMap::new(),
+                .and_then(|transport| {
+                    let scope = scope.ok_or(Error::Login)?;
+                    if !pending() {
+                        return Err(Error::Cancelled);
+                    }
+                    Registry::edit(|r| {
+                        let binding = r.accounts.get_mut(index - 1).ok_or(Error::Login)?;
+                        if r.host != host {
+                            return Err(Error::Login);
+                        }
+                        binding.save = save;
+                        Ok(())
+                    })?;
+                    let loaded = if save {
+                        history::Loaded::open(&scope)
+                    } else {
+                        history::Loaded::temporary()
+                    };
+                    Ok(Direct {
+                        transport: Arc::new(transport),
+                        index,
+                        loaded,
+                        latest_model: None,
+                        models: HashMap::new(),
+                        parents: HashMap::new(),
+                    })
                 });
             if pending() {
                 deliver(&tx, Reply::Plan(epoch, result))
@@ -228,10 +292,33 @@ impl Client {
         self.web.pending = None;
         self.tasks.sync_chat_controls = true;
         match result {
-            Ok(session) => {
+            Ok(mut session) => {
                 self.clear_chat_copies();
+                let count = session.loaded.chats.len();
+                let warning = session.loaded.warning;
+                session.latest_model = session.loaded.chats.first().map(|c| c.model.clone());
+                for chat in session.loaded.chats.drain(..) {
+                    session.parents.insert(chat.id.clone(), chat.parent.clone());
+                    session.models.insert(chat.id.clone(), chat.model.clone());
+                    self.inbox.live.insert(chat.id.clone(), chat.row());
+                }
+                self.ui.history_search.local_changed();
                 self.native.direct = Some(session);
-                self.ui.message("Connected · You can close the browser. Local chats last until disconnect or quit.",false);
+                if let Some(note) = warning {
+                    self.ui.message(note, true)
+                } else if self.native.saving_history() {
+                    self.ui.message(
+                        &format!(
+                            "Connected · {count} local chats restored. You can close the browser."
+                        ),
+                        false,
+                    );
+                } else {
+                    self.ui.message(
+                        "Connected · Temporary chats. You can close the browser.",
+                        false,
+                    );
+                }
                 if Registry::edit(|r| Ok(!std::mem::replace(&mut r.welcomed, true))).unwrap_or(true)
                 {
                     gtk::AlertDialog::builder().message("You’re using your ChatGPT plan").detail("Manage plan usage and credit limits in ChatGPT settings. Only text in the current local chat is sent.").buttons(["Got it"]).build().show(Some(&self.ui.window));
@@ -256,7 +343,7 @@ impl Client {
                 .map(|(_, n)| n.as_str())
                 .collect::<Vec<_>>();
             picker.set_model(Some(&gtk::StringList::new(&names)));
-            picker.set_selected(0);
+            self.select_plan_model();
         }
         picker.set_tooltip_text(Some(&format!(
             "ChatGPT registration {} · Model for this local chat",
@@ -264,6 +351,78 @@ impl Client {
         )));
         picker.set_sensitive(self.web.pending.is_none());
         picker.set_visible(true);
+    }
+    pub(super) fn select_plan_model(&self) {
+        let Some(plan) = &self.native.direct else {
+            return;
+        };
+        let model = self
+            .web
+            .id
+            .as_ref()
+            .and_then(|id| plan.models.get(id))
+            .or(plan.latest_model.as_ref());
+        let index = model.and_then(|m| plan.transport.models().iter().position(|(id, _)| id == m));
+        self.ui.plan_model.set_selected(index.unwrap_or(0) as u32);
+    }
+    pub fn ask_remove_local(&self) {
+        if self.native.sending() || self.web.pending.is_some() {
+            return;
+        }
+        let (Some(d), Some(id)) = (&self.native.direct, self.web.id.clone()) else {
+            return;
+        };
+        let Some(parent) = d.parents.get(&id).cloned() else {
+            return;
+        };
+        let tx = self.active.tx.clone();
+        let epoch = self.native.epoch;
+        let dialog=gtk::AlertDialog::builder()
+            .message("Delete this local chat?")
+            .detail("Remove the conversation from Recent and this registration’s local history. Your unsent draft stays in the composer. This can’t be undone.")
+            .buttons(["Cancel","Delete"]).cancel_button(0).default_button(0).build();
+        dialog.choose(Some(&self.ui.window), gio::Cancellable::NONE, move |r| {
+            if matches!(r, Ok(1)) {
+                deliver(&tx, Reply::RemoveLocal(epoch, id, parent))
+            }
+        });
+    }
+    pub(super) fn remove_local(&mut self, id: &str, parent: &str) {
+        if self.native.sending() || self.web.pending.is_some() || self.web.id.as_deref() != Some(id)
+        {
+            return;
+        }
+        let Some(d) = self.native.direct.as_mut() else {
+            return;
+        };
+        if d.parents.get(id).is_none_or(|p| p != parent) {
+            return;
+        }
+        if d.loaded
+            .storage
+            .as_mut()
+            .is_some_and(|s| s.remove(id).is_none())
+        {
+            self.ui.message(
+                "Could not verify or remove the saved copy. Chat kept.",
+                true,
+            );
+            return;
+        }
+        d.parents.remove(id);
+        d.models.remove(id);
+        self.active.receipts.alerts.forget_web(id);
+        self.inbox.live.remove(id);
+        self.ui.history_search.local_changed();
+        self.web.clear();
+        self.ui.recall.reset();
+        self.active.log.reset();
+        self.ui.title.set_text("New chat");
+        self.ui.set_expanded(false);
+        self.ui.show_chat(false);
+        self.render_list();
+        self.ui.message("Deleted local chat.", false);
+        self.ui.prompt.grab_focus();
     }
     pub(super) fn plan_history(&self, id: &str) -> Option<Vec<Message>> {
         let parent = self.native.direct.as_ref()?.parents.get(id)?;

@@ -654,11 +654,19 @@ From **New chat → ChatGPT → Use plan**, choose **Continue with ChatGPT**. Re
 
 This experimental mode uses [Sign in with ChatGPT for open-source clients](https://developers.openai.com/siwc/token-sharing-open-source/sign-in). An eligible account and permission to use your plan are required. Requests may count against your plan or use credits. Review [Manage usage](https://chatgpt.com/settings/usage) before sending. The Codex task budget controls do not apply here.
 
+- **Save local chats on this computer** is off by default. Turn it on at sign-in to keep completed turns. On your next launch, use the same registration with saving enabled. Open a chat in Recent to continue it. The client restores the model used for the last completed turn when that model is available. Signing in or opening a saved chat does not submit its text.
 - Each request includes the text of earlier turns in this local chat. OpenAI receives a [streaming Responses request](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference) with `store: false`. There are no tools or attachments in this mode.
-- Chats appear in Recent during this session. They do not sync with the ChatGPT website or mobile app. [The authorization does not grant access to personal conversations.](https://developers.openai.com/cookbook/articles/sign-in-with-chatgpt) Use **Website** for those.
+- Chats appear in Recent alongside your other conversations. They do not sync with the ChatGPT website or mobile app. [The authorization does not grant access to personal conversations.](https://developers.openai.com/cookbook/articles/sign-in-with-chatgpt) Use **Website** for those.
 - **Stop** ends local receipt and restores the prompt. The server may finish the request. There is no automatic resend.
-- **Go offline** signs out and keeps loaded text in memory. **×** signs out and clears copies. Reconnecting, changing the Codex account or quitting also clears copies. Export anything you want to keep first. Draft autosave is independent.
+- **Go offline** signs out and keeps loaded text in memory. **×** signs out and clears the in-memory copies. Reconnecting, changing the Codex account or quitting also clears memory. Saved files remain. With saving off, export anything you want to keep before leaving. Draft autosave is independent.
+- To delete a local conversation, open it while signed in, click the trash icon and confirm. This removes its local file and its entry in Recent. Unsent text stays in the composer. To access saved chats for deletion, sign in with saving enabled.
 - Access and refresh tokens stay in memory. On explicit sign-out the client attempts to revoke the renewable session. The private file `$XDG_CONFIG_HOME/codex-native/chat-plan/registrations.json` holds a host ID, issued client IDs, hashed account identifiers and welcome state. Select the matching registration on your next sign-in.
+
+**Local storage.** Saving creates unencrypted, owner-only JSON files under `$XDG_STATE_HOME/codex-native/chat-plan` (usually `~/.local/state`). Files contain message text, model ID, timestamps and local identifiers. They are grouped by installation, registration and verified identity. The app remembers the save preference separately for each registration. Turning saving off leaves previous files untouched and starts a temporary session.
+
+One window at a time can own the registration's store. A second connection falls back to temporary chats with a warning. Limits are 512 conversations, 10 MiB per file and 64 MiB total per registration. If a save fails, the client warns you and keeps the response in memory. Export the chat before closing it. The client does not evict older chats automatically.
+
+![Reopening a saved local chat in a fresh session with synthetic data](screenshots/chat-plan-restored.png)
 
 The screenshot below uses a synthetic provider on a private display. Live authorization and inference with a real plan still need verification.
 

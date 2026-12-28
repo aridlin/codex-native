@@ -18,6 +18,7 @@ use std::{
 };
 
 mod direct;
+mod history;
 use direct::Direct;
 const REGISTRATION: Option<&str> = option_env!("CODEX_NATIVE_CHAT_REGISTRATION");
 pub fn registered() -> bool {
@@ -119,7 +120,8 @@ impl Drop for Account {
 }
 
 pub enum Reply {
-    StartPlan(u64, u64, String, Option<String>),
+    StartPlan(u64, u64, String, Option<String>, bool),
+    RemoveLocal(u64, String, String),
     Plan(u64, Result<Direct, Error>),
     RevokeFailed(u64),
     Accept(u64, u64),
@@ -133,6 +135,7 @@ fn deliver(tx: &Sender, r: Reply) {
 }
 
 pub struct Stream {
+    model: String,
     prompt: String,
     active: Arc<AtomicBool>,
     messages: Vec<Message>,
@@ -344,6 +347,7 @@ impl Client {
                 .and_then(|id| direct.parents.get(id))
                 .cloned();
             self.web.loaded = self.web.parent.is_some();
+            self.select_plan_model();
             if !self.web.loaded {
                 self.ui.message("Personal history is separate. Start a new local chat or disconnect and use the website.",false);
             }
@@ -415,6 +419,7 @@ impl Client {
         self.tasks.sync_chat_controls = true;
         let active = Arc::new(AtomicBool::new(true));
         self.web.streaming = Some(Stream {
+            model: model.clone(),
             prompt: prompt.clone(),
             active: active.clone(),
             messages: vec![],
@@ -569,18 +574,32 @@ impl Client {
         self.web.parent = answers.last().map(|m| m.id.clone());
         if let (Some(d), Some(p)) = (&mut self.native.direct, &self.web.parent) {
             d.parents.insert(id.clone(), p.clone());
+            d.models.insert(id.clone(), stream.model.clone());
+            d.latest_model = Some(stream.model.clone());
         }
         self.web_reply(
             n,
             Action::Send,
             json!({"ok":true,"id":id,"messages":messages,"name":name}),
         );
+        if let Some(direct) = self.native.direct.as_mut()
+            && let Some(storage) = &mut direct.loaded.storage
+            && let (Some(parent), Some(model), Some(row)) = (
+                direct.parents.get(&id),
+                direct.models.get(&id),
+                self.inbox.live.get(&id),
+            )
+            && storage.save(&id, parent, model, row).is_none()
+        {
+            self.ui.message(history::UNSAVED, true);
+        }
     }
     pub fn native_reply(&mut self, r: Reply) {
         let epoch = self.native.epoch;
         let current = self.web.serial;
         match r {
-            Reply::StartPlan(e,n,host,client) if epoch==e && current==n=>self.start_plan(host,client),
+            Reply::StartPlan(e,n,host,client,save) if epoch==e && current==n=>self.start_plan(host,client,save),
+            Reply::RemoveLocal(e,id,parent) if e==epoch=>self.remove_local(&id,&parent),
             Reply::Plan(e,result) if epoch==e && self.web.pending==Some(Action::Connect)=>self.plan_ready(result),
             Reply::RevokeFailed(e) if epoch==e=>self.ui.message("Signed out locally. Remote revocation unconfirmed. Disconnect in ChatGPT settings.",true),
             Reply::Accept(e, n)

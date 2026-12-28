@@ -85,6 +85,7 @@ pub struct Page {
     pub plan_connect: gtk::Button,
     pub plan_model: gtk::DropDown,
     pub plan_usage: gtk::LinkButton,
+    pub plan_delete: gtk::Button,
     pub web_external: gtk::Button,
     pub chat_tip: gtk::Label,
     pub connect: gtk::Button,
@@ -1075,6 +1076,10 @@ impl Page {
             gtk::LinkButton::with_label("https://chatgpt.com/settings/usage", "Manage usage");
         plan_usage.set_visible(false);
         web_bar.append(&plan_usage);
+        let plan_delete = icon("user-trash-symbolic", "Delete this local chat…");
+        plan_delete.set_visible(false);
+        on(&plan_delete, tx, || Event::Chat(Input::DeleteLocal));
+        web_bar.append(&plan_delete);
         let connect = gtk::Button::with_label("Connect");
         let web_window = gtk::Button::with_label("Hide browser");
         let web_offline = gtk::Button::with_label("Go offline");
@@ -1633,6 +1638,7 @@ impl Page {
             plan_connect,
             plan_model,
             plan_usage,
+            plan_delete,
             web_external: external,
             chat_tip,
             connect,

@@ -165,7 +165,10 @@ impl Alert {
                     };
                     match answer {
                         Ok(v) => {
-                            if let Some((id,)) = v.get::<(u32,)>() {
+                            if let Some((id,)) = v.get::<(u32,)>()
+                                && serial
+                                    .is_none_or(|s| registry.borrow().history.target(s).is_some())
+                            {
                                 registry.borrow_mut().register(epoch, id, target);
                             }
                         }
@@ -226,6 +229,24 @@ fn no_service(error: &glib::Error) -> bool {
 pub(crate) struct Router(Rc<RefCell<Routes>>);
 
 impl Router {
+    pub fn forget_web(&self, id: &str) {
+        let mut routes = self.0.borrow_mut();
+        routes
+            .targets
+            .retain(|_, target| !target.web || target.id != id);
+        let window = routes.history.forget_web(id);
+        if routes
+            .banner
+            .as_ref()
+            .is_some_and(|b| routes.history.target(b.serial).is_none())
+        {
+            routes.banner = None;
+        }
+        drop(routes);
+        if let Some(window) = window {
+            window.close()
+        }
+    }
     pub fn reset(&self) {
         let mut routes = self.0.borrow_mut();
         routes.invalidate();

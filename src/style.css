@@ -106,6 +106,7 @@ button.attach-button:checked {background:#86ee76; color:#031c10;}
 .sources button label {font-size:13px;}
 .web-bar {padding:0 6px 0 12px;background:#0b2d1d;border-left:3px solid #86ee76;}
 .web-bar button label,.web-note {font-size:13px;}
+.plan-storage-note {background:#031c10;color:#abcbab;border-left:2px solid #489756;padding-left:6px;}
 .web-bar button {color:#86ee76;}
 .web-bar button:hover {background:#216c41;color:#f4f1d9;}
 .sidebar .product-icon {color:#86ee76;}

@@ -107,6 +107,14 @@ impl History {
         self.entries.clear();
         std::mem::take(&mut self.panel).upgrade()?.window.upgrade()
     }
+    pub(super) fn forget_web(&mut self, id: &str) -> Option<gtk::Window> {
+        let before = self.entries.len();
+        self.entries.retain(|entry| !entry.web || entry.id != id);
+        if self.entries.len() == before {
+            return None;
+        }
+        std::mem::take(&mut self.panel).upgrade()?.window.upgrade()
+    }
     pub(super) fn window(&self) -> Option<gtk::Window> {
         self.panel.upgrade()?.window.upgrade()
     }

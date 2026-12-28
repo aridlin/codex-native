@@ -273,6 +273,10 @@ impl Client {
             .is_some_and(|id| id.starts_with("plan-"));
         u.attachments.show_upload_button(!native && !local_id);
         u.plan_usage.set_visible(plan);
+        u.plan_delete
+            .set_visible(local_id && plan && self.web.loaded);
+        u.plan_delete
+            .set_sensitive(!self.native.sending() && self.web.pending.is_none());
         u.web_external.set_visible(
             !plan
                 && !self
@@ -372,7 +376,11 @@ impl Client {
         } else if native && sending {
             "ChatGPT  ·  Replying…"
         } else if plan && live {
-            "Using ChatGPT plan  ·  Local"
+            if self.native.saving_history() {
+                "Using ChatGPT plan  ·  Local history"
+            } else {
+                "Using ChatGPT plan  ·  Temporary"
+            }
         } else if plan {
             "Personal chat  ·  Read only"
         } else if native && live {
@@ -450,6 +458,7 @@ impl Client {
         let tx = self.active.tx.clone();
         match input {
             Input::Plan => self.choose_plan(),
+            Input::DeleteLocal => self.ask_remove_local(),
             Input::Native(reply) => self.native_reply(*reply),
             Input::Switch(web) => {
                 if self.active.id.is_none()
