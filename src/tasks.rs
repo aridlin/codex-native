@@ -33,6 +33,7 @@ pub struct Tasks {
     // with_hidden temporarily parks the primary page outside pages.
     parked_connection: bool,
     pub refresh_chat_cache: bool,
+    pub sync_chat_controls: bool,
     pub refresh_recent: bool,
     next: u64,
     pub navigation: u64,
@@ -95,7 +96,7 @@ impl Conversation {
             "CHECK"
         } else if self.id.as_ref().is_some_and(|s| self.flow.queued(s)) {
             "QUEUED"
-        } else if page.prompt.buffer().char_count() != 0 || !page.attachments.is_empty() {
+        } else if crate::drafts::Drafts::editor(self, page) {
             "DRAFT"
         } else {
             ""
@@ -144,7 +145,11 @@ impl Client {
                 .any(|h| h.task.budget.reserve.is_some())
     }
     pub fn can_navigate(&self) -> bool {
-        !self.web.holding()
+        !self.web.holding() && self.can_switch_tab()
+    }
+    fn can_switch_tab(&self) -> bool {
+        // A tab switch parks the page intact. A Recent navigation can replace it.
+        (!self.web.holding() || self.web.pending == Some(crate::chat::Action::Send))
             && self.active.phase != Phase::Loading
             && (self.active.phase == Phase::Idle || self.active.id.is_some())
             && !self
@@ -222,6 +227,7 @@ impl Client {
         self.retire_requests(page);
     }
     pub fn change_account(&mut self) {
+        self.native.close();
         self.close_console();
         self.flush_recovery();
         self.recovery = Default::default();
@@ -441,7 +447,10 @@ impl Client {
             Event::Rpc(_, ref v) => (self.request_owner(v), e),
             _ => (None, e),
         };
-        if matches!(e, Event::Edit) {
+        if matches!(
+            e,
+            Event::Edit | Event::UsePlan(_) | Event::RemovePlan | Event::Tab(_) | Event::Send
+        ) {
             self.schedule_recovery();
         }
         let update = match &e {
@@ -469,8 +478,17 @@ impl Client {
         }
         if std::mem::take(&mut self.tasks.refresh_chat_cache) {
             self.each_page(|c| {
+                if crate::chat::native::registered()
+                    && !c.native.connected()
+                    && !c.native.signing_in()
+                {
+                    c.discard_native_response();
+                    c.web.disconnect();
+                }
                 if c.web.active {
                     if !c.web.loaded && c.web.id.is_some() {
+                        c.reset_chat_title();
+                        c.ui.recall.reset();
                         c.web.window_end = None;
                         c.web_render(false);
                     }
@@ -478,6 +496,13 @@ impl Client {
                 }
             });
             self.tasks.refresh_recent = true;
+        }
+        if std::mem::take(&mut self.tasks.sync_chat_controls) {
+            self.each_page(|c| {
+                if c.web.active {
+                    c.web_sync();
+                }
+            });
         }
         if std::mem::take(&mut self.tasks.refresh_recent) {
             self.render_list();
@@ -886,16 +911,11 @@ impl Client {
                 })
             })
             .collect();
-        let drafts = self.drafts.count()
-            + usize::from(crate::drafts::Drafts::live(self))
-            + self
-                .other_pages()
-                .filter(|(task, page)| {
-                    !page.attachments.is_empty()
-                        || page.prompt.buffer().char_count() > 0
-                        || task.proposal.is_some()
-                })
-                .count();
+        let drafts = crate::drafts::Drafts::count(self);
+        if self.ui.attachments.pending() || self.other_pages().any(|(_, p)| p.attachments.pending())
+        {
+            running += 1;
+        }
         self.ui
             .switcher
             .sync(menu, running + usize::from(self.console.busy()), drafts);

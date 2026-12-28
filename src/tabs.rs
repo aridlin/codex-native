@@ -22,11 +22,12 @@ pub enum Action {
     New,
     Open(String),
     Select(u64),
+    Number(u8),
     Close(u64),
     Discard(u64, String),
     Move { key: u64, before: Option<u64> },
     Detach(u64),
-    Dock(u64),
+    Dock { key: u64, before: Option<u64> },
 }
 
 pub struct Bar(Strip);
@@ -38,6 +39,9 @@ impl Bar {
     }
     pub fn widget(&self) -> &gtk::Box {
         &self.0.widget
+    }
+    pub(crate) fn reveal(&self, key: u64) {
+        self.0.reveal(key);
     }
     pub(crate) fn sync(&self, items: Vec<Item>, active: u64, show: bool) {
         self.0.widget.set_visible(show);
@@ -63,13 +67,26 @@ pub fn shortcut(tx: &Sender, key: u64, k: gdk::Key, m: gdk::ModifierType) -> boo
     let shift = m.contains(M::SHIFT_MASK);
     let action = match k {
         gdk::Key::t if !shift => Action::New,
-        gdk::Key::W | gdk::Key::w if key != 0 => Action::Dock(key),
+        gdk::Key::W | gdk::Key::w if key != 0 => Action::Dock { key, before: None },
         gdk::Key::W | gdk::Key::w if shift => Action::Detach(0),
         gdk::Key::w => Action::Close(0),
+        _ if key == 0 && !shift => match k.to_unicode() {
+            Some(digit @ '1'..='9') => Action::Number(digit as u8 - b'0'),
+            _ => return false,
+        },
         _ => return false,
     };
     emit(tx, Event::Tab(action));
     true
+}
+
+pub(crate) fn numbered(order: &[u64], digit: u8) -> Option<u64> {
+    match digit {
+        1..=8 => order.get(usize::from(digit - 1)),
+        9 => order.last(),
+        _ => None,
+    }
+    .copied()
 }
 
 pub(crate) struct Host {
@@ -117,7 +134,7 @@ impl Host {
         });
         let send = tx.clone();
         window.connect_close_request(move |_| {
-            emit(&send, Event::Tab(Action::Dock(key)));
+            emit(&send, Event::Tab(Action::Dock { key, before: None }));
             glib::Propagation::Stop
         });
         let send = tx.clone();
@@ -191,6 +208,15 @@ impl Host {
     }
 }
 
+// A returning window has already released its page. If the neighbor was
+// closed while the event was queued, keep the page at the end of the strip.
+pub(crate) fn insert(order: &mut Vec<u64>, key: u64, before: Option<u64>) {
+    let target = before
+        .and_then(|id| order.iter().position(|&k| k == id))
+        .unwrap_or(order.len());
+    order.insert(target, key);
+}
+
 pub(crate) fn reorder(order: &mut Vec<u64>, key: u64, before: Option<u64>) {
     if before == Some(key) || before.is_some_and(|id| !order.contains(&id)) {
         return;
@@ -199,14 +225,34 @@ pub(crate) fn reorder(order: &mut Vec<u64>, key: u64, before: Option<u64>) {
         return;
     };
     order.remove(pos);
-    let target = before
-        .and_then(|id| order.iter().position(|&k| k == id))
-        .unwrap_or(order.len());
-    order.insert(target, key);
+    insert(order, key, before);
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn shortcuts_follow_the_visible_order_and_nine_always_selects_last() {
+        let order = [54, 7, 3, 5, 6, 8, 2, 1, 4, 33];
+        assert_eq!(super::numbered(&order, 1), Some(54));
+        assert_eq!(super::numbered(&order, 8), Some(1));
+        assert_eq!(super::numbered(&order, 9), Some(33));
+        assert_eq!(super::numbered(&order[..2], 9), Some(7));
+        assert_eq!(super::numbered(&order[..2], 3), None);
+        assert_eq!(super::numbered(&order, 0), None);
+        assert_eq!(super::numbered(&[], 9), None);
+    }
+
+    #[test]
+    fn dock_anchors_to_a_live_neighbor_or_appends() {
+        let mut order = vec![5, 7];
+        super::insert(&mut order, 9, Some(5));
+        super::insert(&mut order, 2, Some(7));
+        assert_eq!(order, [9, 5, 2, 7]);
+        super::insert(&mut order, 3, None);
+        super::insert(&mut order, 4, Some(23));
+        assert_eq!(order, [9, 5, 2, 7, 3, 4]);
+    }
+
     #[test]
     fn reorder_refuses_stale_drops_and_keeps_stable_keys() {
         let mut order = vec![5, 7, 2];

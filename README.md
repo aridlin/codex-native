@@ -41,6 +41,7 @@ Click the green project strip before sending to work in a particular folder. Use
 | Return to the previous chat or go forward | Alt ← or Alt →, or the title bar arrows |
 | Open a tab | Ctrl T, + in the header, or middle-click a chat in Recent |
 | Cycle through tabs or background Codex tasks | Ctrl Tab or Ctrl Shift Tab |
+| Jump to one of the first eight tabs or the last tab | Ctrl 1–8 or Ctrl 9 |
 | Move the current tab to a new window or dock it | Ctrl Shift W |
 | Close a tab, or dock a detached window | Ctrl W |
 | See which chats need attention | Ctrl Shift K or `/tasks` |
@@ -136,7 +137,7 @@ Search names and text, select a prompt and press **Enter** to append it to the c
 
 ![Two reusable prompts in a searchable local library](screenshots/prompts.png)
 
-Write `{{topic}}` anywhere you want a fill-in field. Using the same name twice repeats the answer. Press **Ctrl Enter** to insert the filled prompt, or **As written** to preserve the braces. The library stores the template. Filled text becomes part of the ordinary draft, including any text recovery you enabled.
+Write `{{topic}}` anywhere you want a fill-in field. Using the same name twice repeats the answer. Press **Ctrl Enter** to insert the filled prompt, or **As written** to preserve the braces. The library stores the template. Filled text becomes part of the ordinary draft, including local autosave when enabled.
 
 ![A field guide template with two fields and a live preview](screenshots/prompt-fields.png)
 
@@ -166,11 +167,13 @@ While a local task is running, choose **Model → Apply to turn**. You can also 
 
 ## Tabs and windows
 
-Open a second tab with **Ctrl T**. Each tab keeps its draft, attachments, model, reasoning level and review choice. Middle-click a conversation in Recent to open it in a tab. **Ctrl Tab** moves forward and **Ctrl Shift Tab** moves back. Scroll the tab row sideways when it fills up. The row disappears when only one chat is open.
+Open a second tab with **Ctrl T**. Each tab keeps its draft, attachments, model, reasoning level and review choice. Middle-click a conversation in Recent to open it in a tab. **Ctrl Tab** moves forward and **Ctrl Shift Tab** moves back. **Ctrl 1** through **Ctrl 8** select a tab by position. **Ctrl 9** jumps to the last tab. Scroll the tab row sideways when it fills up. The row disappears when only one chat is open.
 
 ![Three chats with independent drafts on an 850 × 565 display](screenshots/tabs.png)
 
-Drag a tab along the row to reorder it. Drag it out to make a separate window. Drag the single tab back onto the main strip to reattach it. **Detach**, **Dock** and **Ctrl Shift W** work even when a window manager intercepts a drag. Closing the detached window docks its chat. Each detached window holds one conversation. The sidebar, app settings and workspace panels stay in the main window.
+Drag a tab along the row to reorder it. Drag it out to make a separate window. Drag the single tab back onto the main strip to reattach it. The light marker shows where the tab will land, even in a scrolled row. **Detach**, **Dock** and **Ctrl Shift W** work even when a window manager intercepts a drag. Closing the detached window docks its chat. Each detached window holds one conversation. The sidebar, app settings and workspace panels stay in the main window.
+
+![Insertion marker between Gamma and Epsilon on a scrolled tab row](screenshots/tab-drop.png)
 
 ![Two running tasks with a question in the detached window](screenshots/tab-windows.png)
 
@@ -215,7 +218,7 @@ In an existing Codex chat, open the queue and choose **+ Add** or press **Ctrl N
 Saving requires a verified ChatGPT account and workspace. Copies contain plain text, including any sensitive details, in owner-only files under `$XDG_STATE_HOME/codex-native/queues`. Each chat can save up to 64 messages of 256 KiB each, with a total limit of 2 MiB. Queues with files, skill chips or linked mentions stay in memory. Loading a copy grants no browser permissions.
 
 - [**Other chats**](screenshots/switcher.png) in the title bar lists background tasks. The count button works with the sidebar folded away. Select a task or use **Ctrl Tab**. **Answer** means a question is waiting. **Review** means a decision is available.
-- [**Unsent drafts**](screenshots/drafts.png) lists the Codex and ChatGPT drafts in this window. Press **Ctrl Shift D** or use the menu beside Recent. Select a row to restore the text, selection, attachments and Plan choice without sending anything. The client checks local attachments for changes before sending. Parked drafts share a 128 MiB limit in memory. The window warns before you quit with unsent work. Switching accounts or quitting clears the in-memory drafts. You can turn on [text recovery](#recover-unsent-text) for Codex chats.
+- [**Unsent drafts**](screenshots/drafts.png) lists the Codex and ChatGPT drafts in this window. Press **Ctrl Shift D** or use the menu beside Recent. Select a row to restore the text, selection, attachments and Plan choice without sending anything. The client checks local attachments for changes before sending. Parked drafts share a 128 MiB limit in memory. [Autosave](#autosave-and-recovery) saves drafts before you quit or switch accounts. The window warns before quitting with unfinished work or drafts it could not save.
 - **Prompt history** lets you reuse your text from this chat. Press ↑ in an empty composer or Alt ↑ with a draft. Browse with Alt ↑ and Alt ↓. Esc restores the draft and its selection until you edit the recalled text. Recall uses up to 100 loaded prompts per chat within 1 MiB. It neither resends a message nor reattaches old files.
 - **Pin** a Codex or ChatGPT conversation from its ⋮ menu or by right-clicking. Pinned conversations appear above Recent and still follow search. With a known ChatGPT user and workspace, the client stores Codex IDs and hashed ChatGPT IDs under `$XDG_STATE_HOME/codex-native/pins`. Otherwise pins last for this session. A pinned ChatGPT conversation needs a matching title source.
 - **Steer** sends a change of direction to the running Codex turn. **Queue** saves a separate follow-up until that turn succeeds. Select the queued text to edit it, use the arrows to reorder it, or remove it. [**Steer now**](screenshots/steer.png) sends just the selected follow-up to the current turn and leaves your composer draft alone. If delivery is uncertain, check the chat before retrying. Stop, an unconfirmed steer, a failure or either usage limit pauses automatic sending. Use **Start** to resume. The live queue belongs to this window. Only text copies that you explicitly save survive a restart.
@@ -279,13 +282,21 @@ Activity works even with desktop banners turned off. It clears when you switch a
 
 ![Activity grouped by conversation with the selected chat highlighted](screenshots/grouped-alerts.png)
 
-### Recover unsent text
+### Autosave and recovery
 
-Open **Ctrl Shift D → Enable…** to save unsent Codex text across restarts. Recovery is off by default. It requires a verified ChatGPT sign-in and workspace. One window at a time can save for each account and workspace. After restarting, return to **Ctrl Shift D** to **View**, **Copy** or **Delete** earlier text. **Restore** moves the text into an empty Codex composer. Choose the destination chat yourself and check it before sending.
+**Autosave is on by default for Codex and ChatGPT.** It includes new chats, detached windows and drafts parked when you change modes. Spaces and empty lines alone don't count as drafts. Closing the main window saves immediately. If all drafts were saved and no work is running, the window closes without a prompt.
 
-![Two drafts after reopening the app](screenshots/recovery.png)
+Reopen a Codex thread to get its draft back. Press **Ctrl Shift D** to view, copy, restore or delete saved drafts, including new chats and ChatGPT drafts. **Restore** uses an empty composer in the same mode or opens a separate tab. Check the destination before pressing Send. Recovery never sends a message.
 
-Recovery writes plain text to an owner-only file in `$XDG_STATE_HOME/codex-native/drafts`, normally under `~/.local/state`. This includes sensitive text you type. **Turn off** asks before deleting the account’s saved copies. The app saves up to 64 drafts, 256 KiB each and 2 MiB total, about 650 ms after editing and on normal exit. An abrupt shutdown can lose recent changes. Attachments, queued messages, attached plans, project choices and ChatGPT chats stay out of this file.
+A saved file reference needs a check before use. Click the attachment and choose **Check file**. If the file changed or went missing, remove the reference and choose the file again. Small pasted PNGs can be restored directly.
+
+![Two Codex drafts and a ChatGPT draft after restarting](screenshots/recovery.png)
+
+[See a restored file waiting for review](screenshots/draft-attachment.png).
+
+**Storage and privacy.** The app writes unencrypted JSON to an owner-only file under `$XDG_STATE_HOME/codex-native/drafts` (usually `~/.local/state`). This can include sensitive text, attached plans, Codex thread IDs, paths, file metadata and pasted images. ChatGPT drafts share the current Codex profile's storage, independently of any website login. Verified accounts are separated by user and workspace. Local and API profiles have separate stores per Codex home. One app instance can save to each store at a time. **Ctrl Shift D → Turn off** asks before deleting the saved copies and remembers that choice. Open drafts stay in memory.
+
+The app saves about 450 ms after editing. An abrupt shutdown can lose recent changes. Limits are 256 drafts, 2 MiB of text and plan per draft, 16 MiB of text overall, 1 MiB of pasted PNGs per draft and 32 MiB for the file. Extracted document contents, skill and app references, queued messages and project settings are outside this snapshot. If part of a draft cannot be saved, check **Review drafts** before quitting.
 
 ### Organize chats into sections
 
@@ -405,7 +416,7 @@ Type `/` at the start of an idle Codex message. Filter by typing more letters. C
 | `/approvals` | Review requests and Auto review decisions in the current Codex chat |
 | `/progress` | See elapsed time, the latest checklist and recent tools for the current Codex turn |
 | `/actions` | Search actions or view keyboard shortcuts |
-| `/drafts` | Open unsent drafts and optional text recovery |
+| `/drafts` | Open unsent drafts and autosave settings |
 | `/prompts` | Save and reuse message text and fill-in templates |
 | `/sections` | Manage Codex chat sections or filter Recent |
 | `/export` | Preview a saved Codex conversation and save Markdown or PDF |
@@ -609,7 +620,13 @@ Use the switch in [New chat](screenshots/chatgpt.png). The recent list combines 
 
 ![ChatGPT in the native client with the temporary browser running in the background](screenshots/chatgpt-background.png)
 
-The [native networking prototype](native-chat/README.md) implements fresh OAuth sign-in, paged history, active branches and text streaming in Rust. It runs against an isolated test provider. It ships as source and has no live ChatGPT registration. The **Connect** button in this release still opens the optional browser.
+### Experimental native connection
+
+The [Rust networking client](native-chat/README.md) is integrated with GTK. A [separate test build](tests/native_chat/README.md) signs in with a synthetic provider, loads paginated history, opens the selected branch and streams text into a tab. **Stop** ends local receipt and restores the draft. It cannot guarantee that the server stopped. The test uses no web renderer or JavaScript runtime.
+
+**Live personal ChatGPT is still browser-based in this release.** There is no production registration for this native sign-in. The following screenshot is from the isolated test build.
+
+![Synthetic reply streaming through the Rust transport into GTK](screenshots/native-chat-test.png)
 
 The website bridge is experimental. The app server handles Codex threads directly. Website tests use an isolated local page and do not establish compatibility with every live ChatGPT account or layout.
 
@@ -870,7 +887,7 @@ Tab tests used Xvfb at 850 × 565. They covered eight drafts, drag reordering, d
 
 The screenshots were captured from GTK on private offscreen Xvfb displays with synthetic chats, example documents and sample usage data. Tests cover the Dither Press masks, message parsing, attachments, chat budgets, automatic update validation and other client behavior. The GUI checks include a right-edge drag, all three stop modes, choice submission, text entry and file previews. The bundled Codex app server was also exercised with a temporary profile and a local model fixture for Plan and Default questions, token updates, attachments, project instructions, browser calls and delayed approvals.
 
-Offscreen tests exercised Activity with banners both on and off, opening a pending question, filtering results, clearing the list and changing accounts. A forced restart with two drafts checked recovery, account separation and explicit sending. Other tests used a draft during an active turn to check action search and a nested folder to verify which file reached the test backend.
+Offscreen tests exercised Activity with banners both on and off, opening a pending question, filtering results, clearing the list and changing accounts. Restart checks covered a hidden ChatGPT draft, a detached Codex draft, workspace separation, text recovery, an autosave failure, explicit sending and turning off autosave. Other tests used a draft during an active turn to check action search and a nested folder to verify which file reached the test backend.
 
 The [integration tests](tests/README.md) run against isolated GTK windows and synthetic backends. They check concurrent tasks, background budget stops, queue handling, question routing, draft restoration, status, branching, file mentions, skills, disconnects, unread revisions and account changes. Separate checks used the installed Codex app server and a local model for interrupted sessions, grouped questions, steering queued messages and attachments, restoring a paused queue after restart, running a single follow-up, concurrent turns, branching, plan handoff, command execution, two-file edits, message search, skill loading and MCP form responses. The progress checklist was exercised with synthetic events. A private notification service exercised filtered history, late clicks, approval requests, disconnects and unread receipts.
 

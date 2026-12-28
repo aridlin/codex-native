@@ -7,14 +7,22 @@ use oauth2::{
     basic::{BasicClient, BasicTokenResponse, BasicTokenType},
     url::Url,
 };
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use ureq::{Agent, http::HeaderValue};
 
 type OAuth = BasicClient<EndpointSet, EndpointNotSet, EndpointNotSet, EndpointNotSet, EndpointSet>;
+const POLL: Duration = Duration::from_millis(20);
+
+enum Callback {
+    Code(AuthorizationCode),
+    Denied,
+}
+
 pub struct Login {
+    created: Instant,
     listener: TcpListener,
     redirect: Url,
     client: Client,
@@ -89,6 +97,7 @@ impl Login {
             .set_pkce_challenge(challenge)
             .url();
         Ok(Self {
+            created: Instant::now(),
             listener,
             redirect,
             client,
@@ -103,91 +112,175 @@ impl Login {
         self.start.as_str()
     }
 
-    fn callback(&self, stream: &TcpStream) -> Result<AuthorizationCode, Error> {
-        stream
-            .set_read_timeout(Some(Duration::from_secs(2)))
-            .map_err(|_| Error::Network)?;
-        let mut reader = BufReader::new(stream.take(8192));
-        let mut request = String::new();
-        reader.read_line(&mut request).map_err(|_| Error::Login)?;
-        let mut words = request.split_whitespace();
-        if words.next() != Some("GET") {
-            return Err(Error::Login);
+    // Ignore unrelated requests and stale states. A provider denial only
+    // terminates this login when it carries our unique, current state.
+    fn parse_callback(&self, request: &str) -> Option<Callback> {
+        let mut lines = request.split("\r\n");
+        let first = lines.next()?;
+        if first.contains(['\n', '\r']) {
+            return None;
         }
-        let target = words.next().ok_or(Error::Login)?;
+        let mut words = first.split_ascii_whitespace();
+        if words.next() != Some("GET") {
+            return None;
+        }
+        let target = words.next()?;
         if !target.starts_with("/callback?")
             || target.contains(['#', '\\'])
             || !matches!(words.next(), Some("HTTP/1.1" | "HTTP/1.0"))
             || words.next().is_some()
         {
-            return Err(Error::Login);
+            return None;
         }
         let mut host = false;
-        for _ in 0..64 {
-            let mut line = String::new();
-            reader.read_line(&mut line).map_err(|_| Error::Login)?;
-            if line == "\r\n" && host {
-                let uri = self.redirect.join(target).map_err(|_| Error::Login)?;
-                let mut code = None;
-                let mut matched = false;
-                for (field, value) in uri.query_pairs() {
-                    match field.as_ref() {
-                        "state" if !matched && value == self.state.secret().as_str() => {
-                            matched = true
-                        }
-                        "code" if code.is_none() && !value.is_empty() => {
-                            code = Some(AuthorizationCode::new(value.into_owned()))
-                        }
-                        "error" | "code" | "state" => return Err(Error::Login),
-                        _ => {}
-                    }
-                }
-                return code.filter(|_| matched).ok_or(Error::Login);
+        for (index, line) in lines.enumerate() {
+            if index >= 63 || line.contains(['\r', '\n']) {
+                return None;
             }
-            let (key, value) = line.split_once(':').ok_or(Error::Login)?;
+            let (key, value) = line.split_once(':')?;
             if key.eq_ignore_ascii_case("host") {
                 if host || value.trim() != self.redirect.authority() {
-                    return Err(Error::Login);
+                    return None;
                 }
                 host = true;
             }
         }
-        Err(Error::Login)
+        if !host {
+            return None;
+        }
+        let uri = self.redirect.join(target).ok()?;
+        let mut result = None;
+        let mut matched = false;
+        for (field, value) in uri.query_pairs() {
+            match field.as_ref() {
+                "state" if !matched && value == self.state.secret().as_str() => matched = true,
+                "code" if result.is_none() && !value.is_empty() => {
+                    result = Some(Callback::Code(AuthorizationCode::new(value.into_owned())))
+                }
+                "error" if result.is_none() && !value.is_empty() => result = Some(Callback::Denied),
+                "error" | "code" | "state" => return None,
+                _ => {}
+            }
+        }
+        if matched { result } else { None }
     }
-    /// Run on a worker. Dropping this value closes the loopback listener.
-    pub fn finish(mut self, timeout: Duration) -> Result<Client, Error> {
-        let start = Instant::now();
-        let mut stream = loop {
-            if start.elapsed() >= timeout {
+
+    fn callback(
+        &self,
+        mut stream: &TcpStream,
+        active: &impl Fn() -> bool,
+    ) -> Result<Option<Callback>, Error> {
+        stream
+            .set_read_timeout(Some(POLL))
+            .map_err(|_| Error::Network)?;
+        let mut input = [0; 8192];
+        let mut used = 0;
+        let opened = Instant::now();
+        // Browsers sometimes preconnect on a second socket without sending
+        // a request. Don't let it hold up the actual redirect behind it.
+        while used < input.len() {
+            if !active() {
                 return Err(Error::Cancelled);
             }
-            match self.listener.accept() {
-                Ok((s, _)) => break s,
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(15))
+            let limit = if used == 0 {
+                Duration::from_millis(120)
+            } else {
+                Duration::from_secs(2)
+            };
+            if opened.elapsed() >= limit {
+                return Ok(None);
+            }
+            let n = match stream.read(&mut input[used..]) {
+                Ok(0) => return Ok(None),
+                Ok(n) => n,
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        ErrorKind::TimedOut | ErrorKind::WouldBlock | ErrorKind::Interrupted
+                    ) =>
+                {
+                    continue;
                 }
+                Err(_) => return Ok(None),
+            };
+            let scan = used.saturating_sub(3);
+            used += n;
+            if let Some(end) = input[scan..used].windows(4).position(|w| w == b"\r\n\r\n") {
+                let callback = std::str::from_utf8(&input[..scan + end])
+                    .ok()
+                    .and_then(|text| self.parse_callback(text));
+                if !active() {
+                    return Err(Error::Cancelled);
+                }
+                let status = if matches!(callback, Some(Callback::Code(_))) {
+                    "200 OK"
+                } else {
+                    "400 Bad Request"
+                };
+                if stream.set_write_timeout(Some(POLL)).is_ok() {
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 {status}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nReturn to the native app to check sign-in."
+                    );
+                }
+                return Ok(callback);
+            }
+        }
+        Ok(None)
+    }
+
+    /// Run on a worker. Dropping this value closes the loopback listener.
+    pub fn finish(self, timeout: Duration) -> Result<Client, Error> {
+        self.finish_while(timeout, || true)
+    }
+
+    /// Accept a redirect while the initiating client remains connected.
+    /// The timeout runs from creation of the login, including browser launch.
+    pub fn finish_while(
+        mut self,
+        timeout: Duration,
+        active: impl Fn() -> bool,
+    ) -> Result<Client, Error> {
+        let created = self.created;
+        let pending = || active() && created.elapsed() < timeout;
+        let code = loop {
+            if !pending() {
+                return Err(Error::Cancelled);
+            }
+            let stream = match self.listener.accept() {
+                Ok((s, _)) => s,
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                    std::thread::sleep(POLL);
+                    continue;
+                }
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
                 Err(_) => return Err(Error::Network),
+            };
+            let callback = self.callback(&stream, &pending)?;
+            if !pending() {
+                return Err(Error::Cancelled);
+            }
+            match callback {
+                Some(Callback::Code(code)) => break code,
+                Some(Callback::Denied) => return Err(Error::Login),
+                None => continue,
             }
         };
-        let code = self.callback(&stream);
-        let status = if code.is_ok() {
-            "200 OK"
-        } else {
-            "400 Bad Request"
-        };
-        let _ = stream.set_write_timeout(Some(Duration::from_secs(1)));
-        let _ = write!(
-            stream,
-            "HTTP/1.1 {status}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nReturn to the native app to check sign-in."
-        );
-        drop(stream);
         drop(self.listener);
         let tokens = self
             .oauth
-            .exchange_code(code?)
+            .exchange_code(code)
             .set_pkce_verifier(self.verifier)
-            .request(&|req| exchange(&self.client.agent, req))
-            .map_err(|_| Error::Login)?;
+            .request(&|req| {
+                if !pending() {
+                    return Err(Error::Cancelled);
+                }
+                exchange(&self.client.agent, req)
+            });
+        if !pending() {
+            return Err(Error::Cancelled);
+        }
+        let tokens = tokens.map_err(|_| Error::Login)?;
         if tokens.token_type() != &BasicTokenType::Bearer
             || tokens.access_token().secret().is_empty()
         {

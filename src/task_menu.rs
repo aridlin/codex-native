@@ -1,5 +1,5 @@
 //! Compact task switcher for narrow screens with a collapsed sidebar.
-use crate::{Event, Sender, emit, ui};
+use crate::{Event, Sender, drafts::Count, emit, ui};
 use gtk::{glib, prelude::*};
 use std::{
     cell::{Cell, RefCell},
@@ -14,15 +14,41 @@ pub struct Item {
     pub unread: bool,
 }
 
+fn draft_warning(d: Count) -> (String, String) {
+    let count = d.total();
+    let name = if count == 1 { "draft" } else { "drafts" };
+    let sources = match (d.codex, d.chatgpt) {
+        (0, _) => "ChatGPT".to_owned(),
+        (_, 0) => "Codex".to_owned(),
+        (a, b) => format!("{a} Codex and {b} ChatGPT"),
+    };
+    let location = match (d.current, count) {
+        (true, 1) => "In this chat",
+        (false, _) => "In other chats",
+        _ => "In this chat and others",
+    };
+    let loss = if d.failed {
+        "Autosave could not save everything. Review your drafts before quitting."
+    } else if count == 1 {
+        "Quitting will discard this draft and any attachments."
+    } else {
+        "Quitting will discard these drafts and any attachments."
+    };
+    (
+        format!("Quit with {count} unsent {name}?"),
+        format!("{location} · {sources}\n{loss}"),
+    )
+}
+
 pub struct Switcher {
     pub button: gtk::MenuButton,
     rows: gtk::Box,
     items: RefCell<Vec<Item>>,
     tx: Sender,
-    protected: Rc<Cell<(usize, usize)>>,
+    protected: Rc<Cell<(usize, Count)>>,
 }
 impl Switcher {
-    pub fn new(window: &gtk::ApplicationWindow, tx: &Sender) -> Self {
+    pub fn new(tx: &Sender) -> Self {
         let button = gtk::MenuButton::new();
         button.add_css_class("task-menu");
         button.set_tooltip_text(Some("Other chats in this window  ·  Ctrl+Tab"));
@@ -53,37 +79,7 @@ impl Switcher {
         button.set_popover(Some(&pop));
         // Closing the window also closes the only server transport. Protect
         // unseen work, including any queued follow-ups, from accidental exit.
-        let protected = Rc::new(Cell::new((0usize, 0usize)));
-        let active = protected.clone();
-        let pending = Rc::new(Cell::new(false));
-        let approved = Rc::new(Cell::new(false));
-        window.connect_close_request(move |win| {
-            let (work,drafts)=active.get();
-            if approved.replace(false) || (work==0 && drafts==0) {
-                return glib::Propagation::Proceed;
-            }
-            if pending.replace(true) {
-                return glib::Propagation::Stop;
-            }
-            let query = gtk::AlertDialog::builder()
-                .message(if work>0 {"Quit with unfinished work?"}else{"Quit with unsent drafts?"})
-                .detail(if work>0 {"Quitting ends local tasks. Queued messages, attachments and unsaved drafts will be lost."}else{"Only Codex text with recovery enabled can be restored. Choose Keep working and press Ctrl+Shift+D to review drafts."})
-                .buttons(["Keep working", "Quit"])
-                .cancel_button(0)
-                .default_button(0)
-                .build();
-            let pending = pending.clone();
-            let approved = approved.clone();
-            let target = win.downgrade();
-            query.choose(Some(win), gtk::gio::Cancellable::NONE, move |result| {
-                pending.set(false);
-                if matches!(result, Ok(1)) && let Some(w) = target.upgrade() {
-                    approved.set(true);
-                    w.close();
-                }
-            });
-            glib::Propagation::Stop
-        });
+        let protected = Rc::new(Cell::new((0usize, Count::default())));
         Self {
             button,
             rows,
@@ -92,7 +88,58 @@ impl Switcher {
             protected,
         }
     }
-    pub fn sync(&self, items: Vec<Item>, running: usize, drafts: usize) {
+
+    pub fn guard(&self, window: &gtk::ApplicationWindow, prepare: impl Fn() -> bool + 'static) {
+        let reviews = self.tx.clone();
+        let active = self.protected.clone();
+        let pending = Rc::new(Cell::new(false));
+        let approved = Rc::new(Cell::new(false));
+        window.connect_close_request(move |win| {
+            if !prepare() { return glib::Propagation::Stop; }
+            let (work,drafts)=active.get();
+            if approved.replace(false) || (work == 0 && (drafts.total() == 0 || drafts.recovery)) {
+                return glib::Propagation::Proceed;
+            }
+            if pending.replace(true) {
+                return glib::Propagation::Stop;
+            }
+            let (title, detail) = if work > 0 {
+                ("Quit with unfinished work?".into(), "Quitting ends local tasks. Queued messages, attachments and unsaved drafts will be lost.".into())
+            } else {
+                draft_warning(drafts)
+            };
+            let mut buttons = vec!["Keep working"];
+            if work == 0 { buttons.push("Review drafts"); }
+            let quit = buttons.len() as i32;
+            buttons.push("Quit");
+            let query = gtk::AlertDialog::builder()
+                .message(title)
+                .detail(detail)
+                .buttons(buttons)
+                .cancel_button(0)
+                .default_button(0)
+                .build();
+            let pending = pending.clone();
+            let approved = approved.clone();
+            let target = win.downgrade();
+            let events = reviews.clone();
+            let active_guard = active.clone();
+            query.choose(Some(win), gtk::gio::Cancellable::NONE, move |result| {
+                pending.set(false);
+                if let Ok(index) = result && let Some(w) = target.upgrade() {
+                    if index == quit {
+                        // A task may have started while the dialog was open.
+                        approved.set(active_guard.get() == (work, drafts));
+                        w.close();
+                    } else if index == 1 {
+                        emit(&events, Event::Drafts);
+                    }
+                }
+            });
+            glib::Propagation::Stop
+        });
+    }
+    pub fn sync(&self, items: Vec<Item>, running: usize, drafts: Count) {
         self.protected.set((running, drafts));
         if *self.items.borrow() == items {
             return;

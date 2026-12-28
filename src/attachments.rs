@@ -3,6 +3,7 @@
 //! input. Send small UTF-8 documents as data and label local-only paths.
 mod document;
 mod inspect;
+mod recovery;
 pub(crate) mod upload;
 const ATTACH_TIP: &str = "Attach files · Ctrl+O\nDrop files here or paste an image. Small UTF-8 files are sent inline. PATH shares the local path only.";
 use crate::{Event, Sender, emit};
@@ -30,6 +31,7 @@ enum Payload {
     Text(String),
     Extracted(String, document::Pages),
     Local,
+    Recover(recovery::Kind),
 }
 #[derive(Clone, PartialEq)]
 struct Version(u64, u64, u64, i64, i64, i64, i64);
@@ -177,6 +179,9 @@ impl File {
     }
 
     fn current(&self) -> bool {
+        if matches!(self.payload, Payload::Recover(_)) {
+            return false;
+        }
         let Some(expected) = &self.version else {
             return self.path.is_empty() || matches!(self.payload, Payload::Skill | Payload::App);
         };
@@ -198,6 +203,7 @@ impl File {
             Payload::Local => "PATH",
             Payload::Skill => "SKILL",
             Payload::App => "APP",
+            Payload::Recover(ref kind) => kind.label(),
         }
     }
     fn label(&self) -> String {
@@ -219,11 +225,13 @@ impl File {
             Payload::Local => "Share the local path only. Codex needs permission to read the file.",
             Payload::Skill => "Use this installed skill for the message.",
             Payload::App => "Mention this connected app in the message.",
+            Payload::Recover(_) => "Review this saved file before sending.",
         };
         format!("{note}\n{}", self.path).trim().to_owned()
     }
     fn add(&self, input: &mut Vec<Value>) {
         match &self.payload {
+            Payload::Recover(_) => {}
             Payload::Skill => input.push(json!({"type":"skill","name":self.name,"path":self.path})),
             Payload::App => input.push(json!({"type":"mention","name":self.name,"path":self.path})),
             Payload::Image => input.push(json!({"type":"localImage","path":self.path})),
@@ -329,7 +337,8 @@ pub struct Snapshot {
 }
 impl Snapshot {
     pub fn is_empty(&self) -> bool {
-        self.files.is_empty() && self.error.is_none()
+        // A failed attachment with no selected file is not an unsent draft.
+        self.files.is_empty()
     }
 }
 struct Draft {
@@ -653,11 +662,15 @@ impl Draft {
         }
         for (i, file) in self.files.borrow().iter().enumerate() {
             if file.stale {
-                self.chip(
-                    &format!("Changed · {}", file.name),
-                    "Review the updated file or remove the attachment",
-                    Some(i),
-                );
+                if matches!(file.payload, Payload::Recover(_)) {
+                    self.chip(&format!("Review · {}", file.name), &file.tooltip(), Some(i));
+                } else {
+                    self.chip(
+                        &format!("Changed · {}", file.name),
+                        "Review the updated file or remove the attachment",
+                        Some(i),
+                    );
+                }
                 if let Some(chip) = self.row.last_child() {
                     chip.add_css_class("file-error");
                 }

@@ -20,7 +20,9 @@ fn replace(files: &mut [File], i: usize, next: File) -> Result<(), &'static str>
                 | (Payload::Extracted(..), Payload::Local)
                 | (Payload::Extracted(..), Payload::Extracted(..))
         );
-    let valid = if old.stale {
+    let valid = if let Payload::Recover(kind) = &old.payload {
+        old.version.is_some() && old.version == next.version && kind.matches(&next)
+    } else if old.stale {
         // A reload cannot opt in to sharing text from a different version.
         !matches!(next.payload, Payload::Extracted(..))
     } else {
@@ -154,6 +156,7 @@ impl File {
             Payload::Paste(_) => "Sends this clipboard image as a PNG.",
             Payload::App => "Mentions this connected app.",
             Payload::Skill => "Requests this installed skill.",
+            Payload::Recover(_) => "Check the original file and review it before sending.",
         }
     }
 }
@@ -215,8 +218,14 @@ impl Draft {
         body.add_css_class("file-inspect");
         let head = gtk::Box::new(H, 8);
         let extracted = matches!(file.payload, Payload::Extracted(..));
+        let recovery = match &original.payload {
+            Payload::Recover(kind) => original.version.clone().map(|v| (v, kind.clone())),
+            _ => None,
+        };
         let title = if candidate.is_some() && extracted {
             "REVIEW DOCUMENT"
+        } else if recovery.is_some() {
+            "REVIEW SAVED FILE"
         } else if candidate.is_some() {
             "REVIEW UPDATE"
         } else {
@@ -293,7 +302,9 @@ impl Draft {
             }
         }
         let row = gtk::Box::new(H, 10);
-        let note = if file.stale {
+        let note = if matches!(file.payload, Payload::Recover(_)) {
+            ui::label(file.delivery(), "minor")
+        } else if file.stale {
             ui::label("File changed or missing. Sending is paused.", "error")
         } else if web {
             ui::label(
@@ -327,7 +338,9 @@ impl Draft {
         row.append(&note);
         let weak = Rc::downgrade(self);
         let revert = (!file.stale && extracted && candidate.is_none()).then(|| file.path_only());
-        let label = if revert.is_some() {
+        let label = if recovery.is_some() {
+            "Attach file"
+        } else if revert.is_some() {
             "Path only"
         } else if extracted {
             "Use text"
@@ -370,7 +383,9 @@ impl Draft {
             } else {
                 original.version.clone()
             };
-            let label = if version.is_some() {
+            let label = if recovery.is_some() {
+                "Check file"
+            } else if version.is_some() {
                 "Extract text"
             } else {
                 "Reload"
@@ -408,6 +423,7 @@ impl Draft {
                 };
                 b.set_sensitive(false);
                 let version = version.clone();
+                let recovery = recovery.clone();
                 if version.is_some() {
                     note.remove_css_class("error");
                     note.set_text("Extracting text locally…");
@@ -420,9 +436,12 @@ impl Draft {
                     note.clone(),
                 );
                 glib::MainContext::default().spawn_local(async move {
-                    let result = gio::spawn_blocking(move || match version {
-                        Some(expected) => File::extract(&path, expected, pages),
-                        None => File::reload(&path).map_err(|_| {
+                    let result = gio::spawn_blocking(move || match (recovery, version) {
+                        (Some((expected, kind)), _) => {
+                            kind.check(&path, &expected).map_err(str::to_owned)
+                        }
+                        (_, Some(expected)) => File::extract(&path, expected, pages),
+                        _ => File::reload(&path).map_err(|_| {
                             "Cannot reload this file. Remove it or choose it again.".to_string()
                         }),
                     })

@@ -20,14 +20,16 @@ impl Tasks {
 }
 fn item(c: &Conversation, page: &ui::Page, web: &chat::Web) -> Item {
     let id = if web.active { &web.id } else { &c.id };
-    let status = if web.active && (web.busy || web.pending.is_some()) {
+    let status = if web.streaming.is_some() {
+        "REPLY"
+    } else if web.active && (web.busy || web.pending.is_some()) {
         "SYNC"
     } else {
         c.badge(page)
     };
     Item {
         key: c.tx.page,
-        title: if id.is_none() {
+        title: if id.is_none() && web.streaming.is_none() {
             let buffer = page.prompt.buffer();
             let start = buffer.start_iter();
             let text = buffer.text(
@@ -101,6 +103,16 @@ impl Client {
         match action {
             Action::Move { key, before } => tabs::reorder(&mut self.tasks.order, key, before),
             Action::Select(key) => self.select_tab(key),
+            Action::Number(n) => {
+                if let Some(key) = tabs::numbered(&self.tasks.order, n) {
+                    // Repeating a shortcut should also reveal a manually
+                    // scrolled-away tab, even though selection won't change.
+                    if key == current {
+                        self.ui.tabs.reveal(key);
+                    }
+                    self.select_tab(key)
+                }
+            }
             Action::New => self.add_tab(None),
             Action::Open(key) => {
                 if !self.inbox.archived
@@ -114,14 +126,14 @@ impl Client {
                 }
             }
             Action::Detach(key) => self.detach_tab(if key == 0 { current } else { key }),
-            Action::Dock(key) => self.dock_tab(key),
+            Action::Dock { key, before } => self.dock_tab(key, before),
             Action::Close(key) => self.close_tab(if key == 0 { current } else { key }, None),
             Action::Discard(key, original) => self.close_tab(key, Some(original)),
         }
         self.sync_tabs();
     }
     fn ready_for_tab(&self) -> bool {
-        if !self.can_navigate() {
+        if !self.can_switch_tab() {
             self.ui.message(
                 "Wait for the current request before moving this tab.",
                 false,
@@ -226,21 +238,21 @@ impl Client {
             .or_else(|| self.tasks.order.get(i.checked_sub(1)?))
             .copied()
     }
-    fn dock_tab(&mut self, key: u64) {
+    fn dock_tab(&mut self, key: u64, before: Option<u64>) {
         let Some(slot) = self.tasks.pages.get_mut(&key) else {
             return;
         };
         let Some(host) = slot.host.take() else { return };
         host.release(&slot.page);
-        self.tasks.order.push(key);
-        if self.can_navigate() {
+        tabs::insert(&mut self.tasks.order, key, before);
+        if self.can_switch_tab() {
             self.select_tab(key);
         }
         self.ui.window.present();
     }
     fn close_tab(&mut self, key: u64, confirmed: Option<String>) {
         if self.tasks.pages.get(&key).is_some_and(|s| s.host.is_some()) {
-            self.dock_tab(key);
+            self.dock_tab(key, None);
             return;
         }
         if !self.tasks.order.contains(&key) || !self.ready_for_tab() {
@@ -248,7 +260,7 @@ impl Client {
         }
         if self.tasks.order.len() == 1 {
             if let Some((&other, _)) = self.tasks.pages.iter().find(|(_, s)| s.host.is_some()) {
-                self.dock_tab(other);
+                self.dock_tab(other, None);
             } else {
                 let w = self.ui.window.clone();
                 gtk::glib::idle_add_local_once(move || w.close());
@@ -274,7 +286,7 @@ impl Client {
         }
         let retain = c.retain(p);
         let text = ui::content(&p.prompt);
-        let unsaved = !text.is_empty() || !p.attachments.is_empty() || c.proposal.is_some();
+        let unsaved = crate::drafts::Drafts::editor(c, p);
         if !retain && (unsaved || w.started()) && confirmed.as_ref() != Some(&text) {
             let tx = self.active.tx.clone();
             let detail = match (unsaved, w.started()) {

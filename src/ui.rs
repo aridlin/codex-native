@@ -277,7 +277,7 @@ impl Ui {
             button.connect_clicked(move |_| emit(&send, Event::Travel(previous)));
         }
         header.append(&travel);
-        let switcher = crate::task_menu::Switcher::new(&window, tx);
+        let switcher = crate::task_menu::Switcher::new(tx);
         header.append(&switcher.button);
         let head = gtk::Box::new(H, 0);
         head.set_hexpand(true);
@@ -1204,7 +1204,11 @@ impl Page {
         flow.selectors
             .append(&plate(&effort, &effort, Style::Field));
         codex_tools.append(&flow.selectors);
-        let chat_tip = short("Attached files upload on Send");
+        let chat_tip = short(if crate::chat::native::registered() {
+            "Native chat  ·  Text only"
+        } else {
+            "Attached files upload on Send"
+        });
         chat_tip.add_css_class("minor");
         chat_tip.set_visible(false);
         tools.append(&chat_tip);

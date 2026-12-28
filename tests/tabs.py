@@ -32,6 +32,7 @@ def backend():
 def exercise(app, screen, home, _mock):
     from Xlib import X, XK, error
     from Xlib.ext import xtest
+    from Xlib.protocol import event
 
     root = screen.screen().root
     ctrl = ("Control_L",)
@@ -108,6 +109,10 @@ def exercise(app, screen, home, _mock):
         key("Tab", mods)
         draft(expected)
 
+    for digit, expected in [("1", "meadow"), ("8", "meadow"), ("2", "garden"), ("9", "pond")]:
+        key(digit, ctrl)
+        draft(expected)
+
     key("w", both)
     detached = wait(lambda: next((w for w in windows() if w.id != main.id), None), "pop-out")
     focus(main)
@@ -129,6 +134,28 @@ def exercise(app, screen, home, _mock):
         "thread/start", "thread/resume", "thread/turns/list", "turn/start", "turn/steer"
     }), calls
 
+    # A blank fourth tab and a detached editor must not bring up a quit
+    # dialog. Make an edit immediately before close to exercise the flush.
+    key("t", ctrl)
+    key("space")
+    key("1", ctrl)
+    key("w", both)
+    child = wait(lambda: next((w for w in windows() if w.id != main.id), None), "draft window")
+    focus(child)
+    key("End")
+    key("s")
+    main.send_event(event.ClientMessage(
+        window=main, client_type=screen.intern_atom("WM_PROTOCOLS"),
+        data=(32, [screen.intern_atom("WM_DELETE_WINDOW"), X.CurrentTime, 0, 0, 0]),
+    ))
+    screen.flush()
+    assert app.wait(timeout=12) == 0
+    state = home / "STATE_HOME/codex-native/drafts"
+    saved, = state.glob("*.json")
+    assert saved.stat().st_mode & 0o777 == 0o600
+    rows = json.loads(saved.read_text())["drafts"]
+    assert sorted(row["text"] for row in rows) == ["garden", "meadows", "ponds"]
+
 
 if __name__ == "__main__":
     if len(sys.argv) != 2 or not __debug__:
@@ -143,4 +170,4 @@ if __name__ == "__main__":
             mock.write_text(f"#!/bin/sh\nexec {command}\n")
             mock.chmod(0o700)
             run_test(Path(sys.argv[1]).resolve(strict=True), home, exercise)
-        print("PASS three drafts, forward and reverse cycling, pop-out edit and docking")
+        print("PASS numbered tabs, cycling, docking, autosave of detached edits and whitespace filtering")

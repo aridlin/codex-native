@@ -50,7 +50,7 @@ impl Client {
         let mut rows = Vec::new();
         let mut push = |c: &Conversation, p: &ui::Page, web: &chat::Web, here: bool| {
             let text = p.prompt.buffer();
-            if text.char_count() == 0 && p.attachments.is_empty() && c.proposal.is_none() {
+            if !super::Drafts::editor(c, p) {
                 return;
             }
             let start = text.start_iter();
@@ -67,7 +67,13 @@ impl Client {
                     cwd: c.path.clone(),
                 },
                 here,
-                preview: sample(&head, c.proposal.is_some()),
+                preview: if let Some(original) = p.recall.original_draft() {
+                    sample(&original, c.proposal.is_some())
+                } else if head.trim().is_empty() && text.char_count() > 180 {
+                    sample(&ui::content(&p.prompt), c.proposal.is_some())
+                } else {
+                    sample(&head, c.proposal.is_some())
+                },
                 attachments: !p.attachments.is_empty() || c.proposal.is_some(),
             });
         };
@@ -296,12 +302,12 @@ impl Client {
                 }
             };
             let (title,details,yes)=match action {
-                Action::Enable=>("Save unsent Codex text on this device?",
-                "This window will save new and existing drafts as plain text in a private local file for this account and workspace. Includes any sensitive text you type. Excludes files, plans, queued messages and ChatGPT chats. Turn off to delete all saved copies.","Enable recovery"),
-                Action::Disable=>("Turn off recovery and erase saved copies?",
-                "All recovered text for this account and workspace will be removed. Open drafts stay in memory.","Turn off and erase"),
+                Action::Enable=>("Save drafts on this device?",
+                "Codex and ChatGPT drafts, including sensitive text and supported attachments, are saved in a private local file for this profile. Turn off autosave to delete those copies.","Enable recovery"),
+                Action::Disable=>("Turn off autosave and erase saved drafts?",
+                "Saved drafts for this profile will be deleted from this device. Open drafts stay in memory.","Turn off and erase"),
                 Action::Delete(_)=>("Delete this recovered draft?",
-                "This removes the saved text from this device.","Delete"),
+                "This removes the saved draft from this device.","Delete"),
                 Action::Restore(_)=>return finish(),
             };
             gtk::AlertDialog::builder().message(title).detail(details).buttons(["Cancel",yes])
@@ -317,19 +323,18 @@ impl Client {
         let enabled = self.recovery.enabled();
         info.append(&ui::label(
             if enabled {
-                "TEXT RECOVERY   /   ON"
+                "AUTOSAVE   /   ON"
             } else {
-                "TEXT RECOVERY   /   OFF"
+                "AUTOSAVE   /   OFF"
             },
             "section",
         ));
-        let issue = self
-            .recovery
-            .issue
-            .or_else(|| (!self.recovery.available()).then_some("Sign in to enable text recovery."));
+        let issue = self.recovery.issue.or_else(|| {
+            (!self.recovery.available()).then_some("Waiting for an account or local profile.")
+        });
         let note = ui::label(
             issue.unwrap_or(if enabled {
-                "Codex text only · private file on this device"
+                "Codex and ChatGPT · private local file"
             } else {
                 "Drafts clear when you quit this window."
             }),
@@ -363,19 +368,20 @@ impl Client {
             &format!("FROM EARLIER SESSIONS   /   {}", rows.len()),
             "section",
         ));
-        let can_restore =
-            !self.web.active && !super::Drafts::live(self) && self.ui.prompt.is_editable();
-        if !can_restore {
-            let label = ui::label("Restore needs an empty Codex composer.", "minor");
-            label.set_wrap(true);
-            list.append(&label);
-        }
-        for (i, text) in rows.iter().enumerate() {
+        for (i, row) in rows.iter().enumerate() {
+            let text = &row.text;
             let card = gtk::Box::new(V, 4);
             card.add_css_class("compact-fields");
             let header = gtk::Box::new(H, 6);
-            header.append(&ui::product_icon(false));
-            let preview = ui::short(&sample(text, false));
+            header.append(&ui::product_icon(row.web));
+            header.append(&ui::label(
+                if row.web { "CHATGPT" } else { "CODEX" },
+                "section",
+            ));
+            if !row.files.is_null() || row.proposal.is_some() {
+                header.append(&icons::icon("mail-attachment-symbolic"));
+            }
+            let preview = ui::short(&sample(text, row.proposal.is_some()));
             preview.add_css_class("title");
             header.append(&preview);
             let expand = gtk::ToggleButton::with_label("View");
@@ -413,7 +419,7 @@ impl Client {
             count.add_css_class("minor");
             actions.append(&count);
             let restore = self.recovery_button(w, "Restore", Action::Restore(i));
-            restore.set_sensitive(can_restore);
+            restore.set_tooltip_text(Some("Restore here or in a new tab if this composer is occupied or belongs to the other mode"));
             actions.append(&restore);
             actions.append(&self.recovery_button(w, "Delete", Action::Delete(i)));
             card.append(&header);

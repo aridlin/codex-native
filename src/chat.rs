@@ -5,6 +5,7 @@ use crate::{
     attachments::upload::{self, Upload},
     emit,
 };
+pub mod native;
 struct Job {
     page: u64,
     id: u64,
@@ -30,6 +31,7 @@ pub enum Action {
 }
 pub enum Input {
     Switch(bool),
+    Native(Box<native::Reply>),
     Connect,
     Refresh,
     Window,
@@ -50,6 +52,8 @@ pub struct Web {
     pub hidden: bool,
     pub switchable: bool,
     pub loaded: bool,
+    pub parent: Option<String>,
+    pub streaming: Option<native::Stream>,
     pub busy: bool,
     pub serial: u64,
     pub pending: Option<Action>,
@@ -73,6 +77,8 @@ impl Web {
         self.id = None;
         self.busy = false;
         self.loaded = false;
+        self.parent = None;
+        self.streaming = None;
         self.window = 32;
         self.window_end = None;
     }
@@ -82,6 +88,8 @@ impl Web {
         self.switchable = false;
         self.signed = false;
         self.loaded = false;
+        self.parent = None;
+        self.streaming = None;
         self.busy = false;
         self.pending = None;
         self.serial += 1;

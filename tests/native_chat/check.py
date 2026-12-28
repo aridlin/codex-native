@@ -1,0 +1,247 @@
+"""Drive the real GTK client with XTEST in an isolated loopback namespace."""
+
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+from Xlib import X, XK, error
+from Xlib.ext import xtest
+
+from provider import serve
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from reconnect import isolated_screen, process, wait
+
+
+def install_standins(home, env):
+    env.update(GIO_USE_VFS="local", XDG_DATA_DIRS="/usr/share",
+               XDG_CONFIG_DIRS=str(home / "CONFIG_HOME"), NO_AT_BRIDGE="1")
+    desktop = home / "DATA_HOME/applications"
+    desktop.mkdir()
+    (desktop / "fixture.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=Local test\n"
+        "Exec=/usr/bin/python3 -B /fixture/tests/native_chat/standins.py login %u\n"
+        "Terminal=false\nNoDisplay=true\nMimeType=x-scheme-handler/http;\n"
+    )
+    (home / "CONFIG_HOME/mimeapps.list").write_text(
+        "[Default Applications]\nx-scheme-handler/http=fixture.desktop;\n"
+    )
+    if Path("/fonts").exists():
+        shutil.copytree("/fonts", home / "DATA_HOME/fonts")
+    subprocess.run(["update-desktop-database", desktop], env=env, check=True)
+    mime = subprocess.check_output(["gio", "mime", "x-scheme-handler/http"], env=env, text=True)
+    assert "fixture.desktop" in mime.splitlines()[0]
+    mock = home / "mock-codex"
+    mock.write_text("#!/bin/sh\nexec /usr/bin/python3 -B /fixture/tests/native_chat/standins.py backend\n")
+    mock.chmod(0o700)
+
+
+def exercise(app, screen, home, service, stop):
+    root = screen.screen().root
+    ctrl = ("Control_L",)
+
+    def window(dialog=False):
+        for w in root.query_tree().children:
+            try:
+                g = w.get_geometry()
+                if w.get_attributes().map_state != X.IsViewable or g.width < 280 or g.height < 90:
+                    continue
+                if (w.id != main.id) if dialog else (w.get_wm_name() == "Codex Native"):
+                    return w
+            except (error.BadWindow, error.BadDrawable):
+                continue
+
+    def focus(w):
+        w.configure(stack_mode=X.Above)
+        w.set_input_focus(X.RevertToParent, X.CurrentTime)
+        screen.sync()
+        time.sleep(0.15)
+
+    def key(name, mods=()):
+        def event(kind, sym):
+            xtest.fake_input(screen, kind, screen.keysym_to_keycode(XK.string_to_keysym(sym)))
+        for mod in mods:
+            event(X.KeyPress, mod)
+        event(X.KeyPress, name)
+        event(X.KeyRelease, name)
+        for mod in reversed(mods):
+            event(X.KeyRelease, mod)
+        screen.sync()
+        time.sleep(0.27 if mods or name == "Return" else 0.024)
+
+    def type_text(text):
+        for char in text:
+            key("space" if char == " " else char)
+
+    def click(x, y, w=None):
+        target = w or main
+        focus(target)
+        point = root.translate_coords(target, x, y)
+        xtest.fake_input(screen, X.MotionNotify, x=point.x, y=point.y)
+        screen.sync()
+        time.sleep(0.06)
+        for kind in (X.ButtonPress, X.ButtonRelease):
+            xtest.fake_input(screen, kind, 1)
+        screen.sync()
+        time.sleep(0.3)
+
+    def expect_text(x, y, expected, copy_button=False):
+        # Disown old copies before every assertion. A stale selection must never pass.
+        w = root.create_window(0, 0, 1, 1, 0, X.CopyFromParent)
+        clip = screen.intern_atom("CLIPBOARD")
+        prop = screen.intern_atom("TEST_SELECTION")
+        utf = screen.intern_atom("UTF8_STRING")
+        w.set_selection_owner(clip, X.CurrentTime)
+        screen.sync()
+        click(x, y)
+        if not copy_button:
+            key("a", ctrl)
+            key("c", ctrl)
+        w.convert_selection(clip, utf, prop, X.CurrentTime)
+        screen.sync()
+        wait(lambda: w.get_full_property(prop, utf) is not None, f"GTK text at {x},{y}", 3)
+        actual = w.get_full_property(prop, utf).value.decode()
+        w.destroy()
+        assert actual == expected, (expected, actual)
+        if not copy_button:
+            key("End")
+
+    def until(event, count=1):
+        def received():
+            assert app.poll() is None and not service.failures, service.failures
+            return service.events.count(event) >= count
+        wait(received, event)
+        time.sleep(0.55)
+
+    def send(chat, interrupt=False):
+        prompt, partial, _ = service.cases[chat]
+        y = 157 if chat == "spring" else 269
+        type_text(prompt)
+        key("Return")
+        until("partial " + chat)
+        expect_text(60, y, partial)
+        if interrupt:
+            key("t", ctrl)
+            time.sleep(0.6)
+            type_text("second draft")
+            key("Tab", ctrl + ("Shift_L",))
+            time.sleep(0.6)
+            expect_text(60, y + 34, partial)
+            click(777, 519)  # Stop before the fixture sends the final text.
+        assert "final " + chat not in service.events
+        service.gate(chat).set()
+        until("final " + chat)
+        if interrupt:
+            y = 382 if chat == "spring" else 519
+            expect_text(128, y, prompt)
+            key("Tab", ctrl)
+            time.sleep(0.6)
+            expect_text(128, 379, "second draft")
+            key("Tab", ctrl + ("Shift_L",))
+            time.sleep(0.6)
+            expect_text(128, y, prompt)
+        else:
+            time.sleep(8.5)  # Let the completion banner slide away.
+
+    def backend_calls():
+        path = home / "codex.log"
+        return path.read_text().splitlines() if path.exists() else []
+
+    wait(lambda: "thread/list" in backend_calls(), "synthetic backend", 35)
+    main = wait(window, "native application")
+    main.configure(x=24, y=34, width=850, height=565)
+    focus(main)
+    time.sleep(0.9)
+    click(177, 262)  # ChatGPT
+    for confirm in (False, True):
+        click(738, 322)  # Connect
+        consent = wait(lambda: window(True), "login confirmation")
+        assert not service.events
+        click(3 * consent.get_geometry().width // 4 if confirm else 140,
+              consent.get_geometry().height - 17, consent)
+    until("history")
+    focus(main)
+    if stop == "spring":
+        click(112, 365)
+        send("spring", interrupt=True)
+    else:
+        if not stop:
+            click(112, 365)
+            send("spring")
+            expect_text(77, 186, service.cases["spring"][2], copy_button=True)
+            click(710, 68)  # Fetch the server-assigned conversation ID.
+            until("open spring")
+        key("b", ctrl)
+        time.sleep(0.55)
+        click(108, 205 if stop else 241)  # Meadow survey
+        until("open alpha")
+        original = "The team saw two herons by the pond and a crane in the reeds."
+        expect_text(79, 186, original, copy_button=True)
+        click(122, 531)
+        send("alpha", interrupt=bool(stop))
+    if not stop:
+        final = service.cases["alpha"][2]
+        expect_text(75, 298, final, copy_button=True)
+        click(710, 68)
+        until("open alpha", 2)
+        events = service.events.copy()
+        click(640, 68)  # Go offline
+        expect_text(74, 186, original, copy_button=True)
+        expect_text(74, 298, final, copy_button=True)
+        click(110, 514)
+        type_text("save my notes")
+        key("Return")
+        expect_text(110, 514, "save my notes")
+        click(770, 515)
+        click(801, 68)  # Clear session copies.
+        assert not window(True) and service.events == events
+
+    assert not service.failures, service.failures
+    assert not set(backend_calls()) & {"thread/start", "turn/start", "turn/steer", "thread/resume"}
+    assert service.prompts == ([stop] if stop else ["spring", "alpha"])
+    assert service.events.count("authorize") == service.events.count("token") == 1
+    assert (home / "callback.log").read_text() == "done\n"
+
+
+def monitor(done, names):
+    while not done.wait(0.05):
+        for comm in Path("/proc").glob("[0-9]*/comm"):
+            try:
+                names.add(comm.read_text().strip().lower())
+            except OSError:
+                pass
+
+
+def run(stop):
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="native-chat-") as directory:
+        home = Path(directory)
+        with isolated_screen(home) as (screen, env), serve() as service:
+            install_standins(home, env)
+            with process(["/fixture/app"], env=env, cwd=home) as app:
+                exercise(app, screen, home, service, stop)
+        print("PASS", "Stop and tabs on " + stop if stop else "login, stream, refresh, offline")
+
+
+if __name__ == "__main__":
+    if not __debug__ or os.geteuid() == 0 or Path("/home").exists():
+        raise SystemExit("Use the disposable test launcher.")
+    signal.alarm(360)
+    interfaces = Path("/proc/net/dev").read_text().splitlines()[2:]
+    assert [line.split(":")[0].strip() for line in interfaces] == ["lo"]
+    done, names = threading.Event(), set()
+    watcher = threading.Thread(target=monitor, args=(done, names), daemon=True)
+    watcher.start()
+    try:
+        for case in sys.argv[1:] or ["full", "spring", "alpha"]:
+            assert case in {"full", "spring", "alpha"}
+            run(None if case == "full" else case)
+    finally:
+        done.set()
+        watcher.join()
+    assert not any(n.startswith(("chrom", "firefox", "node", "webkit", "electron")) for n in names)

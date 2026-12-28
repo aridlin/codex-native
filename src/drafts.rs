@@ -64,7 +64,7 @@ struct Saved {
 }
 impl Saved {
     fn content(&self) -> bool {
-        !self.text.is_empty() || !self.files.is_empty() || self.proposal.is_some()
+        !self.text.trim_start().is_empty() || !self.files.is_empty() || self.proposal.is_some()
     }
     fn bytes(&self) -> usize {
         self.text.len().saturating_add(self.file_bytes)
@@ -80,6 +80,28 @@ fn replace_editor(view: &gtk::TextView, text: &str, cursor: i32, anchor: i32) {
     let at = |n: i32| b.iter_at_offset(n.clamp(0, b.char_count()));
     b.select_range(&at(cursor), &at(anchor));
     view.scroll_mark_onscreen(&b.get_insert());
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct Count {
+    pub codex: usize,
+    pub chatgpt: usize,
+    pub current: bool,
+    pub recovery: bool,
+    pub failed: bool,
+}
+
+impl Count {
+    pub fn total(self) -> usize {
+        self.codex + self.chatgpt
+    }
+    fn add(&mut self, web: bool) {
+        if web {
+            self.chatgpt += 1
+        } else {
+            self.codex += 1
+        }
+    }
 }
 
 impl Drafts {
@@ -111,14 +133,51 @@ impl Drafts {
                 .any(|(key, s)| key.web == web && key.id.is_none() && s.content())
         }
     }
-    pub fn count(&self) -> usize {
-        self.0.borrow().values().filter(|s| s.content()).count()
+    fn parked_count(&self) -> Count {
+        let mut count = Count::default();
+        for (key, saved) in self.0.borrow().iter() {
+            if saved.content() {
+                count.add(key.web);
+            }
+        }
+        count
+    }
+    pub fn count(c: &Client) -> Count {
+        let mut count = c.drafts.parked_count();
+        count.failed = c.recovery.issue.is_some();
+        count.recovery = c.recovery.enabled() && !count.failed;
+        count.current = Self::editor(&c.active, &c.ui.page);
+        if count.current {
+            count.add(c.web.active);
+        }
+        for (task, page, web) in c.other_draft_pages() {
+            if Self::editor(task, page) {
+                count.add(web.active);
+            }
+        }
+        count
+    }
+    pub fn editor(c: &Conversation, p: &ui::Page) -> bool {
+        if !p.attachments.is_empty() || c.proposal.is_some() {
+            return true;
+        }
+        if let Some(text) = p.recall.original_draft() {
+            return !text.trim_start().is_empty();
+        }
+        // Badges update on each edit. Avoid copying a large paste here.
+        let b = p.prompt.buffer();
+        let start = b.start_iter();
+        if start.is_end() {
+            return false;
+        }
+        if !start.char().is_whitespace() {
+            return true;
+        }
+        let mut at = start;
+        at.forward_find_char(|ch| !ch.is_whitespace(), None::<&gtk::TextIter>)
     }
     pub fn live(c: &Client) -> bool {
-        c.ui.prompt.buffer().char_count() != 0
-            || !c.ui.attachments.is_empty()
-            || !c.ui.attachments.ready()
-            || c.active.proposal.is_some()
+        Self::editor(&c.active, &c.ui.page) || !c.ui.attachments.ready()
     }
     pub fn empty_thread(c: &Client) -> bool {
         !c.web.active && c.active.id.is_some() && c.ui.transcript.first_child().is_none()
@@ -217,7 +276,7 @@ impl Drafts {
     /// callback must never overwrite freshly typed text or a running turn.
     pub fn restore(&self, c: &mut Client) -> bool {
         let key = Key::current(c);
-        self.restore_from(c, key)
+        self.restore_from(c, key) || c.restore_thread_draft()
     }
     fn restore_from(&self, c: &mut Client, key: Key) -> bool {
         let id = if c.web.active {
@@ -311,7 +370,7 @@ mod tests {
                 );
             }
         }
-        assert_eq!(d.count(), 4);
+        assert_eq!(d.parked_count().total(), 4);
         d.store(Key::new(false, None, 9), Saved::default());
         let parked = d.0.borrow();
         assert_eq!(parked.len(), 3);
@@ -345,6 +404,19 @@ mod tests {
         );
         drafts.clear();
         assert!(drafts.empty_rows().is_empty());
+    }
+    #[test]
+    fn count_only_unsent_content_and_distinguish_parked_products() {
+        let d = Drafts::default();
+        insert(&d, false, Some("blank"), "  \t\r\n\u{2003}");
+        insert(&d, true, None, "  ");
+        assert_eq!(d.parked_count().total(), 0);
+        insert(&d, true, None, "  my idea");
+        insert(&d, false, Some("work"), "one");
+        insert(&d, true, Some("chat"), "two");
+        let counts = d.parked_count();
+        assert_eq!((counts.codex, counts.chatgpt), (1, 2));
+        assert!(!d.has(false, Some("blank")));
     }
     #[test]
     fn capacity_counts_utf8_bytes_and_keeps_saved_entries() {

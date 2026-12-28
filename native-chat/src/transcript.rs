@@ -6,6 +6,7 @@ use std::collections::HashSet;
 pub struct Row {
     pub id: String,
     pub title: String,
+    pub updated_at: i64,
 }
 #[derive(Debug, PartialEq, Eq)]
 pub struct Page {
@@ -50,6 +51,10 @@ impl Page {
             rows.push(Row {
                 id: key.into(),
                 title: row["title"].as_str().unwrap_or("").into(),
+                updated_at: row["update_time"]
+                    .as_f64()
+                    .filter(|t| *t > 0.0 && *t <= 253402300799.0)
+                    .unwrap_or_default() as i64,
             });
         }
         Ok(Self {

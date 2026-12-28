@@ -108,6 +108,9 @@ impl Attachments {
         prepare(&self.0.files.borrow())
     }
     pub fn set_web(&self, web: bool) {
+        self.0
+            .button
+            .set_visible(!web || !crate::chat::native::registered());
         if self.0.web.replace(web) != web {
             self.0.button.set_tooltip_text(Some(if web {
                 "Attach files · Ctrl+O\nSend uploads the original files to ChatGPT. Up to 10 files, 20 MiB total."

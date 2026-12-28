@@ -1,6 +1,6 @@
 use crate::{
     Client, Event, Phase, Request,
-    chat::{Action, Input},
+    chat::{Action, Input, native},
     emit, inbox,
     transcript::{items, string, title},
     ui,
@@ -13,6 +13,26 @@ mod filter;
 pub use filter::RecentFilter;
 
 impl Client {
+    pub fn reset_chat_title(&self) {
+        let Some(id) = self.web.id.as_deref() else {
+            return;
+        };
+        let row = self
+            .inbox
+            .live
+            .get(id)
+            .or_else(|| self.inbox.imported.get(id))
+            .or_else(|| {
+                self.inbox
+                    .site
+                    .iter()
+                    .chain(&self.inbox.catalog)
+                    .find(|r| r["id"] == id)
+            });
+        self.ui
+            .title
+            .set_text(&row.map(title).unwrap_or_else(|| "ChatGPT chat".into()));
+    }
     pub fn clear_chat_copies(&mut self) {
         self.inbox.site.clear();
         self.inbox.live.clear();
@@ -123,6 +143,7 @@ impl Client {
         self.refresh_badges();
         self.ui.more.set_visible(
             self.inbox.extra
+                || self.native_more()
                 || (self.inbox.filter != inbox::Filter::ChatGpt && !self.cursor.is_null()),
         );
         self.ui.more.set_sensitive(true);
@@ -133,7 +154,7 @@ impl Client {
             self.inbox.catalog_error.clone()
         };
         self.ui.source_info.set_text(&format!(
-            "{index}\n{} imported · {} in browser",
+            "{index}\n{} imported · {} synced",
             self.inbox.imported.len(),
             self.inbox.site.len()
         ));
@@ -242,7 +263,9 @@ impl Client {
         if !self.web.active {
             return;
         }
-        u.attachments.set_sensitive(!sending);
+        let native = native::registered();
+        u.attachments
+            .set_sensitive(!sending && (!native || !u.attachments.is_empty()));
         u.spinner
             .set_visible(self.web.busy || self.web.pending.is_some());
         if self.foreground {
@@ -259,8 +282,10 @@ impl Client {
             }));
         u.older.set_sensitive(!holding);
         let fresh = self.web.id.is_none();
-        let started = self.web.started();
-        let live = self.web.signed && (fresh || self.web.loaded);
+        let started = self.web.started()
+            || self.native.connected()
+            || self.web.pending == Some(Action::Connect);
+        let live = self.is_chat_signed() && (fresh || self.web.loaded);
         let available = self.web.pending.is_none() && !self.web.busy;
         u.web_window
             .set_visible(started && self.web.switchable && (self.web.signed || self.web.hidden));
@@ -275,76 +300,108 @@ impl Client {
         } else {
             "Keep this connection running in the background until you disconnect or quit"
         }));
-        u.web_refresh.set_visible(started);
+        u.web_refresh
+            .set_visible(started && (!native || self.native.connected()));
         u.web_refresh.set_sensitive(available);
         let copies = !self.inbox.site.is_empty() || !self.inbox.live.is_empty();
         let offline = !started && copies && !self.has_other_chat_connection();
-        u.web_offline.set_visible(started && self.web.signed);
-        u.web_offline.set_sensitive(available);
+        u.web_offline.set_visible(started && self.is_chat_signed());
+        u.web_offline.set_tooltip_text(Some(if native {"Sign out and keep loaded messages in memory until you clear them, reconnect or quit"}else{"Close the temporary browser and keep loaded messages in memory until you clear them, reconnect or quit"}));
+        u.web_offline
+            .set_sensitive(available && !self.native.sending());
         u.disconnect.set_visible(started || offline);
-        u.disconnect.set_tooltip_text(Some(if started {
+        u.disconnect.set_tooltip_text(Some(if started && native {
+            "End the native connection and clear session copies"
+        } else if started {
             "Disconnect, close the temporary browser and clear session copies"
         } else {
             "Clear offline ChatGPT copies from this session"
         }));
-        u.disconnect
-            .set_sensitive(!holding || self.web.pending == Some(Action::Connect));
+        u.disconnect.set_sensitive(
+            (!holding || self.web.pending == Some(Action::Connect)) && !self.native.sending(),
+        );
         u.connect.set_visible(!live);
-        u.connect.set_sensitive(available);
+        u.connect
+            .set_sensitive(available && !self.native.signing_in());
         u.connect.set_label(if !started {
             "Connect"
-        } else if self.web.signed {
+        } else if self.is_chat_signed() {
             "Load chat"
         } else {
             "Sync chats"
         });
-        u.chat_notice
-            .set_text(if matches!(self.web.pending, Some(Action::Window(_))) {
-                "Switching browser…"
-            } else if self.web.pending == Some(Action::Offline) {
-                "Closing browser…"
-            } else if sending && !u.attachments.is_empty() {
-                "Uploading to ChatGPT…"
-            } else if self.web.busy {
-                "ChatGPT is replying…"
-            } else if self.web.pending.is_some() {
-                "Connecting to ChatGPT…"
-            } else if live {
-                if self.web.hidden {
-                    "ChatGPT  ·  Background"
-                } else {
-                    "ChatGPT  ·  Connected"
-                }
-            } else if self.web.hidden && !self.web.signed {
-                "Show browser to sign in"
-            } else if started && !self.web.signed {
-                "Sign in in the browser, then sync"
-            } else if !fresh
-                && !self
-                    .inbox
-                    .messages(self.web.id.as_deref().unwrap_or(""))
-                    .is_empty()
-            {
-                "ChatGPT  ·  Local copy"
-            } else if !fresh {
-                "ChatGPT  ·  Connect to read"
+        u.chat_notice.set_text(if self.native.signing_in() {
+            "Finish sign-in in your browser"
+        } else if native && sending {
+            "ChatGPT  ·  Replying…"
+        } else if native && live {
+            "ChatGPT  ·  Native"
+        } else if matches!(self.web.pending, Some(Action::Window(_))) {
+            "Switching browser…"
+        } else if self.web.pending == Some(Action::Offline) {
+            "Closing browser…"
+        } else if sending && !u.attachments.is_empty() {
+            "Uploading to ChatGPT…"
+        } else if self.web.busy {
+            "ChatGPT is replying…"
+        } else if self.web.pending.is_some() {
+            "Connecting to ChatGPT…"
+        } else if live {
+            if self.web.hidden {
+                "ChatGPT  ·  Background"
             } else {
-                "ChatGPT  ·  Connect to chat"
-            });
+                "ChatGPT  ·  Connected"
+            }
+        } else if self.web.hidden && !self.web.signed {
+            "Show browser to sign in"
+        } else if self.native.connected() {
+            "ChatGPT  ·  Load chat"
+        } else if started && !self.web.signed {
+            "Sign in in the browser, then sync"
+        } else if !fresh
+            && !self
+                .inbox
+                .messages(self.web.id.as_deref().unwrap_or(""))
+                .is_empty()
+        {
+            "ChatGPT  ·  Local copy"
+        } else if !fresh {
+            "ChatGPT  ·  Connect to read"
+        } else {
+            "ChatGPT  ·  Connect to chat"
+        });
         u.prompt.set_editable(!sending);
+        if native && sending {
+            u.action.set_text("■  STOP");
+            u.send.set_sensitive(true);
+            u.send.set_tooltip_text(Some(
+                "Stop receiving this reply locally. The service may still finish it.",
+            ));
+            return;
+        }
         u.send.set_sensitive(
-            available && live && u.attachments.ready() && !ui::content(&u.prompt).trim().is_empty(),
+            available
+                && live
+                && (!native || u.attachments.is_empty())
+                && u.attachments.ready()
+                && !ui::content(&u.prompt).trim().is_empty(),
         );
         u.action.set_text("▷  SEND");
-        u.send.set_tooltip_text(Some(if live {
-            "Send to the connected ChatGPT window"
-        } else {
-            "Connect and sync before sending. Your draft will stay here."
-        }));
+        u.send
+            .set_tooltip_text(Some(if native && !u.attachments.is_empty() {
+                "Native chat currently supports text only. Remove attachments first."
+            } else if native && live {
+                "Send through the native connection"
+            } else if live {
+                "Send to the connected ChatGPT window"
+            } else {
+                "Connect and sync before sending. Your draft will stay here."
+            }));
     }
     pub fn chat_input(&mut self, input: Input) {
         let tx = self.active.tx.clone();
         match input {
+            Input::Native(reply) => self.native_reply(*reply),
             Input::Switch(web) => {
                 if self.active.id.is_none()
                     && self.web.id.is_none()
@@ -399,6 +456,9 @@ impl Client {
                     self.ui.message("Could not open the default browser.", true);
                 }
             }
+            Input::Disconnect if native::registered() => self.native_disconnect(false),
+            Input::Offline if native::registered() => self.native_disconnect(true),
+            Input::Connect | Input::Refresh if native::registered() => self.native_connect(),
             Input::Disconnect => {
                 if !self.web.started() && self.has_other_chat_connection() {
                     return;
@@ -536,7 +596,9 @@ impl Client {
         {
             self.viewed();
         }
-        if self.web.signed && local.is_none() {
+        if self.native.connected() && local.is_none() {
+            self.native_open();
+        } else if self.web.signed && local.is_none() {
             self.web.run(Action::Open, "", &self.active.tx);
         }
     }
@@ -589,11 +651,22 @@ impl Client {
     }
     pub fn web_send(&mut self) {
         let text = ui::content(&self.ui.prompt);
-        if !self.web.signed || self.web.id.is_some() && !self.web.loaded {
+        if !self.is_chat_signed() || self.web.id.is_some() && !self.web.loaded {
             self.ui.message(
                 "Connect to ChatGPT and sync first. Your draft is still here.",
                 true,
             );
+            return;
+        }
+        if native::registered() {
+            if !self.ui.attachments.is_empty() {
+                self.ui.message(
+                    "Native chat currently supports text only. Remove attachments first.",
+                    true,
+                )
+            } else {
+                self.native_send(text)
+            }
             return;
         }
         if text.trim().is_empty() && !self.ui.attachments.is_empty() {

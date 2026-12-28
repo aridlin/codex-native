@@ -93,6 +93,7 @@ const ITEMS: &[Item] = &[
     key("Open actions", "F1 or Ctrl .", "palette shortcuts"),
     key("Toggle the sidebar", "Ctrl B", "history"),
     key("Filter chat titles", "Ctrl K", "search sidebar"),
+    key("Go to tab 1–8 or the last tab", "Ctrl 1–8 / Ctrl 9", "switch numbered tabs"),
     key("Cycle through tabs or open tasks", "Ctrl Tab / Ctrl Shift Tab", "switch previous next"),
     key("Focus a question", "Ctrl Shift A", "answer"),
     key("Quote selected text in a reply", "Ctrl R", "message draft selection code"),

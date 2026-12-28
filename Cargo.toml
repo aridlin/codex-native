@@ -1,11 +1,13 @@
 [package]
 name = "codex-native"
-version = "0.34.0"
+version = "0.35.0"
 edition = "2024"
 rust-version = "1.90"
 
 [dependencies]
+native-chat = { path = "native-chat" }
 gtk = { package = "gtk4", version = "0.10", features = ["v4_12"] }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 libc = "0.2"
 futures-channel = "0.3"

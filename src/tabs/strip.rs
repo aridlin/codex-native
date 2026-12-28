@@ -190,62 +190,97 @@ impl Tab {
 
 type Tabs = Rc<RefCell<Vec<Tab>>>;
 
-fn destination(tabs: &[Tab], strip: &gtk::Widget, x: f64) -> Option<u64> {
-    tabs.iter()
-        .find(|t| {
-            t.root
-                .compute_bounds(strip)
-                .is_some_and(|r| x < f64::from(r.x() + r.width() / 2.))
-        })
-        .map(|t| t.key)
-}
-
-fn highlight(tabs: &[Tab], before: Option<u64>, visible: bool) {
-    for t in tabs {
-        if visible && before == Some(t.key) {
-            t.root.add_css_class("drop-before");
-        } else {
-            t.root.remove_css_class("drop-before");
+// Use the full tab rectangles in the drop target's coordinate space. GTK
+// includes the viewport translation here, even for partially clipped tabs.
+fn insertion(bounds: impl Iterator<Item = (u64, f32, f32)>, x: f64) -> (Option<u64>, i32) {
+    let mut end = 0.0_f32;
+    for (key, left, width) in bounds {
+        if x < f64::from(left + width / 2.) {
+            return (Some(key), left.round() as i32);
         }
-        t.root.remove_css_class("drop-last");
+        end = left + width;
     }
-    if visible
-        && before.is_none()
-        && let Some(last) = tabs.last()
-    {
-        last.root.add_css_class("drop-last");
+    (None, end.round() as i32)
+}
+
+fn destination(tabs: &[Tab], strip: &gtk::Widget, x: f64) -> (Option<u64>, i32) {
+    let bounds = tabs.iter().filter_map(|t| {
+        let r = t.root.compute_bounds(strip)?;
+        Some((t.key, r.x(), r.width()))
+    });
+    insertion(bounds, x)
+}
+
+// Paint over the viewport, so an insertion at a clipped edge remains
+// visible. No per-tab CSS changes or animation while the pointer hovers.
+fn marker(
+    widget: &gtk::Box,
+    scroll: &gtk::ScrolledWindow,
+) -> impl Fn(Option<i32>) + Clone + 'static {
+    let layer = gtk::Overlay::new();
+    layer.set_child(Some(scroll));
+    let mark = gtk::DrawingArea::new();
+    mark.set_can_target(false);
+    layer.add_overlay(&mark);
+    widget.append(&layer);
+    let position = Rc::new(Cell::new(None::<i32>));
+    let paint = position.clone();
+    mark.set_draw_func(move |_, c, width, height| {
+        let Some(x) = paint.get() else { return };
+        let x = f64::from(x.clamp(6, (width - 6).max(6)));
+        let h = f64::from(height);
+        // Pixel-stepped ivory tips, dark keyline and orange spine.
+        c.set_source_rgb(0.01, 0.11, 0.06);
+        c.rectangle(x - 3., 0., 6., h);
+        let _ = c.fill();
+        c.set_source_rgb(1., 0.67, 0.41);
+        c.rectangle(x - 2., 0., 4., h);
+        let _ = c.fill();
+        c.set_source_rgb(0.96, 0.95, 0.85);
+        for (i, half) in [6., 4., 2.].into_iter().enumerate() {
+            let y = i as f64 * 2.;
+            c.rectangle(x - half, y, half * 2., 2.);
+            c.rectangle(x - half, h - y - 2., half * 2., 2.);
+        }
+        let _ = c.fill();
+    });
+    move |x| {
+        if position.replace(x) != x {
+            mark.queue_draw();
+        }
     }
 }
 
-fn accept(tx: &Sender, widget: &gtk::Box, tabs: &Tabs) {
+fn accept(tx: &Sender, widget: &gtk::Box, scroll: &gtk::ScrolledWindow, tabs: &Tabs) {
     // One target covers tab labels, close buttons, gaps and the empty bar.
     let target = gtk::DropTarget::new(Ticket::static_type(), gdk::DragAction::MOVE);
+    let highlight = marker(widget, scroll);
     let list = tabs.clone();
+    let show = highlight.clone();
     target.connect_motion(move |d, x, _| {
         if let Some(strip) = d.widget() {
-            let tabs = list.borrow();
-            highlight(&tabs, destination(&tabs, &strip, x), true);
+            show(Some(destination(&list.borrow(), &strip, x).1));
         }
         gdk::DragAction::MOVE
     });
-    let list = tabs.clone();
-    target.connect_leave(move |_| highlight(&list.borrow(), None, false));
+    let hide = highlight.clone();
+    target.connect_leave(move |_| hide(None));
     let list = tabs.clone();
     let tx = tx.clone();
     target.connect_drop(move |d, value, x, _| {
+        highlight(None);
         let (Ok(Ticket { key, detached }), Some(strip)) = (value.get::<Ticket>(), d.widget())
         else {
             return false;
         };
         let tabs = list.borrow();
-        highlight(&tabs, None, false);
+        let (before, _) = destination(&tabs, &strip, x);
         if detached {
-            emit(&tx, Event::Tab(Action::Dock(key)));
+            emit(&tx, Event::Tab(Action::Dock { key, before }));
         } else {
             let Some(from) = tabs.iter().position(|t| t.key == key) else {
                 return false;
             };
-            let before = destination(&tabs, &strip, x);
             if before != Some(key) && before != tabs.get(from + 1).map(|t| t.key) {
                 emit(&tx, Event::Tab(Action::Move { key, before }));
             }
@@ -278,10 +313,11 @@ impl Strip {
             .hscrollbar_policy(gtk::PolicyType::External)
             .vscrollbar_policy(gtk::PolicyType::Never)
             .build();
-        widget.append(&scroll);
         let tabs = Tabs::default();
-        if !detached {
-            accept(tx, &widget, &tabs);
+        if detached {
+            widget.append(&scroll);
+        } else {
+            accept(tx, &widget, &scroll, &tabs);
             let wheel = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
             let adj = scroll.hadjustment();
             wheel.connect_scroll(move |s, _, dy| {
@@ -320,7 +356,7 @@ impl Strip {
                 emit(
                     &send,
                     Event::Tab(if detached {
-                        Action::Dock(key)
+                        Action::Dock { key, before: None }
                     } else {
                         Action::Detach(key)
                     }),
@@ -338,6 +374,19 @@ impl Strip {
             active,
             tabs,
             items: RefCell::default(),
+        }
+    }
+
+    fn scroll_to(tab: &gtk::Overlay, row: &gtk::Box, adj: &gtk::Adjustment) {
+        if let Some(r) = tab.compute_bounds(row) {
+            let start = f64::from(r.x());
+            adj.clamp_page(start, start + f64::from(r.width()));
+        }
+    }
+
+    pub(super) fn reveal(&self, key: u64) {
+        if let Some(tab) = self.tabs.borrow().iter().find(|t| t.key == key) {
+            Self::scroll_to(&tab.root, &self.row, &self.scroll.hadjustment());
         }
     }
 
@@ -393,11 +442,8 @@ impl Strip {
                     if first.take() {
                         return glib::ControlFlow::Continue;
                     }
-                    if let Some(row) = row.upgrade()
-                        && let Some(r) = w.compute_bounds(&row)
-                    {
-                        let start = f64::from(r.x());
-                        adj.clamp_page(start, start + f64::from(r.width()));
+                    if let Some(row) = row.upgrade() {
+                        Self::scroll_to(w, &row, &adj);
                     }
                     glib::ControlFlow::Break
                 });
@@ -405,5 +451,39 @@ impl Strip {
         }
         self.tabs.replace(tabs);
         self.items.replace(items);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn left_and_right_halves_target_the_indicated_gap() {
+        let at = |x| {
+            super::insertion(
+                [(1, 0., 166.), (7, 166., 218.), (2, 384., 166.)].into_iter(),
+                x,
+            )
+        };
+        assert_eq!(at(26.), (Some(1), 0));
+        assert_eq!(at(82.9), (Some(1), 0));
+        assert_eq!(at(83.), (Some(7), 166));
+        assert_eq!(at(222.), (Some(7), 166));
+        assert_eq!(at(276.), (Some(2), 384));
+        assert_eq!(at(520.), (None, 550));
+        assert_eq!(at(680.), (None, 550));
+    }
+
+    #[test]
+    fn scrolled_viewport_uses_translated_midpoints() {
+        let at = |x| {
+            super::insertion(
+                [(1, -270., 166.), (7, -104., 218.), (2, 114., 166.)].into_iter(),
+                x,
+            )
+        };
+        assert_eq!(at(1.), (Some(7), -104));
+        assert_eq!(at(6.), (Some(2), 114));
+        assert_eq!(at(196.), (Some(2), 114));
+        assert_eq!(at(198.), (None, 280));
     }
 }

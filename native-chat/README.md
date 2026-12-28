@@ -1,6 +1,6 @@
 # Native conversation transport
 
-This independent Rust library implements the first part of the chat networking port. It has no WebView, browser worker, or JavaScript runtime. It is included as source, separate from the GTK executable.
+The [GTK client](../src/chat/native.rs) uses this Rust library to sign in, load and refresh history, and stream replies. The native connection has no WebView, browser worker or JavaScript runtime. A distributor must supply a trusted client registration when building. The release has no production registration.
 
 **Current status** — The local tests cover the protocol end to end with a synthetic provider. Personal ChatGPT sign-in and live access are unverified. The library has no registered ChatGPT client identity or production configuration. The desktop app's existing ChatGPT connection still uses the optional browser bridge. Codex uses its own app server.
 
@@ -11,9 +11,11 @@ This independent Rust library implements the first part of the chat networking p
 - [History](src/transcript.rs) uses offset pagination and follows the selected leaf back through its parents. It filters hidden content and tool messages and rejects inconsistent conversation IDs, cycles and missing parents.
 - [Replies](src/stream.rs) use [server-sent events](src/sse.rs). The text path accepts full snapshots and a subset of incremental updates. It reports incomplete streams separately and returns the conversation ID for a follow-up.
 
-This is a clean implementation of the text path. WebSocket delivery, service-specific preparation, file uploads, multimodal output, durable credentials and the GTK account switch are outside this module. The login test checks a standard OAuth flow. It cannot establish that a provider will grant an independent application access to its users' personal conversations.
+This is a clean implementation of the text path. WebSocket delivery, service-specific preparation, file uploads, multimodal output, and durable credentials are outside this module. GTK owns the connection, clears account-specific copies on disconnect, and routes streaming updates to the originating tab. Stopping local receipt restores the draft without replaying the send. The login test checks a standard OAuth flow. It cannot establish that a provider will grant an independent application access to its users' personal conversations.
 
 ## Verify locally
+
+The [GTK regression suite](../tests/native_chat/README.md) exercises the whole app with a disposable issuer, including tab switches while a reply is in flight. To run the transport tests alone, use the commands below.
 
 ```sh
 cargo test --locked --manifest-path native-chat/Cargo.toml

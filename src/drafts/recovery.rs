@@ -1,6 +1,5 @@
-//! Optional Codex text recovery. The private snapshot itself is the opt-in.
-//! Never record titles, thread IDs, paths, attachments or web conversations.
-//! Recovery always lands in a shelf, never implicitly in a new chat.
+//! Local draft autosave. One writer per profile, with an explicit persistent opt-out.
+//! An account switch flushes the old profile before any new draft can be loaded.
 use super::{Drafts, replace_editor};
 use crate::{Client, Event, chat, emit, remote, ui};
 use gtk::{glib, prelude::*};
@@ -13,10 +12,10 @@ use std::{
     time::Duration,
 };
 
-const COUNT: usize = 64;
-const SINGLE: usize = 256 * 1024;
-const TOTAL: usize = 2 * 1024 * 1024;
-const RAW: u64 = 6 * TOTAL as u64 + 4096;
+const COUNT: usize = 256;
+const SINGLE: usize = 2 * 1024 * 1024;
+const TOTAL: usize = 16 * 1024 * 1024;
+const RAW: u64 = 32 * 1024 * 1024;
 const UNAVAILABLE: &str = "Recovery needs a verified ChatGPT account and workspace.";
 const PRIVATE: &str = "Cannot open a private draft file. Check your state folder.";
 const BUSY: &str = "Another window has this account’s recovery file open.";
@@ -36,7 +35,7 @@ pub struct Recovery {
 struct Store {
     path: PathBuf,
     _lock: crate::file_lock::FileLock,
-    older: Vec<String>,
+    older: Vec<Record>,
     last: Vec<u8>,
 }
 #[derive(Clone, Copy)]
@@ -46,57 +45,125 @@ pub enum Action {
     Restore(usize),
     Delete(usize),
 }
+// An older text-only shelf (v1) is read as unbound Codex drafts. Only a
+// verified Codex thread in this profile can restore automatically. Personal
+// ChatGPT may have a different sign-in, so never guess its destination.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Record {
+    pub web: bool,
+    pub text: String,
+    id: Option<String>,
+    cursor: i32,
+    anchor: i32,
+    plan: bool,
+    pub proposal: Option<String>,
+    pub files: Value,
+}
+impl Record {
+    fn valid(&self) -> bool {
+        (!self.text.trim_start().is_empty() || self.proposal.is_some() || !self.files.is_null())
+            && !self.text.contains('\0')
+            && self
+                .proposal
+                .as_ref()
+                .is_none_or(|s| !s.is_empty() && !s.contains('\0'))
+            && self
+                .id
+                .as_ref()
+                .is_none_or(|s| !s.is_empty() && s.len() <= 512 && !s.contains('\0'))
+            && (!self.web || (self.id.is_none() && self.proposal.is_none() && !self.plan))
+            && (self.files.is_null() || self.files.as_array().is_some_and(|a| !a.is_empty()))
+    }
+    fn source(&mut self, web: bool, id: &Option<String>) {
+        self.web = web;
+        if !web {
+            self.id.clone_from(id);
+        }
+    }
+}
 #[derive(Default)]
 struct Snapshot {
-    texts: Vec<String>,
+    rows: Vec<Record>,
     bytes: usize,
-    skipped: bool,
-}
-// Filter before reading any editor content, including detached windows.
-fn codex_editors<'a, T>(
-    pages: impl Iterator<Item = (T, &'a chat::Web)>,
-) -> impl Iterator<Item = T> {
-    pages.filter_map(|(page, web)| (!web.active).then_some(page))
+    issue: Option<&'static str>,
 }
 impl Snapshot {
-    fn push(&mut self, text: &str) {
-        if text.is_empty() || text.trim().is_empty() {
+    fn push(&mut self, row: Record) {
+        let size = row.text.len() + row.proposal.as_ref().map_or(0, String::len);
+        if !row.valid() || self.rows.len() >= COUNT || size > SINGLE || self.bytes + size > TOTAL {
+            self.issue = Some(LIMIT);
             return;
         }
-        if self.texts.len() >= COUNT
-            || text.len() > SINGLE
-            || self.bytes + text.len() > TOTAL
-            || text.contains('\0')
-        {
-            self.skipped = true;
-            return;
-        }
-        self.bytes += text.len();
-        self.texts.push(text.to_owned());
+        self.bytes += size;
+        self.rows.push(row);
     }
-    fn editor(&mut self, page: &ui::Page) {
-        if let Some(text) = page.recall.original_draft() {
-            self.push(&text);
-        } else if page.prompt.buffer().char_count() as usize > SINGLE {
-            self.skipped = true;
+    fn collect(&mut self, mut row: Record, files: Result<Value>) {
+        match files {
+            Ok(data) => row.files = data,
+            Err(e) => self.issue = Some(e),
+        }
+        if !row.text.trim_start().is_empty() || row.proposal.is_some() || !row.files.is_null() {
+            self.push(row);
+        }
+    }
+    fn editor(&mut self, c: &crate::Conversation, page: &ui::Page, web: &chat::Web) {
+        if !Drafts::editor(c, page) {
+            return;
+        }
+        let b = page.prompt.buffer();
+        let original = page.recall.original_draft();
+        if original.is_none() && b.char_count() as usize > SINGLE {
+            self.issue = Some(LIMIT);
+            return;
+        }
+        let (cursor, anchor) = if original.is_some() {
+            (i32::MAX, i32::MAX)
         } else {
-            self.push(&ui::content(&page.prompt));
-        }
+            (
+                b.cursor_position(),
+                b.iter_at_mark(&b.selection_bound()).offset(),
+            )
+        };
+        let mut row = Record {
+            text: original.unwrap_or_else(|| ui::content(&page.prompt)),
+            cursor,
+            anchor,
+            plan: !web.active && page.plan.is_active(),
+            proposal: c.proposal.clone(),
+            ..Default::default()
+        };
+        row.source(web.active, &c.id);
+        self.collect(row, page.attachments.recovery());
     }
-    fn decode(raw: &[u8]) -> Result<Vec<String>> {
-        let v = serde_json::from_slice::<Value>(raw).map_err(|_| INVALID)?;
-        if v["version"] != 1 {
+    fn decode(raw: &[u8]) -> Result<Vec<Record>> {
+        let mut v = serde_json::from_slice::<Value>(raw).map_err(|_| INVALID)?;
+        let version = v["version"].as_u64().ok_or(INVALID)?;
+        if !matches!(version, 1 | 2) {
+            return Err(INVALID);
+        }
+        let rows = v["drafts"].as_array_mut().ok_or(INVALID)?;
+        if rows.len() > COUNT {
             return Err(INVALID);
         }
         let mut snapshot = Self::default();
-        let rows = v["drafts"].as_array().ok_or(INVALID)?;
-        for row in rows {
-            snapshot.push(row.as_str().ok_or(INVALID)?);
+        for row in rows.drain(..) {
+            let item = if version == 1 {
+                Record {
+                    text: row.as_str().ok_or(INVALID)?.to_owned(),
+                    cursor: i32::MAX,
+                    anchor: i32::MAX,
+                    ..Default::default()
+                }
+            } else {
+                serde_json::from_value(row).map_err(|_| INVALID)?
+            };
+            snapshot.push(item);
         }
-        if snapshot.skipped || snapshot.texts.len() != rows.len() {
+        if snapshot.issue.is_some() {
             return Err(INVALID);
         }
-        Ok(snapshot.texts)
+        Ok(snapshot.rows)
     }
 }
 
@@ -161,7 +228,10 @@ impl Store {
     }
     fn write(&mut self, snapshot: Snapshot) -> Result<()> {
         let raw =
-            serde_json::to_vec(&json!({"version":1,"drafts":snapshot.texts})).map_err(|_| WRITE)?;
+            serde_json::to_vec(&json!({"version":2,"drafts":snapshot.rows})).map_err(|_| WRITE)?;
+        if raw.len() as u64 > RAW {
+            return Err(LIMIT);
+        }
         if regular(&self.path)? == self.last.is_empty() {
             return Err(WRITE);
         }
@@ -175,8 +245,8 @@ impl Store {
             .map_err(|_| WRITE)?;
             self.last = raw;
         }
-        if snapshot.skipped {
-            return Err(LIMIT);
+        if let Some(e) = snapshot.issue {
+            return Err(e);
         }
         Ok(())
     }
@@ -188,14 +258,64 @@ impl Recovery {
     pub fn available(&self) -> bool {
         self.path.is_some() && (self.enabled() || self.issue.is_none())
     }
-    pub fn rows(&self) -> &[String] {
+    pub(super) fn rows(&self) -> &[Record] {
         self.store.as_ref().map_or(&[], |s| s.older.as_slice())
     }
 }
 
+fn scope(identity: &Value) -> Option<String> {
+    if !identity.is_object() {
+        return None;
+    }
+    match identity["account"]["type"].as_str() {
+        Some("chatgpt") => remote::account_key(identity),
+        Some("apiKey") | None => {
+            // Local and API profiles have no verified user or workspace ID.
+            // Keep them separate from each other and from every cloud account.
+            let home = std::env::var_os("CODEX_HOME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| glib::home_dir().join(".codex"));
+            let bucket = if identity["account"]["type"] == "apiKey" {
+                "api"
+            } else {
+                "local"
+            };
+            glib::compute_checksum_for_data(
+                glib::ChecksumType::Sha256,
+                home.as_os_str().as_encoded_bytes(),
+            )
+            .map(|s| format!("{bucket}-{s}"))
+        }
+        _ => None,
+    }
+}
+
+impl Store {
+    fn automatic(path: &Path) -> Result<Option<Self>> {
+        if regular(&path.with_extension("off"))? {
+            return Ok(None);
+        }
+        Self::open(path, !regular(path)?)
+    }
+    fn disable(&self) -> Result<()> {
+        let marker = self.path.with_extension("off");
+        regular(&marker)?;
+        glib::file_set_contents_full(
+            &marker,
+            b"off\n",
+            glib::FileSetContentsFlags::CONSISTENT,
+            0o600,
+        )
+        .map_err(|_| WRITE)?;
+        if regular(&self.path)? {
+            fs::remove_file(&self.path).map_err(|_| WRITE)?;
+        }
+        Ok(())
+    }
+}
 impl Client {
     pub fn load_recovery(&mut self) {
-        let path = remote::account_key(&self.identity).map(|key| {
+        let path = scope(&self.identity).map(|key| {
             std::env::var_os("XDG_STATE_HOME")
                 .map(PathBuf::from)
                 .filter(|p| p.is_absolute())
@@ -214,7 +334,7 @@ impl Client {
             .path
             .as_deref()
             .ok_or(UNAVAILABLE)
-            .and_then(|path| Store::open(path, false))
+            .and_then(Store::automatic)
         {
             Ok(store) => recovery.store = store,
             Err(e) => recovery.issue = Some(e),
@@ -222,19 +342,18 @@ impl Client {
         self.recovery = recovery;
         let n = self.recovery.rows().len();
         if n > 0 {
-            self.ui.message(
-                &format!("Recovered draft text  ·  {n}  ·  Ctrl Shift D"),
-                false,
-            );
-        } else if self.recovery.issue == Some(BUSY) {
-            self.ui.message(BUSY, true);
+            self.ui
+                .message(&format!("Saved drafts  ·  {n}  ·  Ctrl Shift D"), false);
+        } else if let Some(issue) = self.recovery.issue {
+            self.ui.message(issue, true);
         }
+        self.schedule_recovery();
     }
     pub fn schedule_recovery(&mut self) {
         if self.recovery.enabled() && !self.recovery.pending {
             self.recovery.pending = true;
             let tx = self.active.tx.clone();
-            glib::timeout_add_local_once(Duration::from_millis(650), move || {
+            glib::timeout_add_local_once(Duration::from_millis(450), move || {
                 emit(&tx, Event::Autosave)
             });
         }
@@ -246,16 +365,24 @@ impl Client {
         }
         let mut snapshot = Snapshot::default();
         for row in self.recovery.rows() {
-            snapshot.push(row);
+            snapshot.push(row.clone());
         }
-        let visible = std::iter::once((&self.ui.page, &self.web));
-        let others = self.other_draft_pages().map(|(_, page, web)| (page, web));
-        for page in codex_editors(visible.chain(others)) {
-            snapshot.editor(page);
+        snapshot.editor(&self.active, &self.ui.page, &self.web);
+        for (c, page, web) in self.other_draft_pages() {
+            snapshot.editor(c, page, web);
         }
         for (key, s) in self.drafts.0.borrow().iter() {
-            if !key.web {
-                snapshot.push(&s.text);
+            if s.content() {
+                let mut row = Record {
+                    text: s.text.clone(),
+                    cursor: s.cursor,
+                    anchor: s.anchor,
+                    plan: !key.web && s.plan,
+                    proposal: s.proposal.clone(),
+                    ..Default::default()
+                };
+                row.source(key.web, &key.id);
+                snapshot.collect(row, s.files.recovery());
             }
         }
         let issue = self.recovery.store.as_mut().unwrap().write(snapshot).err();
@@ -266,36 +393,75 @@ impl Client {
         }
         self.recovery.issue = issue;
     }
+    // Called after the normal in-memory draft lookup, before loading history.
+    pub(super) fn restore_thread_draft(&mut self) -> bool {
+        if self.web.active || self.active.id.is_none() || Drafts::live(self) {
+            return false;
+        }
+        let Some(index) = self
+            .recovery
+            .rows()
+            .iter()
+            .position(|row| !row.web && row.id == self.active.id)
+        else {
+            return false;
+        };
+        self.restore_record(index, false).is_ok()
+    }
+    fn restore_record(&mut self, i: usize, explicit: bool) -> Result<()> {
+        let row = self.recovery.rows().get(i).ok_or(STALE)?.clone();
+        let files = crate::attachments::Snapshot::recover(&row.files)?;
+        if explicit {
+            if !self.can_navigate() {
+                return Err("Finish loading this chat first.");
+            }
+            if self.web.active != row.web || Drafts::live(self) || !self.ui.prompt.is_editable() {
+                let previous = self.active.tx.page;
+                self.tab_action(crate::tabs::Action::New);
+                if self.active.tx.page == previous {
+                    return Err("Open a new tab before restoring.");
+                }
+                self.set_product(row.web);
+            }
+        }
+        if self.web.active != row.web || Drafts::live(self) {
+            return Err(STALE);
+        }
+        self.ui.recall.reset();
+        self.ui.plan.set_active(row.plan);
+        self.proposal(row.proposal);
+        replace_editor(&self.ui.prompt, &row.text, row.cursor, row.anchor);
+        self.ui.attachments.restore(files);
+        self.recovery.store.as_mut().ok_or(STALE)?.older.remove(i);
+        if explicit {
+            self.ui.dismiss_drawer();
+            self.ui.preview.widget().set_visible(false);
+            self.ui.prompt.grab_focus();
+            self.sync();
+        }
+        self.schedule_recovery();
+        Ok(())
+    }
     fn change_recovery(&mut self, action: Action) -> Result<()> {
         let path = self.recovery.path.as_ref().ok_or(UNAVAILABLE)?;
         match action {
             Action::Enable if !self.recovery.enabled() => {
-                self.recovery.store = Store::open(path, true)?;
+                let store = Store::open(path, !regular(path)?)?;
+                let marker = path.with_extension("off");
+                if regular(&marker)? {
+                    fs::remove_file(marker).map_err(|_| WRITE)?;
+                }
+                self.recovery.store = store;
             }
             Action::Disable if self.recovery.enabled() => {
-                if regular(path)? {
-                    fs::remove_file(path).map_err(|_| WRITE)?;
-                }
+                self.recovery.store.as_ref().unwrap().disable()?;
                 self.recovery = Recovery {
                     path: Some(path.clone()),
                     ..Default::default()
                 };
             }
-            Action::Delete(i) | Action::Restore(i) if i < self.recovery.rows().len() => {
-                if matches!(action, Action::Restore(_)) {
-                    if self.web.active
-                        || Drafts::live(self)
-                        || !self.ui.prompt.is_editable()
-                        || !self.can_navigate()
-                    {
-                        return Err("Open an empty Codex composer before restoring text.");
-                    }
-                    let text = &self.recovery.rows()[i];
-                    replace_editor(&self.ui.prompt, text, i32::MAX, i32::MAX);
-                    self.ui.dismiss_drawer();
-                    self.ui.preview.widget().set_visible(false);
-                    self.ui.prompt.grab_focus();
-                }
+            Action::Restore(i) => self.restore_record(i, true)?,
+            Action::Delete(i) if i < self.recovery.rows().len() => {
                 self.recovery.store.as_mut().unwrap().older.remove(i);
             }
             _ => return Err(STALE),
@@ -323,14 +489,56 @@ mod tests {
     use std::os::unix::fs::symlink;
 
     #[test]
-    fn recovery_excludes_chatgpt_even_in_hidden_or_detached_tabs() {
-        let native = chat::Web::default();
-        let mut web = chat::Web::default();
-        web.active = true;
-        let visible = std::iter::once(("main", &native));
-        let others = [("hidden", &web), ("second", &native), ("detached", &web)];
-        let included = codex_editors(visible.chain(others)).collect::<Vec<_>>();
-        assert_eq!(included, ["main", "second"]);
+    fn scope_separates_local_api_and_each_verified_account() {
+        let local = scope(&json!({"account":{"type":null}})).unwrap();
+        let api = scope(&json!({"account":{"type":"apiKey"}})).unwrap();
+        assert_ne!(local, api);
+        let mut identity = json!({"account":{"type":"chatgpt"},"userId":"a","workspaceRouting":{"chatgptAccountId":"a"}});
+        let first = scope(&identity).unwrap();
+        identity["userId"] = json!("b");
+        assert_ne!(scope(&identity).unwrap(), first);
+        identity["userId"] = Value::Null;
+        assert!(scope(&identity).is_none());
+        assert!(scope(&Value::Null).is_none());
+    }
+    fn text(s: &str) -> Record {
+        Record {
+            text: s.into(),
+            ..Default::default()
+        }
+    }
+    #[test]
+    fn both_products_and_files_survive_while_only_codex_binds_to_a_thread() {
+        let temp = TestDir::new();
+        let path = temp.0.join("drafts/auto.json");
+        let mut store = Store::automatic(&path).unwrap().unwrap();
+        let mut snapshot = Snapshot::default();
+        for web in [true, false] {
+            let mut r = text("  same message ");
+            r.source(web, &Some("thread".into()));
+            r.anchor = 2;
+            snapshot.push(r);
+        }
+        snapshot.collect(Record::default(), Ok(json!([{"kind":"file"}])));
+        let rows = snapshot.rows.clone();
+        store.write(snapshot).unwrap();
+        drop(store);
+        let reader = Store::automatic(&path).unwrap().unwrap();
+        assert_eq!(reader.older, rows);
+        assert!(reader.older[0].id.is_none());
+        assert_eq!(reader.older[1].id.as_deref(), Some("thread"));
+        reader.disable().unwrap();
+        drop(reader);
+        assert!(!path.exists());
+        assert!(Store::automatic(&path).unwrap().is_none());
+    }
+    #[test]
+    fn v1_text_is_unbound_preserving_whitespace() {
+        let raw = json!({"version":1,"drafts":["   hello\n"]}).to_string();
+        let records = Snapshot::decode(raw.as_bytes()).unwrap();
+        assert_eq!(records[0].text, "   hello\n");
+        assert!(!records[0].web);
+        assert_eq!(records[0].id, None);
     }
 
     struct TestDir(PathBuf);
@@ -348,15 +556,15 @@ mod tests {
     }
 
     #[test]
-    fn absence_is_opt_out_and_locked_account_uses_private_atomic_files() {
+    fn explicit_create_and_locked_account_use_private_atomic_files() {
         let temp = TestDir::new();
         let path = temp.0.join("drafts/first.json");
         assert!(Store::open(&path, false).unwrap().is_none());
         assert!(!path.parent().unwrap().exists());
         let mut writer = Store::open(&path, true).unwrap().unwrap();
         let mut snap = Snapshot::default();
-        snap.push("  First line\nżółw  ");
-        snap.push("Another chat");
+        snap.push(text("  First line\nżółw  "));
+        snap.push(text("Another chat"));
         writer.write(snap).unwrap();
         assert_eq!(path.metadata().unwrap().mode() & 0o777, 0o600);
         assert_eq!(
@@ -375,7 +583,10 @@ mod tests {
         assert!(matches!(Store::open(&path, true), Err(STALE)));
         let mut reader = Store::open(&path, false).unwrap().unwrap();
         drop(inherited);
-        assert_eq!(reader.older, ["  First line\nżółw  ", "Another chat"]);
+        assert_eq!(
+            reader.older,
+            [text("  First line\nżółw  "), text("Another chat")]
+        );
         reader.write(Snapshot::default()).unwrap();
         drop(reader);
         assert!(Store::open(&path, false).unwrap().unwrap().older.is_empty());
@@ -402,19 +613,19 @@ mod tests {
     #[test]
     fn bounded_recovery_does_not_truncate_utf8_or_silently_accept_malformed_data() {
         let mut s = Snapshot::default();
-        s.push("  ");
-        s.push(&"🪴".repeat(SINGLE / 4 + 1));
-        s.push("valid");
-        assert!(s.skipped);
-        assert_eq!(s.texts, ["valid"]);
+        s.push(text("  "));
+        s.push(text(&"🪴".repeat(SINGLE / 4 + 1)));
+        s.push(text("valid"));
+        assert!(s.issue.is_some());
+        assert_eq!(s.rows, [text("valid")]);
         let full = "a".repeat(SINGLE);
         let mut max = Snapshot::default();
         for _ in 0..TOTAL / SINGLE {
-            max.push(&full);
+            max.push(text(&full));
         }
-        assert!(!max.skipped);
-        max.push("x");
-        assert!(max.skipped);
+        assert!(max.issue.is_none());
+        max.push(text("x"));
+        assert!(max.issue.is_some());
         for rows in [
             json!([null]),
             json!([""]),

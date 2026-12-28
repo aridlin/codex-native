@@ -106,6 +106,7 @@ enum Event {
     Viewed,
     Chat(chat::Input),
     Web(u64, chat::Action, Value),
+    NativeList(u64, u32, Result<native_chat::Page, native_chat::Error>),
     Catalog(u64, Result<Vec<Value>, String>),
     Imported(u64, Result<Vec<Value>, String>),
     Preview(PathBuf),
@@ -436,6 +437,7 @@ struct Client {
     importing: bool,
     inbox: inbox::Inbox,
     web: chat::Web,
+    native: chat::native::Account,
     chats: Vec<Value>,
     models: Vec<Value>,
     cursor: Value,
@@ -499,6 +501,7 @@ impl Client {
                 ..Default::default()
             },
             web: chat::Web::default(),
+            native: Default::default(),
             chats: vec![],
             models: vec![],
             cursor: Value::Null,
@@ -1462,6 +1465,9 @@ impl Client {
             Event::CodeReview(action) => self.code_review_action(action),
             Event::Viewed => self.viewed(),
             Event::Chat(input) => self.chat_input(input),
+            Event::NativeList(epoch, offset, result) => {
+                self.native_list_reply(epoch, offset, result)
+            }
             Event::Web(serial, op, data) => self.web_reply(serial, op, data),
             Event::ChoosePreview => self.choose_file(false),
             Event::HistorySearch => self.history_search(),
@@ -1766,6 +1772,9 @@ impl Client {
                     self.command(cmd);
                 }
             }
+            Event::Action if self.web.active && self.web.streaming.is_some() => {
+                self.stop_native_stream()
+            }
             Event::Action if self.active.phase == Phase::Running || self.active.goal.running() => {
                 self.interrupt()
             }
@@ -1777,12 +1786,19 @@ impl Client {
                 self.list(false);
                 self.usage_read();
                 self.desktop_read();
-                if self.web.started() && self.web.pending.is_none() && !self.web.busy {
+                if self.native.connected() {
+                    self.native_list(0);
+                } else if self.web.started() && self.web.pending.is_none() && !self.web.busy {
                     self.web.run(chat::Action::List, "", &self.active.tx);
                 }
             }
             Event::More => {
                 self.inbox.limit += 40;
+                if self.native_more()
+                    && let Some(next) = self.native.next
+                {
+                    self.native_list(next);
+                }
                 if !self.cursor.is_null() && self.inbox.filter != inbox::Filter::ChatGpt {
                     self.list(true);
                 } else {
@@ -2867,13 +2883,25 @@ fn main() -> glib::ExitCode {
         });
         let window = ui.window.clone();
         let c = std::rc::Rc::new(std::cell::RefCell::new(Client::new(ui, tx)));
+        // Flush first, before deciding whether quitting would lose anything.
+        let guard = std::rc::Rc::downgrade(&c);
+        c.borrow().ui.switcher.guard(&window, move || {
+            let Some(client) = guard.upgrade() else {
+                return true;
+            };
+            let Ok(mut client) = client.try_borrow_mut() else {
+                return false;
+            };
+            client.flush_recovery();
+            client.refresh_badges();
+            true
+        });
         // GTK may quit before the debounce timer or Event::Close is delivered.
         let weak = std::rc::Rc::downgrade(&c);
         window.connect_close_request(move |_| {
             if let Some(client) = weak.upgrade()
                 && let Ok(mut client) = client.try_borrow_mut()
             {
-                client.flush_recovery();
                 client.save_bookmark();
                 client.close_tab_windows();
             }
