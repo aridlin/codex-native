@@ -935,17 +935,21 @@ Only enable the tool for sites you trust. The browser checks labels and form typ
 
 ### Android companion
 
-[Download the Android APK](https://github.com/aridlin/codex-native/releases/download/v0.46.0/codex-native-android.apk) · [APK checksum](https://github.com/aridlin/codex-native/releases/download/v0.46.0/codex-native-android.apk.sha256) · [Relay setup and Android build](companion/README.md)
+[Download the Android APK](https://github.com/aridlin/codex-native/releases/download/v0.47.0/codex-native-android.apk) · [APK checksum](https://github.com/aridlin/codex-native/releases/download/v0.47.0/codex-native-android.apk.sha256) · [Relay setup and Android build](companion/README.md)
 
 The independent companion requires Android 10 or newer and a Linux computer configured for the private relay. The public download does not contain a relay host key. Open Codex Native on Linux, sign in through Codex, then choose **Remote → Android / Codex Native → Pair phone**. Scan the QR using a camera that supports app links or paste the invitation into the companion. Tap **Connect laptop**. Confirm **Match & pair** on Linux only if the six digits match. The invitation expires after five minutes. Treat the link and QR as private.
 
 The pairing survives restarts on both devices. Keep the desktop app running. **Pause** persists across restarts without unpairing. **Resume** reconnects. **Forget** on Linux revokes access and disconnects the active phone. **Link → Forget laptop** on Android removes its local key. One phone pairs with one Codex account and workspace at a time.
 
-The first version covers recent Codex conversations, new tasks, live replies, Plan, Steer, Queue, Stop, regular questions and approval decisions. The phone shows up to 80 recent message rows with a size cap. It can attach one file per message or save an available project file or image from the chat, up to 6 MiB each. Uploads stay in the laptop’s private `codex-native/phone-files` data folder so saved conversations can still reference them. Use the desktop for confidential fields, detailed tools, full history, larger files and ChatGPT plan conversations. Open the companion to reconnect after backgrounding it. It has no background alerts yet.
+Choose **Model** in an idle chat to set the composer and new-chat defaults on the laptop. During a task, choose **Model** to change the model or reasoning level for that turn. Available choices come from the connected Codex backend.
 
-| Chats on the paired computer | Live task and queued follow-up |
-| --- | --- |
-| ![Android recent chats on an emulator](screenshots/android-home.png) | ![Android task with an attached file and a question](screenshots/android-work.png) |
+With both apps on v0.47.0 or later, the phone waits for Codex to confirm a send or steer. Queue confirms that the laptop added the item to its queue. You can keep typing while you wait. If delivery is uncertain, check the chat before retrying. You can edit the text and retry after confirmation if the original laptop draft and attachment are unchanged. The phone never resends automatically.
+
+The companion covers recent Codex conversations, new tasks, live replies, Plan, Steer, Queue, Stop, regular questions and approval decisions. The phone shows up to 80 recent message rows with a size cap. It can attach one file per message or save an available project file or image from the chat, up to 6 MiB each. Uploads stay in the laptop’s private `codex-native/phone-files` data folder so saved conversations can still reference them. Use the desktop for confidential fields, detailed tools, full history, larger files and ChatGPT plan conversations. Open the companion to reconnect after backgrounding it. It has no background alerts yet.
+
+| Chats on the paired computer | Live task and queued follow-up | Model and reasoning |
+| --- | --- | --- |
+| ![Android recent chats on an emulator](screenshots/android-home.png) | ![Android task with an attached file and a question](screenshots/android-work.png) | ![Reasoning choices from a test backend](screenshots/android-model.png) |
 
 ### ChatGPT Remote
 

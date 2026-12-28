@@ -16,7 +16,10 @@ public final class Main extends Activity {
     private Press ui;
     private LinearLayout root,body,controls;
     private ScrollView scroll;
-    private TextView status,title;
+    private TextView status,title,delivery,modelButton;
+    private JSONObject picker,submitted,requestedModel;
+    private boolean awaiting,unconfirmed;
+    private String draftFile="";
     private EditText composer;
     private Pair pair;
     private volatile long generation;
@@ -66,10 +69,19 @@ public final class Main extends Activity {
         if(page==2)row.addView(ui.key("‹",false,this::showHome));
         title=ui.label(heading,15,INK);title.setMaxLines(1);title.setEllipsize(android.text.TextUtils.TruncateAt.END);
         ui.fill(row,title);
+        if(page==2){
+            modelButton=ui.key("MODEL",false,this::chooseModel);
+            modelButton.setVisibility(View.GONE);
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,-2);
+            lp.setMargins(ui.d(5),0,ui.d(5),0);
+            row.addView(modelButton,lp);
+        }
         if(pair!=null)row.addView(ui.key("LINK",false,this::manage));
         ui.add(root,row);
         status=ui.label("",12,GREEN);ui.add(root,status);
         status(connected?"●  CONNECTED":"○  OFFLINE",connected);
+        delivery=ui.label("",13,ALERT);
+        delivery.setVisibility(View.GONE);ui.add(root,delivery);
         scroll=new ScrollView(this);body=ui.box(false);scroll.addView(body);
         root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
         controls=ui.box(false);root.addView(controls);
@@ -86,6 +98,7 @@ public final class Main extends Activity {
             confirm("Discard this phone draft?",()->{composer=null;fileName="";payload="";showHome();});return;
         }
         selected="";page=pair==null?0:1;reset("///   CODEX  /  NATIVE");
+        submitted=null;awaiting=false;unconfirmed=false;draftFile="";picker=null;requestedModel=null;
         if(pair==null){
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
             status("ANDROID    /    COMPANION",false);
@@ -203,8 +216,15 @@ public final class Main extends Activity {
     private void display(JSONObject req,JSONObject data) {
         if(data.optBoolean("unchanged"))return;
         if(data.has("error")){
-            if(!req.optString("op").equals("state"))toast(data.optString("error"));
-            else if(page==2){status("CHAT CLOSED   /   GO BACK",false);}
+            if(req.has("ticket")){
+                awaiting=false;unconfirmed=false;submitted=null;
+                deliveryNote(data.optString("error"),true);
+            }else if(!req.optString("op").equals("state"))toast(data.optString("error"));
+            else if(page==2){
+                status("CHAT CLOSED   /   GO BACK",false);
+                if(awaiting) deliveryNote("Check the laptop before retrying. Your text is still here.",true);
+                awaiting=false;submitted=null;unconfirmed=false;
+            }
             return;
         }
         if(data.has("file")){
@@ -218,12 +238,17 @@ public final class Main extends Activity {
             composer=ui.input("Ask Codex anything");
             ui.add(controls,composer);phase="";buttons();return;
         }
+        if(data.has("receipt")){
+            receipt(data.optJSONObject("receipt"));return;
+        }
         if(data.optBoolean("accepted")){
+            if(req.optString("op").equals("model")){requestedModel=req;previous="";}
             if(req.optString("op").equals("send")||req.optString("op").equals("steer")||req.optString("op").equals("queue")){
-                composer.setText("");fileName="";payload="";buttons();
+                finishDelivery();
             }
             return;
         }
+        if(page==2 && !busy && awaiting)receipt(data.optJSONObject("delivery"));
         String fingerprint=data.toString();
         if(previous.equals(fingerprint))return;
         boolean bottom=previous.isEmpty() || body.getHeight()-scroll.getScrollY()-scroll.getHeight()<ui.d(70);
@@ -252,7 +277,25 @@ public final class Main extends Activity {
         String next=data.optString("phase");
         turn=data.optString("turn");
         if(!next.equals(phase)){phase=next;buttons();}
-        status("●  "+phase+(data.optBoolean("queued")?"  + QUEUED":"")+"   /   "+data.optString("model","DEFAULT"),true);
+        picker=data.optJSONObject("picker");
+        modelButton.setVisibility(picker==null?View.GONE:View.VISIBLE);
+        String model=data.optString("model","DEFAULT");
+        if(picker!=null){
+            boolean pending=picker.optBoolean("pending");
+            modelButton.setText(pending?"WAIT…":"MODEL");
+            modelButton.setEnabled(picker.optBoolean("available"));
+            modelButton.setAlpha(modelButton.isEnabled()?1f:.55f);
+            if(!picker.optString("model").isEmpty())model=picker.optString("model");
+            if(!picker.optString("effort").isEmpty())model+=" · "+picker.optString("effort");
+            if(!pending && requestedModel!=null){
+                boolean match=requestedModel.optString("model").equals(picker.optString("model"))
+                        && requestedModel.optString("effort").equals(picker.optString("effort"))
+                        && requestedModel.optString("turn").equals(turn);
+                toast(match?(turn.isEmpty()?"Saved for new chats":"Applied to this turn"):"Model change was not confirmed");
+                requestedModel=null;
+            }
+        }
+        status("●  "+phase+(data.optBoolean("queued")?"  + QUEUED":"")+"   /   "+model,true);
         JSONArray rows=data.optJSONArray("messages");
         for(int i=0;rows!=null && i<rows.length();i++){
             JSONObject row=rows.optJSONObject(i);
@@ -284,6 +327,53 @@ public final class Main extends Activity {
         JSONObject question=data.optJSONObject("question");
         if(question!=null)ui.add(body,ui.key("ANSWER QUESTION   ›",true,()->ask(question)));
         scroll.post(()->scroll.scrollTo(0,bottom?body.getHeight():offset));
+    }
+
+    private void chooseModel(){
+        JSONObject menu=picker;
+        if(menu==null || !menu.optBoolean("available") || !connected || busy || awaiting)return;
+        final boolean liveMode=menu.optBoolean("live");
+        final String expectedTurn=turn;
+        LinearLayout form=ui.box(false);ui.pad(form,15,14);
+        form.setBackgroundColor(PAPER);
+        ui.add(form,ui.label(liveMode?"MODEL   /   THIS TURN":"MODEL   /   DEFAULTS",16,GREEN));
+        ui.add(form,ui.label(liveMode?"Applies from the next model call.":"Changes this composer and the default for new chats.",14,INK));
+        ScrollView s=new ScrollView(this);s.addView(form);
+        Dialog dialog=new Dialog(this);
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        dialog.setContentView(s);
+        LinearLayout list=ui.box(false);
+        ui.add(form,list);
+        JSONArray choices=menu.optJSONArray("choices");
+        if(choices==null)return;
+        String current=menu.optString("model");
+        for(int i=liveMode?0:-1;i<choices.length();i++){
+            JSONObject m=i<0?msg("default","id","","name","Default model","efforts",new JSONArray()):choices.optJSONObject(i);
+            String model=m.optString("id");
+            String name=m.optString("name",model);
+            ui.add(list,ui.key(name,current.equals(model),()->{
+                list.removeAllViews();
+                ui.add(list,ui.label(name,16,INK));
+                ui.add(list,ui.label("REASONING",13,GREEN));
+                JSONArray options=m.optJSONArray("efforts");
+                for(int j=-1;j<options.length();j++){
+                    String effort=j<0?"":options.optString(j);
+                    if(liveMode && current.equals(model) && effort.isEmpty() && !menu.optString("effort").isEmpty())continue;
+                    boolean active=current.equals(model) && menu.optString("effort").equals(effort);
+                    ui.add(list,ui.key(effort.isEmpty()?"Model default":effort,active,()->{
+                        if(!connected || busy || awaiting)return;
+                        command(msg("model","page",selected,"turn",expectedTurn,"model",model,"effort",effort,
+                            "previousModel",current,"previousEffort",menu.optString("effort")));
+                        dialog.dismiss();
+                    }));
+                }
+                ui.add(list,ui.key("‹  MODELS",false,()->{dialog.dismiss();chooseModel();}));
+                s.scrollTo(0,0);
+            }));
+        }
+        ui.add(form,ui.key("CANCEL",false,dialog::dismiss));
+        dialog.show();
+        dialog.getWindow().setLayout((int)(getResources().getDisplayMetrics().widthPixels*.92),-2);
     }
 
     private void ask(JSONObject q){
@@ -331,10 +421,62 @@ public final class Main extends Activity {
         }
         controls.addView(row);
     }
+    private void deliveryNote(String text,boolean warn){
+        delivery.setText(text);
+        delivery.setTextColor(warn?ALERT:MUTE);
+        delivery.setVisibility(text.isEmpty()?View.GONE:View.VISIBLE);
+    }
+    private boolean sameAttachment(){
+        return submitted!=null && draftFile.equals(payload) && fileName.equals(submitted.optString("name"));
+    }
+    private void finishDelivery(){
+        if(composer!=null && sameAttachment()){
+            if(submitted.optString("text").equals(composer.getText().toString()))composer.setText("");
+            fileName="";payload="";buttons();
+        }
+        awaiting=false;submitted=null;draftFile="";unconfirmed=false;
+        deliveryNote("",false);
+    }
+    private void receipt(JSONObject r){
+        if(!awaiting || submitted==null)return;
+        if(r==null || !submitted.optString("ticket").equals(r.optString("ticket"))){
+            awaiting=false;submitted=null;
+            deliveryNote("Delivery unknown. Check the conversation before sending again.",true);
+            return;
+        }
+        switch(r.optString("status")){
+            case "pending":deliveryNote("Waiting for Codex to confirm…",false);break;
+            case "sent":finishDelivery();break;
+            default:
+                awaiting=false;unconfirmed=true;
+                deliveryNote("Delivery unconfirmed. Check the chat before retrying.",true);
+        }
+    }
     private void submit(String op){
+        if(!connected || busy || awaiting){toast("Waiting for the desktop");return;}
         String text=composer.getText().toString();
         if(text.trim().isEmpty()&&payload.isEmpty())return;
-        command(msg(op.equals("plan")?"send":op,"page",selected,"turn",turn,"text",text,"plan",op.equals("plan"),"name",fileName,"data",payload));
+        if(unconfirmed){
+            if(!sameAttachment()){
+                deliveryNote("The attachment changed. Check the unsent draft on the laptop first.",true);
+                return;
+            }
+            boolean edited=!submitted.optString("text").equals(text);
+            String prompt=edited?"Update the unsent laptop draft and retry with your edits?":"Retry this message?";
+            confirm(prompt+" Check that it did not arrive first.",()->{
+                if(connected && !busy && !awaiting && unconfirmed && sameAttachment())
+                    sendDraft(op,submitted.optString("ticket"));
+            });
+        }else sendDraft(op,"");
+    }
+    private void sendDraft(String op,String previousTicket){
+        submitted=msg(op.equals("plan")?"send":op,"page",selected,"turn",turn,
+            "text",composer.getText().toString(),"plan",op.equals("plan"),"name",fileName,
+            "ticket",java.util.UUID.randomUUID().toString(),"reuse",previousTicket,
+            "data",previousTicket.isEmpty()?payload:"");
+        draftFile=payload;awaiting=true;unconfirmed=false;
+        deliveryNote("Sending to laptop…",false);
+        command(submitted);
     }
     @Override public void onActivityResult(int request,int result,Intent intent){
         super.onActivityResult(request,result,intent);

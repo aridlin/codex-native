@@ -1014,6 +1014,17 @@ impl Attachments {
     pub fn pending(&self) -> bool {
         self.0.loading.get() || self.0.pasting.get()
     }
+    // Only the original single-file upload can be retried remotely.
+    pub(crate) fn phone_copy(&self) -> Option<Option<String>> {
+        if !self.0.references.borrow().is_empty() {
+            return None;
+        }
+        match self.0.files.borrow().as_slice() {
+            [] => Some(None),
+            [file] if !file.stale && file.current() => Some(Some(file.path.clone())),
+            _ => None,
+        }
+    }
     pub(crate) fn phone_file(&self, path: &Path) -> Result<(), String> {
         let file = File::reload(path)?;
         self.0.files.borrow_mut().push(file);

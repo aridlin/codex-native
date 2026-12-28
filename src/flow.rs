@@ -992,10 +992,14 @@ impl Client {
         else {
             return;
         };
-        if self.active.id.as_ref() != Some(&thread) || self.active.turn.as_ref() != Some(&turn) {
+        let current =
+            self.active.id.as_ref() == Some(&thread) && self.active.turn.as_ref() == Some(&turn);
+        let accepted = current && delivered_to == Some(turn.as_str());
+        self.active.phone_delivery.steer_reply(id, accepted);
+        if !current {
             return;
         }
-        if !v["error"].is_null() || v["result"]["turnId"].as_str() != Some(turn.as_str()) {
+        if !accepted {
             let reason = v["error"]["message"].as_str().unwrap_or("Turn changed");
             self.ui.message(&format!("Draft kept · {reason}"), true);
             self.ui.prompt.grab_focus();

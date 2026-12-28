@@ -324,6 +324,7 @@ enum Phase {
 }
 struct Conversation {
     phone_id: String,
+    phone_delivery: companion::Delivery,
     access: access::State,
     interrupted: bool,
     goal: goal::State,
@@ -377,6 +378,7 @@ impl Conversation {
         let path = String::new();
         Self {
             phone_id: glib::uuid_string_random().to_string(),
+            phone_delivery: Default::default(),
             access: Default::default(),
             interrupted: false,
             goal: goal::State::default(),
@@ -742,6 +744,7 @@ impl Client {
         self.ui.browser.set_active(false);
         self.active.id = None;
         self.active.phone_id = glib::uuid_string_random().to_string();
+        self.active.phone_delivery = Default::default();
         self.active.attached = false;
         self.active.access = Default::default();
         self.active.turn = None;
@@ -1199,6 +1202,7 @@ impl Client {
         }
         self.active.interrupted = false;
         self.active.turn = Some(id.into());
+        self.active.phone_delivery.turn_started();
         self.active.phase = Phase::Running;
         self.ui.show_chat(true);
         self.active.log.bind_thread(&self.active.id);
@@ -1256,6 +1260,7 @@ impl Client {
         self.enforce();
     }
     fn finish(&mut self) {
+        self.active.phone_delivery.fail_pending();
         self.decisions
             .end_turn(self.active.id.as_deref(), self.active.turn.as_deref());
         self.ui.progress.finish("ENDED");

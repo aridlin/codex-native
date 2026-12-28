@@ -205,7 +205,47 @@ impl Client {
             ));
         }
     }
+    pub(crate) fn phone_picker(&self) -> Value {
+        let scope = self.picker_scope();
+        let live = matches!(scope, Some(Scope::Running { .. }));
+        let current = self.picker_selection(live);
+        json!({"model":current.model,"effort":current.effort,"live":live,
+            "available":scope.is_some() && self.active.picker.pending.is_none() && !self.models.is_empty(),
+            "pending":self.active.picker.pending.is_some(),
+            "choices":self.models.iter().map(|m|json!({
+                "id":m["model"],"name":m["displayName"].as_str().unwrap_or(string(&m["model"])),
+                "efforts":efforts(m).iter().map(effort_id).filter(|s|!s.is_empty()).collect::<Vec<_>>()
+            })).collect::<Vec<_>>()})
+    }
+    pub(crate) fn phone_apply_model(&mut self, req: &Value) -> Result<(), &'static str> {
+        let scope = self.picker_scope().ok_or("Model settings unavailable")?;
+        let live = matches!(scope, Scope::Running { .. });
+        let current = self.picker_selection(live);
+        let choice = Choice {
+            model: req["model"].as_str().ok_or("Choose a model")?.to_owned(),
+            effort: req["effort"].as_str().ok_or("Choose reasoning")?.to_owned(),
+        };
+        if self.active.picker.pending.is_some()
+            || !valid(&choice, &self.models)
+            || req["turn"] != self.active.turn.as_deref().unwrap_or("")
+            || req["previousModel"] != current.model
+            || req["previousEffort"] != current.effort
+        {
+            return Err("Chat settings changed. Open the picker again.");
+        }
+        if current == choice {
+            return Ok(());
+        }
+        if live && params(&scope, &current, &choice, &self.models).is_none() {
+            return Err("Choose a specific model or reasoning level for this turn");
+        }
+        self.picker_dispatch(Action::Apply(scope, choice), true);
+        Ok(())
+    }
     pub fn picker_action(&mut self, action: Action) {
+        self.picker_dispatch(action, false)
+    }
+    fn picker_dispatch(&mut self, action: Action, phone: bool) {
         if let Action::Timeout(n) = action {
             if self.active.picker.pending == Some(n) {
                 self.active.picker.pending = None;
@@ -216,7 +256,7 @@ impl Client {
             }
             return;
         }
-        if !self.visible_page() {
+        if !phone && !self.visible_page() {
             return;
         }
         let Some(scope) = self.picker_scope() else {
@@ -267,7 +307,9 @@ impl Client {
                     self.ui.set_choice(&self.ui.effort, None, effort);
                     self.ui.message("Composer settings updated", false);
                     self.preferences_changed();
-                    self.ui.prompt.grab_focus();
+                    if !phone {
+                        self.ui.prompt.grab_focus();
+                    }
                     return;
                 }
                 let Some(args) = params(&scope, &current, &choice, &self.models) else {
