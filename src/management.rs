@@ -175,6 +175,13 @@ fn confirmed_fork<'a>(target: &Target, result: &'a Value, reviewer: Reviewer) ->
 
 #[derive(Clone)]
 enum Op {
+    Mute {
+        login: u64,
+        web: bool,
+        id: String,
+        quiet: bool,
+    },
+    ToggleMute,
     Mark(crate::receipts::Mark),
     Section(crate::sections::Action),
     Message(String, Boundary),
@@ -191,6 +198,10 @@ enum Op {
 }
 #[derive(Clone)]
 pub struct Action(Op);
+pub fn toggle_mute() -> Event {
+    Event::Manage(Action(Op::ToggleMute))
+}
+
 fn dispatch(tx: &Sender, op: Op) {
     emit(tx, Event::Manage(Action(op)));
 }
@@ -281,7 +292,7 @@ fn pin_icon() -> gtk::DrawingArea {
     icon
 }
 
-// The timestamp shares the button. A pin replaces the age to preserve title space.
+// Pin and mute indicators share the age slot to preserve title space.
 pub fn row_menu(line: &gtk::Box, when: &str, row: &Value, client: &Client, badge: &gtk::Label) {
     let login = client.login;
     let archived = client.inbox.archived;
@@ -294,6 +305,7 @@ pub fn row_menu(line: &gtk::Box, when: &str, row: &Value, client: &Client, badge
         return;
     }
     let pinned = row["pinned"] == true;
+    let quiet = !archived && client.active.receipts.alerts.muted(web, id);
     let pin = Op::Pin {
         login,
         web,
@@ -304,21 +316,30 @@ pub fn row_menu(line: &gtk::Box, when: &str, row: &Value, client: &Client, badge
     actions.add_css_class("chat-actions");
     actions.set_has_frame(false);
     actions.set_always_show_arrow(false);
-    let hint = if pinned {
-        if when.is_empty() {
-            "Pinned chat · right-click for actions".to_owned()
-        } else {
-            format!("Pinned chat · {when} · right-click for actions")
-        }
-    } else {
-        "Chat actions · right-click the chat".to_owned()
-    };
+    let mut hints = vec![];
+    if pinned {
+        hints.push("Pinned");
+    }
+    if quiet {
+        hints.push("Muted");
+    }
+    if !when.is_empty() {
+        hints.push(when);
+    }
+    hints.push("Right-click for chat actions");
+    let hint = hints.join(" · ");
     actions.set_tooltip_text(Some(&hint));
     actions.update_property(&[gtk::accessible::Property::Label(&hint)]);
     let body = gtk::Box::new(gtk::Orientation::Horizontal, 3);
     if pinned {
         body.append(&pin_icon());
-    } else {
+    }
+    if quiet {
+        let bell = crate::icons::icon("chat-muted");
+        bell.add_css_class("action-dots");
+        body.append(&bell);
+    }
+    if !pinned && !quiet {
         let age = ui::label(when, "muted");
         badge
             .bind_property("visible", &age, "visible")
@@ -417,17 +438,29 @@ pub fn row_menu(line: &gtk::Box, when: &str, row: &Value, client: &Client, badge
                 label.set_text(action.label());
                 next.replace(Some(action));
             });
-            let tx = tx.clone();
+            let mark_tx = tx.clone();
             let weak = menu.downgrade();
             mark.connect_clicked(move |_| {
                 if let Some(menu) = weak.upgrade() {
                     menu.popdown()
                 }
                 if let Some(action) = choice.take() {
-                    dispatch(&tx, Op::Mark(action))
+                    dispatch(&mark_tx, Op::Mark(action))
                 }
             });
             list.append(&mark);
+            menu_item(
+                &menu,
+                &list,
+                &tx,
+                if quiet { "Unmute chat" } else { "Mute chat" },
+                Op::Mute {
+                    login,
+                    web,
+                    id: thread.clone(),
+                    quiet: !quiet,
+                },
+            );
         }
         if let Some(target) = &target {
             list.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
@@ -442,6 +475,23 @@ pub fn row_menu(line: &gtk::Box, when: &str, row: &Value, client: &Client, badge
             }
         }
         menu.set_child(Some(&list));
+        if !archived && !web {
+            // A full chat menu can be taller than the space above or
+            // below its row. Open beside the drawer on short screens.
+            let weak = button.downgrade();
+            menu.connect_show(move |menu| {
+                let short = weak
+                    .upgrade()
+                    .and_then(|b| b.root())
+                    .and_downcast::<gtk::Window>()
+                    .is_some_and(|w| w.height() < 680);
+                menu.set_position(if short {
+                    gtk::PositionType::Right
+                } else {
+                    gtk::PositionType::Bottom
+                });
+            });
+        }
         button.set_popover(Some(&menu));
     });
     line.append(&actions);
@@ -717,7 +767,59 @@ impl Client {
             || !self.ui.attachments.ready()
     }
 
+    fn mute_chat(&mut self, web: bool, id: &str, quiet: bool) {
+        match self.active.receipts.alerts.set_mute(web, id, quiet) {
+            Ok(saved) => {
+                self.render_list();
+                self.ui.message(
+                    match (quiet, saved) {
+                        (true, true) => "Chat muted · alerts still appear in Activity",
+                        (true, false) => {
+                            "Chat muted for this session · alerts still appear in Activity"
+                        }
+                        (false, _) => "Chat unmuted · desktop notification settings apply",
+                    },
+                    false,
+                );
+            }
+            Err(_) => self
+                .ui
+                .message("Could not save this chat’s notification setting.", true),
+        }
+    }
+
     pub fn manage(&mut self, Action(op): Action) {
+        if let Op::Mute {
+            login,
+            web,
+            id,
+            quiet,
+        } = op
+        {
+            if self.login == login
+                && !self.inbox.archived
+                && self
+                    .chats
+                    .iter()
+                    .any(|r| inbox::web(r) == web && r["id"] == id)
+            {
+                self.mute_chat(web, &id, quiet);
+            }
+            return;
+        }
+        if let Op::ToggleMute = op {
+            if self.foreground {
+                let web = self.web.active;
+                let current = if web { &self.web.id } else { &self.active.id };
+                if let Some(id) = current.clone().filter(|id| inbox::valid_id(id)) {
+                    self.mute_chat(web, &id, !self.active.receipts.alerts.muted(web, &id));
+                } else {
+                    self.ui
+                        .message("Open a saved chat to change its notifications.", false);
+                }
+            }
+            return;
+        }
         if let Op::Mark(mark) = op {
             return self.mark_chat(mark);
         }
@@ -787,7 +889,12 @@ impl Client {
             return;
         }
         let target = match &op {
-            Op::Pin { .. } | Op::Message(..) | Op::Section(_) | Op::Mark(_) => unreachable!(),
+            Op::Mute { .. }
+            | Op::ToggleMute
+            | Op::Pin { .. }
+            | Op::Message(..)
+            | Op::Section(_)
+            | Op::Mark(_) => unreachable!(),
             Op::View(archived) => {
                 if *archived != self.ui.archive.is_active() || self.inbox.archived == *archived {
                     return;

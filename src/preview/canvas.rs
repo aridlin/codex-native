@@ -48,6 +48,7 @@ struct Document {
     name: RefCell<String>,
     cursor: Cell<(i32, i32)>,
     scroll: Cell<f64>,
+    rendered: Cell<Option<f64>>,
 }
 
 pub(super) struct Documents {
@@ -263,7 +264,9 @@ impl State {
 
     pub(super) fn remember_canvas(&self, preview: bool) {
         let b = self.editor.buffer();
+        let rendered = self.show_source();
         if let Some(doc) = self.canvases.active(&b) {
+            doc.rendered.set(rendered);
             doc.cursor.set((
                 b.cursor_position(),
                 b.iter_at_mark(&b.selection_bound()).offset(),
@@ -332,6 +335,7 @@ impl State {
             name: RefCell::new(name),
             cursor: Cell::new((0, 0)),
             scroll: Cell::new(0.0),
+            rendered: Cell::new(None),
         });
         list.docs.borrow_mut().push(doc.clone());
         self.activate_canvas(&doc);
@@ -346,7 +350,11 @@ impl State {
         };
         if self.editor.buffer() == doc.buffer {
             self.root.set_visible(true);
-            self.editor.grab_focus();
+            if self.markdown.active() {
+                self.markdown.view.grab_focus();
+            } else {
+                self.editor.grab_focus();
+            }
             return;
         }
         self.clear_browser();
@@ -366,6 +374,9 @@ impl State {
         self.search.raise();
         let scroll = doc.scroll.get();
         self.scroll.vadjustment().set_value(scroll);
+        if let Some(offset) = doc.rendered.get() {
+            self.show_markdown(offset);
+        }
         let weak = Rc::downgrade(self);
         self.editor.add_tick_callback(move |_, _| {
             if let Some(s) = weak.upgrade().filter(|s| s.epoch.get() == generation) {

@@ -12,7 +12,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-const API: &str = "https://api.github.com/repos/aridlin/codex-native/releases/latest";
+const LATEST: &str = "https://github.com/aridlin/codex-native/releases/latest/download/SHA256SUMS";
 const DOWNLOAD: &str = "https://github.com/aridlin/codex-native/releases/download";
 const ASSET: &str = "codex-native-linux-x86_64";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -67,43 +67,58 @@ fn version(s: &str) -> Result<[u64; 3]> {
     Ok(result)
 }
 
-fn release(data: &Value, current: &str) -> Result<Option<Release>> {
-    if data["draft"] != false || data["prerelease"] != false {
-        return Err(INVALID);
-    }
-    let tag = data["tag_name"].as_str().ok_or(INVALID)?;
+// The stable download link must resolve to our exact tagged asset.
+// The redirect is data, never a URL to request without validation.
+fn latest_tag(location: &str) -> Result<&str> {
+    let path = location
+        .strip_prefix(DOWNLOAD)
+        .and_then(|s| s.strip_prefix('/'))
+        .and_then(|s| s.strip_suffix("/SHA256SUMS"))
+        .ok_or(INVALID)?;
+    version(path.strip_prefix('v').ok_or(INVALID)?)?;
+    Ok(path)
+}
+
+fn newer(tag: &str, current: &str) -> Result<bool> {
     let next = version(tag.strip_prefix('v').ok_or(INVALID)?)?;
-    if next < [0, 3, 0] || next <= version(current)? {
-        return Ok(None);
-    }
-    let mut matches = data["assets"]
-        .as_array()
-        .ok_or(INVALID)?
-        .iter()
-        .filter(|a| a["name"] == ASSET);
-    let asset = matches.next().ok_or(INVALID)?;
-    let url = format!("{DOWNLOAD}/{tag}/{ASSET}");
-    if matches.next().is_some()
-        || asset["state"] != "uploaded"
-        || asset["browser_download_url"] != url
-    {
-        return Err(INVALID);
-    }
-    let size = asset["size"]
-        .as_u64()
+    Ok(next >= [0, 21, 0] && next > version(current)?)
+}
+
+// The release job compares both local files with the uploaded GitHub
+// assets before producing this standard sha256sum file. A final comment
+// binds the tag and byte count. Never select a binary by a supplied path.
+fn release(tag: &str, sums: &[u8]) -> Result<Release> {
+    version(tag.strip_prefix('v').ok_or(INVALID)?)?;
+    let data = std::str::from_utf8(sums).map_err(|_| INVALID)?;
+    let mut lines = data.lines();
+    let mut entry = |name: &str| {
+        let (hash, file) = lines
+            .next()
+            .and_then(|s| s.split_once("  "))
+            .ok_or(INVALID)?;
+        if file != name || hash.len() != 64 || !hash.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return Err(INVALID);
+        }
+        Ok(hash.to_ascii_lowercase())
+    };
+    let digest = entry(ASSET)?;
+    entry(&format!("{ASSET}.tar.gz"))?;
+    let size = lines
+        .next()
+        .and_then(|s| s.strip_prefix(&format!("# codex-native {tag} ")))
+        .filter(|s| s.bytes().all(|b| b.is_ascii_digit()) && !s.starts_with('0'))
+        .and_then(|s| s.parse::<u64>().ok())
         .filter(|s| (64..=MAX).contains(s))
         .ok_or(INVALID)?;
-    let digest = asset["digest"]
-        .as_str()
-        .and_then(|s| s.strip_prefix("sha256:"))
-        .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-        .ok_or("GitHub did not supply a valid SHA-256 digest. Skipped update.")?;
-    Ok(Some(Release {
+    if lines.next().is_some() {
+        return Err(INVALID);
+    }
+    Ok(Release {
         tag: tag.to_owned(),
-        url,
+        url: format!("{DOWNLOAD}/{tag}/{ASSET}"),
         size,
-        digest: digest.to_ascii_lowercase(),
-    }))
+        digest,
+    })
 }
 
 fn asset_redirect(url: &str) -> bool {
@@ -120,9 +135,14 @@ fn asset_redirect(url: &str) -> bool {
             .all(|b| b.is_ascii_graphic() && b != b'"' && b != b'\\')
 }
 
-// Do not let curl follow arbitrary redirects or read a user's curlrc. Pass
-// signed asset locations over stdin rather than exposing them in argv.
-fn get(url: &str, cap: u64, allow_redirect: bool, retry: &mut Option<u64>) -> Result<Vec<u8>> {
+enum Reply {
+    Data(Vec<u8>),
+    Redirect(String),
+}
+
+// Handle redirects explicitly. Signed asset locations travel through
+// stdin so they aren't included in curl's process arguments.
+fn request_url(url: &str, cap: u64, retry: &mut Option<u64>) -> Result<Reply> {
     let mut child = Command::new("/usr/bin/curl")
         .env_clear()
         .args([
@@ -167,13 +187,20 @@ fn get(url: &str, cap: u64, allow_redirect: bool, retry: &mut Option<u64>) -> Re
         return Err(NETWORK);
     }
     match meta.split_once('\n') {
-        Some(("200", "")) => Ok(result.stdout),
-        Some(("301" | "302" | "303" | "307" | "308", next))
-            if allow_redirect && asset_redirect(next) =>
-        {
-            get(next, cap, false, retry)
-        }
+        Some(("200", "")) => Ok(Reply::Data(result.stdout)),
+        Some(("301" | "302" | "303" | "307" | "308", next)) => Ok(Reply::Redirect(next.to_owned())),
         _ => Err(NETWORK),
+    }
+}
+
+fn asset(url: &str, cap: u64, retry: &mut Option<u64>) -> Result<Vec<u8>> {
+    match request_url(url, cap, retry)? {
+        Reply::Data(bytes) => Ok(bytes),
+        Reply::Redirect(next) if asset_redirect(&next) => match request_url(&next, cap, retry)? {
+            Reply::Data(bytes) => Ok(bytes),
+            Reply::Redirect(_) => Err(INVALID),
+        },
+        Reply::Redirect(_) => Err(INVALID),
     }
 }
 
@@ -355,12 +382,16 @@ fn check(manual: bool) -> Result<String> {
 }
 
 fn fetch_update(path: &Path, manual: bool, retry: &mut Option<u64>) -> Result<String> {
-    let data: Value =
-        serde_json::from_slice(&get(API, 1024 * 1024, false, retry)?).map_err(|_| INVALID)?;
-    let Some(info) = release(&data, VERSION)? else {
-        return Ok("Already up to date.".to_owned());
+    let Reply::Redirect(location) = request_url(LATEST, 16 * 1024, retry)? else {
+        return Err(INVALID);
     };
-    let bytes = get(&info.url, info.size, true, retry)?;
+    let tag = latest_tag(&location)?;
+    if !newer(tag, VERSION)? {
+        return Ok("Already up to date.".to_owned());
+    }
+    let sums = asset(&format!("{DOWNLOAD}/{tag}/SHA256SUMS"), 4096, retry)?;
+    let info = release(tag, &sums)?;
+    let bytes = asset(&info.url, info.size, retry)?;
     replace(path, &info, &bytes, || {
         installed() && (manual || Preferences::load().enabled)
     })?;
@@ -512,46 +543,74 @@ pub fn controls() -> gtk::Box {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn metadata(tag: &str) -> Value {
-        json!({"tag_name":tag,"draft":false,"prerelease":false,
-          "assets":[{"state":"uploaded","name":ASSET,"browser_download_url":format!("{DOWNLOAD}/{tag}/{ASSET}"),
-          "size":128,"digest":format!("sha256:{}","0".repeat(64))}]})
+    fn sums() -> String {
+        format!(
+            "{}  {ASSET}\n{}  {ASSET}.tar.gz\n# codex-native v0.21.1 128\n",
+            "0".repeat(64),
+            "1".repeat(64)
+        )
     }
     #[test]
     fn only_newer_stable_versions() {
-        assert!(release(&metadata("v0.3.0"), "0.3.0").unwrap().is_none());
-        assert!(release(&metadata("v0.3.9"), "0.3.10").unwrap().is_none());
-        assert!(release(&metadata("v0.3.10"), "0.3.9").unwrap().is_some());
-        assert!(release(&metadata("v0.2.9"), "0.1.0").unwrap().is_none());
+        assert!(!newer("v0.21.0", "0.21.0").unwrap());
+        assert!(!newer("v0.21.9", "0.21.10").unwrap());
+        assert!(newer("v0.21.10", "0.21.9").unwrap());
+        assert!(!newer("v0.20.0", "0.19.0").unwrap());
         for v in [
-            "0.4.0",
-            "v0.3.1-beta",
-            "v0.03.1",
+            "0.21.0",
+            "v0.21.1-beta",
+            "v0.021.1",
             "v1.2",
             "v+1.3.9",
             "v1.3.5/../a",
         ] {
-            assert!(release(&metadata(v), "0.3.0").is_err());
+            assert!(latest_tag(&format!("{DOWNLOAD}/{v}/SHA256SUMS")).is_err());
         }
-        let mut beta = metadata("v0.5.0");
-        beta["prerelease"] = json!(true);
-        assert!(release(&beta, "0.3.0").is_err());
+    }
+
+    #[test]
+    fn tag_must_come_from_our_latest_checksums_redirect() {
+        let ok = format!("{DOWNLOAD}/v0.21.1/SHA256SUMS");
+        assert_eq!(latest_tag(&ok), Ok("v0.21.1"));
+        for bad in [
+            ok.replace("github.com", "github.com.example"),
+            ok.replace("https:", "http:"),
+            ok.replace("/aridlin/", "/another/"),
+            ok.replace("/v0.", "//v0."),
+            ok.replace("SHA256SUMS", ASSET),
+            format!("{ok}?source=other"),
+            format!("{ok}\n"),
+        ] {
+            assert!(latest_tag(&bad).is_err());
+        }
+    }
+
+    #[test]
+    fn require_tag_size_unique_asset_and_both_hashes() {
+        let text = sums();
+        let info = release("v0.21.1", text.as_bytes()).unwrap();
+        assert_eq!(info.url, format!("{DOWNLOAD}/v0.21.1/{ASSET}"));
+        assert_eq!(info.size, 128);
+        assert_eq!(info.digest, "0".repeat(64));
+        for change in [
+            text.replace("v0.21.1", "v0.21.2"),
+            text.replace("128", "63"),
+            text.replace("128", "67108865"),
+            text.replace("128", "+128"),
+            text.replace("128", "0128"),
+            text.replace(ASSET, "unexpected-file"),
+            text.replace(".tar.gz", ""),
+            text.replace("  ", " "),
+            text.replace(&"1".repeat(64), &"1".repeat(63)),
+            text.replace(&"0".repeat(64), &"z".repeat(64)),
+            text.lines().take(2).collect::<Vec<_>>().join("\n"),
+            format!("{text}{text}"),
+        ] {
+            assert!(release("v0.21.1", change.as_bytes()).is_err());
+        }
     }
     #[test]
-    fn require_exact_asset_and_digest() {
-        for value in [
-            Value::Null,
-            json!(""),
-            json!("sha256:abc"),
-            json!("sha256:xyz"),
-        ] {
-            let mut m = metadata("v0.4.0");
-            m["assets"][0]["digest"] = value;
-            assert!(release(&m, "0.3.0").is_err());
-        }
-        let mut m = metadata("v0.4.0");
-        m["assets"][0]["browser_download_url"] = json!("https://example.net/fake");
-        assert!(release(&m, "0.3.0").is_err());
+    fn only_github_binary_storage_redirects() {
         assert!(asset_redirect(
             "https://release-assets.githubusercontent.com/a?test=true"
         ));
@@ -572,7 +631,7 @@ mod tests {
         bytes[18] = 62;
         bytes[20] = 1;
         bytes[26] = 1;
-        let mut info = release(&metadata("v0.4.0"), "0.3.0").unwrap().unwrap();
+        let mut info = release("v0.21.1", sums().as_bytes()).unwrap();
         info.digest = glib::compute_checksum_for_data(glib::ChecksumType::Sha256, &bytes)
             .unwrap()
             .to_string();

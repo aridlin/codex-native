@@ -74,3 +74,6 @@
 .canvas-list .canvas-row:hover,.canvas-list .canvas-row:focus-visible { background:#155835; }
 .canvas-list .canvas-add { border:1px solid #216c41; }
 .canvas-list .canvas-add:disabled label { color:#799d82; }
+.preview .markdown-page { margin:9px 14px 14px 12px; }
+.preview .markdown-mode label.action { font-size:12px; margin:4px 14px 4px 10px; }
+.preview .markdown-page .code-body text { background:#041d12; }

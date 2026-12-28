@@ -147,6 +147,9 @@ pub(super) fn split<'a>(text: &'a str, out: &mut Vec<Block<'a>>) {
 
 fn cell(context: &media::Context, text: &str, align: Align) -> gtk::Label {
     let label = selectable("table-cell");
+    if context.tx.is_some() {
+        super::quote::label(&label);
+    }
     label.set_yalign(0.);
     label.set_xalign(match align {
         Align::Left => 0.,

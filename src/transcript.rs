@@ -2,6 +2,7 @@ pub(crate) mod inline;
 mod jump;
 #[path = "media.rs"]
 mod media;
+pub(crate) mod quote;
 pub(crate) use media::thumbnail;
 mod table;
 use crate::{
@@ -131,6 +132,7 @@ fn bubble(text: &str, files: &[String], edit: Option<gtk::Button>) -> gtk::Box {
     }
     if !text.is_empty() {
         let prompt = selectable("user-body");
+        quote::label(&prompt);
         prompt.set_max_width_chars(72);
         prompt.set_text(&text.replace('\0', "�"));
         content.append(&prompt);
@@ -262,6 +264,25 @@ fn blocks(text: &str) -> Vec<Block<'_>> {
     result
 }
 
+/// Render a document using the same formatting as a finished reply, without
+/// a working directory or a channel for local file, tool or Canvas actions.
+/// Web links still use the standard destination confirmation dialog.
+pub(crate) fn render_markdown(body: &gtk::Box, text: &str) -> bool {
+    let parts = blocks(text);
+    if parts.len() > 128 {
+        return false;
+    }
+    let media = media::Context::default();
+    for block in parts {
+        match block {
+            Block::Text(s) => media.prose(body, s),
+            Block::Table(t) => t.append(body, &media),
+            Block::Code(language, source) => code(body, language, source, None),
+        }
+    }
+    true
+}
+
 fn canvas_button(tx: &Sender, language: &str, text: &str) -> gtk::Button {
     let button = gtk::Button::with_label("Canvas  ↗");
     button.add_css_class("code-action");
@@ -315,6 +336,9 @@ fn code(rows: &gtk::Box, language: &str, text: &str, tx: Option<&Sender>) {
         .bottom_margin(8)
         .build();
     view.add_css_class("code-body");
+    if tx.is_some() {
+        quote::code(&view);
+    }
     view.buffer()
         .set_text(text.strip_suffix('\n').unwrap_or(text));
     crate::syntax::apply(&view.buffer(), language);
@@ -418,6 +442,15 @@ impl Reply {
             }
             if let Some(branch) = message_button(media, thread, None) {
                 bar.append(&branch);
+            }
+            if !plan && raw.len() <= quote::LIMIT {
+                let button = gtk::Button::with_label("Quote");
+                button.add_css_class("code-action");
+                button.set_tooltip_text(Some("Append this reply to your draft. Select a passage and press Ctrl R to quote just that part."));
+                let quoted = raw.clone();
+                let send = tx.clone();
+                button.connect_clicked(move |_| emit(&send, Event::Quote(quoted.as_ref().clone())));
+                bar.append(&button);
             }
             if plan {
                 let use_plan = gtk::Button::with_label("Use in new chat  ›");

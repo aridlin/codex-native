@@ -505,7 +505,10 @@ pub(super) fn connect(s: &Pane, win: &gtk::ApplicationWindow) {
             pdf::reset_hit(&s);
         }
     });
-    click(s, &f.button, |s| s.search.open(false));
+    click(s, &f.button, |s| {
+        s.show_source();
+        s.search.open(false);
+    });
     click(s, &s.pdf.find, |s| s.search.open(false));
     click(s, &f.dismiss, |s| {
         s.search.close();
@@ -580,6 +583,7 @@ pub(super) fn connect(s: &Pane, win: &gtk::ApplicationWindow) {
             || (ctrl && !shift && key == gdk::Key::f)
             || (key == gdk::Key::F3 && !f.bar.is_visible())
         {
+            s.show_source();
             f.open(replace_key);
         } else if !f.bar.is_visible() {
             return pass;

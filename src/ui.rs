@@ -950,6 +950,7 @@ impl Page {
         stream.append(&older);
         let transcript = gtk::Box::new(V, 0);
         transcript.add_css_class("transcript");
+        crate::transcript::quote::mount(&transcript, tx);
         stream.append(&transcript);
         let history = gtk::ScrolledWindow::builder()
             .child(&stream)

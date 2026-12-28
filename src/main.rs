@@ -104,6 +104,7 @@ enum Event {
     PreviewImage(String, std::sync::Arc<[u8]>),
     Board(board::Action),
     Jump,
+    Quote(String),
     PreviewLine(PathBuf, u32),
     CodeReview(code_review::Action),
     Diff(String),
@@ -194,6 +195,7 @@ fn emit(tx: &Sender, e: Event) {
             | Event::ShowPlan
             | Event::RemovePlan
             | Event::UsePlan(_)
+            | Event::Quote(_)
             | Event::Diff(_)
             | Event::Action
             | Event::Answer(..)
@@ -1326,6 +1328,7 @@ impl Client {
             }
             Event::Board(action) => self.board_action(action),
             Event::Jump => self.open_jump(),
+            Event::Quote(text) if self.foreground => self.quote(&text),
             Event::PreviewImage(name, bytes) => {
                 if self.foreground {
                     self.ui.preview.image(name, bytes);
@@ -1919,6 +1922,7 @@ impl Client {
                 self.ui.usage.plan(string(&r["account"]["planType"]));
                 self.identity = json!({"account":{"type":r["account"]["type"]},"userId":r["userId"],"workspaceRouting":{"chatgptAccountId":r["workspaceRouting"]["chatgptAccountId"]}});
                 self.load_recovery();
+                self.active.receipts.alerts.account(r);
                 self.pin_account(r);
                 self.desktop_read();
                 self.usage_read();

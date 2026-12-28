@@ -1,6 +1,7 @@
 // Freedesktop notifications work with independent NON_UNIQUE app windows.
 // Keep conversation text, commands, filenames and account data off lock screens.
 mod history;
+mod mute;
 use crate::{Client, Event, Sender, emit};
 use gtk::{gio, glib, prelude::*};
 use serde_json::{Value, json};
@@ -110,7 +111,7 @@ impl Alert {
             && client.ui.panel.is_mapped()
             && client.web.active == web
             && current == Some(id);
-        if !self.enabled(&read(), visible) {
+        if !self.enabled(&read(), visible) || router.borrow_mut().mutes.check(web, id) {
             return;
         }
         let target = Target {
@@ -129,7 +130,10 @@ impl Alert {
             let Some(registry) = routes.upgrade() else {
                 return;
             };
-            if registry.borrow().generation != generation || weak.upgrade().is_none() {
+            if registry.borrow().generation != generation
+                || weak.upgrade().is_none()
+                || registry.borrow().mutes.contains(web, &target.id)
+            {
                 return;
             }
             Routes::listen(&registry, &bus, tx, weak);
@@ -169,6 +173,7 @@ impl Router {
     pub fn reset(&self) {
         let mut routes = self.0.borrow_mut();
         routes.invalidate();
+        routes.mutes = Default::default();
         let window = routes.history.reset();
         drop(routes);
         if let Some(window) = window {
@@ -186,6 +191,7 @@ struct Target {
 #[derive(Default)]
 struct Routes {
     history: history::History,
+    mutes: mute::Mutes,
     generation: u64,
     targets: HashMap<u32, Target>,
     bus: Option<gio::DBusConnection>,

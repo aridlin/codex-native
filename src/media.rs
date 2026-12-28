@@ -536,6 +536,9 @@ impl Context {
             let text = text.trim_matches('\n');
             if !text.trim().is_empty() {
                 let label = selectable("reply");
+                if self.tx.is_some() {
+                    super::quote::label(&label);
+                }
                 inline::paragraph(self, &label, text);
                 rows.append(&label);
             }

@@ -19,7 +19,9 @@ cd codex-native
 
 Open **Codex Native** from your application launcher or run `~/.local/bin/codex-native`. This is a per-user install. It leaves the official desktop client in place. To run a portable copy, open `./codex-native` directly from the unpacked folder.
 
-**Settings → App** includes automatic updates and desktop alerts. The installed copy checks the public GitHub release feed daily by default. It accepts a newer stable x86-64 executable only after checking its release URL, size, GitHub SHA-256 digest and ELF header. It replaces the executable atomically. Restart to use the update. Turn off **Daily updates** or use **Check and install** at any time. Portable copies never self-update. Updates require curl, network access and a writable private installation directory.
+**Settings → App** includes automatic updates and desktop alerts. The installed copy checks the latest public GitHub release daily by default. Turn off **Daily updates** or use **Check and install** at any time. Portable copies never self-update. Updates require curl, network access and a writable private installation directory.
+
+Starting with v0.21.0, update checks use the direct release link for `SHA256SUMS`. This avoids the anonymous GitHub API quota. The [release helper](tools/release_checksums.py) checks the uploaded files against GitHub’s sizes and digests before publication. The app checks the repository and version in the redirect, then verifies the release tag, executable size, SHA-256 and x86-64 ELF header. Only a newer stable binary can replace the installed one. Replacement is atomic. Reopen Codex Native to use it.
 
 If GitHub’s public release feed is rate limited, the updater respects the reported reset time. Other failures schedule a retry after an hour. This retry time survives restarts. A successful check returns to the daily schedule. With automatic updates off, no retries run. The client never uses your GitHub CLI credentials for updates.
 
@@ -41,6 +43,7 @@ Click the green project strip before sending to work in a particular folder. Use
 | See which chats need attention | Ctrl Shift K or `/tasks` |
 | Manage queued follow-ups | Ctrl Shift Q or `/queue` |
 | Jump to one of your messages | Ctrl Shift N or `/jump` |
+| Quote selected message text or code in a draft | Ctrl R with text selected in the chat |
 | Choose a model and reasoning level | Ctrl Shift I or `/model` |
 | Find an unsent draft | Ctrl Shift D or `/drafts` |
 | Filter or organize Codex chats | Ctrl Shift O or `/sections` |
@@ -74,6 +77,7 @@ Click the green project strip before sending to work in a particular folder. Use
 | Add a line | Shift Enter |
 | Preview a local file | Ctrl P |
 | Open or return to Canvas | Ctrl Shift C |
+| Toggle Markdown preview | Ctrl M in Canvas or a Markdown file |
 | Switch Canvas documents | Ctrl Page Up or Ctrl Page Down with Preview focused |
 | Close one Canvas document | Ctrl W with Canvas focused |
 | Find and replace in Canvas | Ctrl H |
@@ -143,6 +147,12 @@ You can return to a conversation while a sidebar filter hides it. Unsent drafts 
 
 ### Revisit alerts
 
+To silence desktop banners from a single conversation, right-click its row or open **⋮ → Mute chat**. The crossed-out bell marks a muted chat. Choose **Unmute chat** to restore its banners. For the open conversation you can also press **F1** and type `mute`. Unread results still turn orange, and the requests remain in Activity.
+
+![A muted conversation with an unread result and the Unmute chat action](screenshots/mute.png)
+
+With a verified account and workspace, the preference survives a restart. The client stores empty files with hashed names under `$XDG_STATE_HOME/codex-native/muted`. Otherwise the choice lasts for the session. Muting applies to this client and leaves the server’s read state alone.
+
 Press **Ctrl Shift X** or type `/activity` to see the last 100 alerts in this window. Filter by chat or event, or choose **Questions**, **Permissions** or **Results**. Select a row to open the chat. A question that still needs an answer gets focus. Opening an alert never submits an answer or approves a request.
 
 Activity works even with desktop banners turned off. It clears when you switch accounts or close the window. **Clear list** leaves orange unread markers and pending decisions in place.
@@ -178,6 +188,12 @@ Open an idle Codex chat and choose **Export Codex chat** from the ••• menu
 If the local Codex process exits, use **Reconnect** or **Ctrl Shift L**. The client starts a fresh process and checks the account before fetching history. It keeps drafts for the same account, drops stale approval requests and pauses the queue. It never automatically repeats an interrupted request.
 
 In an [interrupted chat](screenshots/reconnect.png), choose **Reload messages** to replace the transcript with saved turns. An empty or failed reload keeps the current messages. The × keeps the current view. Check what finished before sending a new message or restarting a queue. If the task had no saved ID, check Recent first.
+
+### Quote a message
+
+Select text in a message, table cell or code block and press **Ctrl R** or right-click and choose **Quote selection in reply**. **Quote** below a reply appends the entire reply with its Markdown. Each line starts with `>`. Keep typing below it or undo the addition with **Ctrl Z**. Existing draft text and attachments stay in place. Quoting never sends or steers a turn. A single quote can include up to 64 KiB.
+
+![A selected code passage quoted after an existing draft](screenshots/quote.png)
 
 ### Edit or branch from a message
 
@@ -429,6 +445,12 @@ The panel reports skipped entries and partial searches. Each scan covers up to 5
 
 ![Searching for owl files across subfolders](screenshots/file-tree.png)
 
+Choose **Text** and enter a phrase to search inside files under the current folder. Results show the relative path, line number and a highlighted excerpt. Click one to preview the matching line or press Enter to open the first result. The paperclip attaches the entire file. If it changed after the search, refresh the results first.
+
+![Searching workspace files for a phrase beside a conversation](screenshots/contents.png)
+
+Text search ignores case and treats the query literally. It uses the Tree exclusions and skips binary files, invalid UTF-8 and files larger than 512 KiB. Each search accepts up to 256 characters and returns one result per matching line, up to 1,000 lines. Scans stop at 10,000 candidates, 64 MiB or ten seconds of content scanning.
+
 Codex can display generated images, local image links, audio and video in the conversation. Play media with the inline controls or click **Preview** on an audio or video card for a separate player. Remote media links do not trigger background downloads. A document link or **Ctrl P** opens a side preview. ODT, DOCX and supported office documents show extracted text, so layout can differ. The preview can take the full width on small screens.
 
 Click a generated image, an embedded attachment or an image in **Chat files** to open Preview. Drag to pan. With Preview focused, use **+** and **−** to zoom, **0** for Fit, **W** for Width, **1** for 1:1 and **R** to rotate. Rotation affects only the preview. PNG, JPEG, GIF and WebP previews use the first frame and a maximum edge of 2,560 pixels. The 1:1 view uses preview pixels. Hover over the size for original dimensions when scaled down. Use **Save as** in Chat files for the original.
@@ -448,6 +470,12 @@ Fenced code blocks offer copy and **Canvas** actions. Open a code block or press
 Use the document count to open the switcher, add a blank canvas or close one document. With the panel focused, use **Ctrl Page Up** and **Ctrl Page Down** to cycle or **Ctrl W** to close the selected canvas. Each document keeps its own cursor, selection and undo history. Hiding Preview with the top × retains your work. An orange dot indicates unsaved edits. Use **Save As** to keep a local copy before quitting.
 
 ![Switching among three edited Canvas documents on a laptop](screenshots/canvases.png)
+
+Select **Preview Markdown** or press **Ctrl M** to see headings, emphasis, checklists, code and tables. Choose **Source** to keep editing. Read-only Markdown files also support the toggle. Search and Replace return you to the source. Saving from preview writes the original Markdown. Links ask before opening, and the renderer never downloads images.
+
+![Canvas showing a Markdown table, checklist and Rust code on a laptop](screenshots/markdown.png)
+
+Preview accepts up to 64 KiB, 128 blocks and 1,024 pipe characters per document. Larger documents stay editable as source.
 
 A window can hold up to eight canvases. New documents can have up to 1,048,576 characters. Opening one also checks that the combined contents fit within 4,194,304 characters.
 
@@ -551,6 +579,8 @@ cargo clippy --locked --all-targets -- -D warnings
 ```
 
 ### Verification
+
+Offscreen tests verified quoting selected text, table cells and code into an existing draft, undo, per-chat muting across restarts, retained orange results and restoring desktop alerts. Workspace text search checks included stale files, nested folders, matching line previews and whole-file attachments. Canvas checks covered selection, undo, switching documents and saving the original Markdown from preview.
 
 The screenshots were captured from GTK on private offscreen Xvfb displays with synthetic chats, example documents and sample usage data. Tests cover the Dither Press masks, message parsing, attachments, chat budgets, automatic update validation and other client behavior. The GUI checks include a right-edge drag, all three stop modes, choice submission, text entry and file previews. The bundled Codex app server was also exercised with a temporary profile and a local model fixture for Plan and Default questions, token updates, attachments, project instructions, browser calls and delayed approvals.
 

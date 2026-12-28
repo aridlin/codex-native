@@ -23,15 +23,19 @@ const OMIT: &[&str] = &[
 
 #[derive(Default)]
 pub(super) struct Index {
-    files: Vec<Entry>,
+    pub(super) files: Vec<Entry>,
     visits: usize,
     bytes: usize,
-    skipped: usize,
+    pub(super) skipped: usize,
     partial: bool,
     full: bool,
 }
 
 impl Index {
+    pub(super) fn incomplete(&self) -> bool {
+        self.full || self.partial
+    }
+
     pub fn build(
         root: &Root,
         dir: &Path,
@@ -94,6 +98,7 @@ impl Index {
                 name,
                 lower,
                 folder,
+                hit: None,
             });
         }
         dirs.sort_unstable();
@@ -160,7 +165,7 @@ impl Index {
         } else {
             format!("{count} files")
         };
-        if self.full || self.partial {
+        if self.incomplete() {
             status.push_str(" · partial scan");
         }
         if self.skipped > 0 {
@@ -190,6 +195,7 @@ mod tests {
                 lower: name.clone(),
                 name,
                 folder: false,
+                hit: None,
             });
         }
         for path in ["x/charts.svg", "y/artwork.svg", "z/art"] {
@@ -197,6 +203,7 @@ mod tests {
                 lower: path.into(),
                 name: path.into(),
                 folder: false,
+                hit: None,
             });
         }
         let (rows, status) = index.search("art");

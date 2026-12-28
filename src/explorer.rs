@@ -1,5 +1,6 @@
 //! Workspace browser. All traversal is relative to pinned directory
-//! descriptors. Recursive search runs only when the user selects Tree.
+//! descriptors. Only explicit Text searches read file contents.
+mod contents;
 mod tree;
 use crate::{Event, Sender, emit, icons, ui};
 use gtk::{
@@ -86,6 +87,7 @@ impl Root {
 pub struct Selection {
     root: Arc<Root>,
     relative: PathBuf,
+    location: Option<(usize, contents::Version)>,
 }
 impl Selection {
     /// Pin the existing parent of a single absolute file. Like a browser
@@ -95,16 +97,26 @@ impl Selection {
         Ok(Self {
             root: Root::new(parent.to_owned())?,
             relative: path.file_name().ok_or(INVALID)?.into(),
+            location: None,
         })
     }
 
     pub fn path(&self) -> PathBuf {
         self.root.path.join(&self.relative)
     }
+    pub fn line(&self) -> usize {
+        self.location.map_or(0, |(line, _)| line)
+    }
     pub fn open(self) -> Result<(PathBuf, File), String> {
         let leaf = self.root.entry(&self.relative)?;
-        if !leaf.metadata().is_ok_and(|m| m.is_file()) {
+        let meta = leaf.metadata().map_err(|e| e.to_string())?;
+        if !meta.is_file() {
             return Err(INVALID.into());
+        }
+        if let Some((_, version)) = self.location
+            && contents::Version::from(&meta) != version
+        {
+            return Err("File changed · refresh search".into());
         }
         let input = File::open(fd(&leaf)).map_err(|e| e.to_string())?;
         Ok((self.path(), input))
@@ -116,6 +128,7 @@ struct Entry {
     name: String,
     lower: String,
     folder: bool,
+    hit: Option<Box<contents::Hit>>,
 }
 impl Entry {
     fn icon(&self) -> &'static str {
@@ -144,15 +157,16 @@ struct Listing {
 enum Source {
     Folder(Listing),
     Tree(Arc<tree::Index>),
+    Text(Vec<Entry>, String),
+}
+fn unsafe_char(c: char) -> bool {
+    c.is_control()
+        || matches!(c,'\u{061c}'|'\u{200e}'..='\u{200f}'|'\u{2028}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
 }
 fn inspect(entry: fs::DirEntry) -> Option<(String, bool)> {
     let name = entry.file_name().into_string().ok()?;
     let kind = entry.file_type().ok()?;
-    let invalid = |c: char| {
-        c.is_control()
-            || matches!(c,'\u{061c}'|'\u{200e}'..='\u{200f}'|'\u{2028}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
-    };
-    if (!kind.is_file() && !kind.is_dir()) || name.chars().any(invalid) {
+    if (!kind.is_file() && !kind.is_dir()) || name.chars().any(unsafe_char) {
         return None;
     }
     Some((name, kind.is_dir()))
@@ -174,6 +188,7 @@ fn list(root: &Root, dir: &Path) -> Result<Listing, String> {
             lower: name.to_lowercase(),
             name,
             folder,
+            hit: None,
         });
     }
     page.entries.sort_unstable_by(|a, b| {
@@ -209,6 +224,8 @@ pub struct Browser {
     attach: gtk::Button,
     search: gtk::SearchEntry,
     tree: gtk::ToggleButton,
+    text: gtk::ToggleButton,
+    searching: Cell<bool>,
     hidden: gtk::ToggleButton,
     index: RefCell<Option<Arc<tree::Index>>>,
     scan_token: RefCell<Arc<()>>,
@@ -258,6 +275,11 @@ impl Browser {
         search.set_hexpand(true);
         search.set_width_chars(6);
         line.append(&search);
+        let text = gtk::ToggleButton::with_label("Text");
+        text.set_tooltip_text(Some(
+            "Search file contents in this folder and its subfolders",
+        ));
+        line.append(&text);
         let tree = gtk::ToggleButton::with_label("Tree");
         tree.set_tooltip_text(Some("Search files in this folder and its subfolders"));
         line.append(&tree);
@@ -271,8 +293,10 @@ impl Browser {
         let criteria = Rc::new(RefCell::new(Criteria::default()));
         let test = criteria.clone();
         let recursive = tree.clone();
+        let content = text.clone();
         let filter = gtk::CustomFilter::new(move |obj| {
             recursive.is_active()
+                || content.is_active()
                 || obj
                     .downcast_ref::<glib::BoxedAnyObject>()
                     .is_some_and(|o| test.borrow().shows(&o.borrow::<Entry>()))
@@ -301,6 +325,8 @@ impl Browser {
             attach,
             search,
             tree,
+            text,
+            searching: Cell::new(false),
             hidden,
             index: RefCell::default(),
             scan_token: RefCell::default(),
@@ -339,7 +365,7 @@ impl Browser {
         let weak = Rc::downgrade(&browser);
         browser.search.connect_activate(move |_| {
             if let Some(b) = weak.upgrade() {
-                if b.tree.is_active() && b.visible.n_items() == 0 {
+                if (b.tree.is_active() || b.searching.get()) && b.visible.n_items() == 0 {
                     // Enter can precede the worker result for the final key.
                     b.preview_first.set(true);
                 } else {
@@ -368,16 +394,34 @@ impl Browser {
                 b.refresh();
             }
         });
-        let weak = Rc::downgrade(&browser);
-        browser.tree.connect_toggled(move |button| {
-            if let Some(b) = weak.upgrade() {
-                b.search.set_placeholder_text(Some(if button.is_active() {
+        for mode in [&browser.tree, &browser.text] {
+            let weak = Rc::downgrade(&browser);
+            mode.connect_toggled(move |button| {
+                let Some(b) = weak.upgrade() else { return };
+                let other = if button == &b.tree { &b.text } else { &b.tree };
+                if button.is_active() {
+                    other.set_active(false);
+                } else if other.is_active() {
+                    return;
+                }
+                b.search.set_placeholder_text(Some(if b.text.is_active() {
+                    "Search contents"
+                } else if b.tree.is_active() {
                     "File name or path"
                 } else {
                     "Filter this folder"
                 }));
                 b.refresh();
                 b.focus();
+            });
+        }
+        let weak = Rc::downgrade(&browser);
+        browser.widget.connect_unmap(move |_| {
+            if let Some(b) = weak.upgrade()
+                && b.searching.replace(false)
+            {
+                b.scan_token.replace(Arc::new(()));
+                b.pending("Search paused · refresh to search again");
             }
         });
         let weak = Rc::downgrade(&browser);
@@ -403,7 +447,9 @@ impl Browser {
         browser.search.connect_changed(move |entry| {
             by_name.borrow_mut().needle = entry.text().to_lowercase();
             if let Some(b) = weak.upgrade() {
-                if b.tree.is_active() {
+                if b.text.is_active() {
+                    b.refresh();
+                } else if b.tree.is_active() {
                     b.preview_first.set(false);
                     b.search_tree();
                 } else {
@@ -416,7 +462,7 @@ impl Browser {
         browser.hidden.connect_toggled(move |button| {
             criteria.borrow_mut().hidden = button.is_active();
             if let Some(b) = weak.upgrade() {
-                if b.tree.is_active() {
+                if b.tree.is_active() || b.text.is_active() {
                     b.refresh();
                 } else {
                     filter.changed(gtk::FilterChange::Different);
@@ -509,14 +555,7 @@ impl Browser {
         let token = Arc::downgrade(&self.scan_token.borrow());
         let tree = self.tree.is_active();
         let hidden = self.hidden.is_active();
-        let ticket = self.pending(if tree {
-            "Scanning subfolders…"
-        } else {
-            "Reading folder…"
-        });
-        if reset {
-            self.search.set_text("");
-        }
+        self.searching.set(false);
         self.up.set_sensitive(!dir.as_os_str().is_empty());
         self.dir.replace(dir.clone());
         let root_name = self.base.file_name().unwrap_or_default().to_string_lossy();
@@ -532,16 +571,46 @@ impl Browser {
         self.crumb.set_text(&crumb);
         self.crumb
             .set_tooltip_text(Some(&format!("Back to workspace root · {crumb}")));
+        if reset && !self.search.text().is_empty() {
+            self.search.set_text("");
+        }
+        let text = self.text.is_active();
+        let query = self.search.text().to_string();
+        let ticket = self.pending(if text {
+            "Searching text…"
+        } else if tree {
+            "Scanning subfolders…"
+        } else {
+            "Reading folder…"
+        });
+        if text {
+            if let Err(message) = contents::validate(&query) {
+                self.status.set_text(message);
+                self.status
+                    .set_tooltip_text(Some(&contents::tooltip(message)));
+                return;
+            }
+            self.searching.set(true);
+        }
         let pinned = self.root.borrow().clone();
         let base = self.base.clone();
         let weak = Rc::downgrade(self);
         glib::MainContext::default().spawn_local(async move {
+            if text {
+                glib::timeout_future(std::time::Duration::from_millis(250)).await;
+                if token.strong_count() == 0 {
+                    return;
+                }
+            }
             let result = gio::spawn_blocking(move || -> Result<_, String> {
                 let root = match pinned {
                     Some(r) => r,
                     None => Root::new(base)?,
                 };
-                let listing = if tree {
+                let listing = if text {
+                    let (rows, status) = contents::search(&root, &dir, hidden, &query, token)?;
+                    Source::Text(rows, status)
+                } else if tree {
                     Source::Tree(tree::Index::build(&root, &dir, hidden, token)?)
                 } else {
                     Source::Folder(list(&root, &dir)?)
@@ -553,7 +622,17 @@ impl Browser {
             let Some(b) = weak.upgrade().filter(|b| b.generation.get() == ticket) else {
                 return;
             };
+            b.searching.set(false);
             match result {
+                Ok((root, Source::Text(rows, status))) => {
+                    b.root.replace(Some(root));
+                    b.populate(rows);
+                    b.status.set_text(&status);
+                    b.status.set_tooltip_text(Some(&contents::tooltip(&status)));
+                    if b.preview_first.replace(false) {
+                        b.activate(0);
+                    }
+                }
                 Ok((root, Source::Tree(index))) => {
                     b.root.replace(Some(root));
                     b.index.replace(Some(index));
@@ -583,13 +662,16 @@ impl Browser {
         Some(Selection {
             root: self.root.borrow().as_ref()?.clone(),
             relative: self.dir.borrow().join(&entry.name),
+            location: entry.hit.as_ref().map(|h| (h.line, h.version)),
         })
     }
     fn row(&self, entry: &Entry) -> gtk::Box {
         let row = gtk::Box::new(H, 8);
         row.set_tooltip_text(Some(&entry.name));
         row.append(&icons::icon(entry.icon()));
-        if let Some((parent, file)) = entry.name.rsplit_once('/') {
+        if let Some(hit) = entry.hit.as_ref() {
+            row.append(&hit.widget(&entry.name));
+        } else if let Some((parent, file)) = entry.name.rsplit_once('/') {
             let lines = gtk::Box::new(V, 0);
             lines.set_margin_top(3);
             lines.set_margin_bottom(3);
@@ -610,7 +692,10 @@ impl Browser {
             row.add_css_class("folder-row");
             row.append(&icons::icon("go-next-symbolic"));
         } else if let Some(sel) = self.choice(entry) {
-            let attach = icon("mail-attachment-symbolic", "Attach to this chat");
+            let attach = icon(
+                "mail-attachment-symbolic",
+                "Attach the entire file to this chat",
+            );
             let tx = self.tx.clone();
             attach.connect_clicked(move |_| emit(&tx, Event::AttachWorkspace(sel.clone())));
             row.append(&attach);
@@ -734,6 +819,85 @@ mod tests {
         assert!(tree::Index::build(&root, Path::new(""), true, std::sync::Weak::new()).is_err());
     }
     #[test]
+    fn text_matches_are_literal_lines_with_escaped_original_text() {
+        let Fixture(ref base) = Fixture::new();
+        fs::write(
+            base.join("src/a.rs"),
+            "first\r\n<ZÓŁW.*> & zółw.*\r\nZółwABC\n\nzółw.*",
+        )
+        .unwrap();
+        let root = Root::new(base.clone()).unwrap();
+        let guard = Arc::new(());
+        let (rows, status) = contents::search(
+            &root,
+            Path::new("src"),
+            false,
+            "zółw.*",
+            Arc::downgrade(&guard),
+        )
+        .unwrap();
+        assert_eq!(status, "2 lines · 1 file searched");
+        let lines: Vec<_> = rows.iter().map(|r| r.hit.as_ref().unwrap().line).collect();
+        assert_eq!(lines, [2, 5]);
+        let hit = rows[0].hit.as_ref().unwrap();
+        let selection = Selection {
+            root,
+            relative: "src/a.rs".into(),
+            location: Some((hit.line, hit.version)),
+        };
+        assert_eq!(selection.line(), 2);
+        assert!(selection.clone().open().is_ok());
+        fs::rename(base.join("src/a.rs"), base.join("src/old")).unwrap();
+        fs::write(base.join("src/a.rs"), "replacement").unwrap();
+        assert!(selection.open().is_err());
+    }
+
+    #[test]
+    fn text_search_respects_subtree_skips_and_cancellation() {
+        let Fixture(ref base) = Fixture::new();
+        let root = Root::new(base.clone()).unwrap();
+        fs::write(base.join("src/.hidden"), "original").unwrap();
+        fs::write(base.join("out"), "original").unwrap();
+        fs::write(base.join("src/binary"), "original\0text").unwrap();
+        fs::write(base.join("src/unsupported"), b"original\xff").unwrap();
+        fs::create_dir(base.join("src/target")).unwrap();
+        fs::write(base.join("src/target/out"), "original").unwrap();
+        let big = File::create(base.join("src/big")).unwrap();
+        big.set_len(512 * 1024 + 1).unwrap();
+        symlink("../out", base.join("src/link")).unwrap();
+        let guard = Arc::new(());
+        let search = |hidden, query: &str| {
+            contents::search(
+                &root,
+                Path::new("src"),
+                hidden,
+                query,
+                Arc::downgrade(&guard),
+            )
+        };
+        let (rows, status) = search(false, "original").unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].name, "a.rs");
+        assert_eq!(status, "1 line · 1 file searched · 5 skipped");
+        assert_eq!(search(true, "original").unwrap().0.len(), 2);
+        assert!(search(true, "  ").is_err());
+        assert!(search(true, &"a".repeat(257)).is_err());
+        assert!(
+            contents::search(
+                &root,
+                Path::new("src"),
+                true,
+                "original",
+                std::sync::Weak::new()
+            )
+            .is_err()
+        );
+        fs::write(base.join("src/a.rs"), "owl\n".repeat(1001)).unwrap();
+        let (rows, status) = search(false, "owl").unwrap();
+        assert_eq!(rows.len(), 1000);
+        assert!(status.starts_with("Partial"));
+    }
+    #[test]
     fn tree_reports_depth_limit() {
         let Fixture(ref base) = Fixture::new();
         let deep = base.join("d/".repeat(34));
@@ -762,6 +926,7 @@ mod tests {
         let choice = |path: &str| Selection {
             root: root.clone(),
             relative: path.into(),
+            location: None,
         };
         for path in ["../src/a.rs", "/src/a.rs", "src", ""] {
             assert!(choice(path).open().is_err());

@@ -3,6 +3,7 @@
 //! a filename interpreted as a command, URL, wildcard or archive destination.
 mod canvas;
 mod image;
+mod markdown;
 mod pdf;
 pub(crate) use image::image_format;
 mod search;
@@ -276,6 +277,7 @@ struct State {
     editor: gtk::TextView,
     search: search::Search,
     canvases: canvas::Documents,
+    markdown: markdown::Markdown,
     scroll: gtk::ScrolledWindow,
     toolbar: gtk::Box,
     review: gtk::Box,
@@ -412,6 +414,7 @@ impl Preview {
         info.add_css_class("minor");
         let line = gtk::Box::new(H, 4);
         line.append(&info);
+        let markdown = markdown::Markdown::new(&root, &line);
         root.append(&line);
         let toolbar = gtk::Box::new(H, 4);
         let pdf = pdf::Viewer::new();
@@ -443,6 +446,7 @@ impl Preview {
             editor,
             search,
             canvases,
+            markdown,
             scroll,
             toolbar,
             review,
@@ -517,6 +521,7 @@ impl Preview {
         });
         watch_buffer(&s, &s.editor.buffer());
         canvas::connect(&s);
+        markdown::connect(&s);
         let weak = Rc::downgrade(&s);
         let keys = gtk::EventControllerKey::new();
         keys.connect_key_pressed(move |_, k, _, mods| {
@@ -588,7 +593,7 @@ impl Preview {
                 };
                 if let Some(file) = choice {
                     s.file.replace(Some(file.path()));
-                    s.render(None, 0);
+                    s.render(None, file.line());
                 } else {
                     s.folder();
                 }
@@ -704,6 +709,7 @@ impl State {
     fn prepare(&self, name: &str, canvas: bool) -> u64 {
         self.search.close();
         self.remember_canvas(!canvas);
+        self.markdown.button.set_visible(canvas);
         let generation = self.epoch.get() + 1;
         self.epoch.set(generation);
         if let Some(review) = self.review.first_child() {
@@ -812,6 +818,9 @@ impl State {
                     }
                     s.copy.set_visible(true);
                     s.edit.set_visible(!scoped);
+                    s.markdown
+                        .button
+                        .set_visible(markdown::filename(&s.name.text()));
                 }
                 Ok(Page::Image(data)) => {
                     if let Err(message) = pdf::show_image(&s, data) {
