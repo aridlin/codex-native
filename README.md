@@ -21,6 +21,8 @@ Open **Codex Native** from your application launcher or run `~/.local/bin/codex-
 
 **Settings → App** includes automatic updates and desktop alerts. The installed copy checks the public GitHub release feed daily by default. It accepts a newer stable x86-64 executable only after checking its release URL, size, GitHub SHA-256 digest and ELF header. It replaces the executable atomically. Restart to use the update. Turn off **Daily updates** or use **Check and install** at any time. Portable copies never self-update. Updates require curl, network access and a writable private installation directory.
 
+If GitHub’s public release feed is rate limited, the updater respects the reported reset time. Other failures schedule a retry after an hour. This retry time survives restarts. A successful check returns to the daily schedule. With automatic updates off, no retries run. The client never uses your GitHub CLI credentials for updates.
+
 ## Start a chat
 
 The app uses your installed Codex backend, sign-in and model access. If the footer says **Run codex login**, sign in with the installed client.

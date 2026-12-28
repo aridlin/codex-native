@@ -18,6 +18,8 @@ const ASSET: &str = "codex-native-linux-x86_64";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAX: u64 = 64 * 1024 * 1024;
 const DAY: u64 = 86400;
+const HOUR: u64 = 3600;
+const LIMITED: &str = "GitHub’s public update feed is rate limited.";
 const INVALID: &str = "Release metadata incomplete or invalid. No update installed.";
 const NETWORK: &str = "Cannot reach the GitHub release. Try again later.";
 const INSTALL: &str = "Could not replace the installed executable. Check its permissions.";
@@ -120,7 +122,7 @@ fn asset_redirect(url: &str) -> bool {
 
 // Do not let curl follow arbitrary redirects or read a user's curlrc. Pass
 // signed asset locations over stdin rather than exposing them in argv.
-fn get(url: &str, cap: u64, allow_redirect: bool) -> Result<Vec<u8>> {
+fn get(url: &str, cap: u64, allow_redirect: bool, retry: &mut Option<u64>) -> Result<Vec<u8>> {
     let mut child = Command::new("/usr/bin/curl")
         .env_clear()
         .args([
@@ -142,7 +144,7 @@ fn get(url: &str, cap: u64, allow_redirect: bool) -> Result<Vec<u8>> {
             "--user-agent",
             concat!("codex-native/", env!("CARGO_PKG_VERSION")),
             "--write-out",
-            "%{stderr}%{response_code}\\n%{redirect_url}",
+            "%{stderr}%{response_code}\\n%{redirect_url}%{onerror}\\n%header{x-ratelimit-remaining}\\n%header{x-ratelimit-reset}\\n%header{retry-after}",
             "--config",
             "-",
         ])
@@ -156,19 +158,52 @@ fn get(url: &str, cap: u64, allow_redirect: bool) -> Result<Vec<u8>> {
         .take()
         .is_some_and(|mut pipe| writeln!(pipe, "url = \"{url}\"").is_ok());
     let result = child.wait_with_output().map_err(|_| NETWORK)?;
+    let meta = std::str::from_utf8(&result.stderr).map_err(|_| NETWORK)?;
     if !ok || !result.status.success() || result.stdout.len() as u64 > cap {
+        if let Some(after) = rate_limit(meta, now()) {
+            *retry = Some(after);
+            return Err(LIMITED);
+        }
         return Err(NETWORK);
     }
-    let meta = std::str::from_utf8(&result.stderr).map_err(|_| NETWORK)?;
     match meta.split_once('\n') {
         Some(("200", "")) => Ok(result.stdout),
         Some(("301" | "302" | "303" | "307" | "308", next))
             if allow_redirect && asset_redirect(next) =>
         {
-            get(next, cap, false)
+            get(next, cap, false, retry)
         }
         _ => Err(NETWORK),
     }
+}
+
+// A 403 alone can also mean access was denied. Only identify a quota
+// response if the server advertises a limit or sends HTTP 429.
+fn rate_limit(meta: &str, now: u64) -> Option<u64> {
+    let mut fields = meta.split('\n');
+    let code = fields.next()?;
+    let _location = fields.next()?;
+    let remaining = fields.next()?.trim();
+    let reset = fields
+        .next()?
+        .trim()
+        .parse::<u64>()
+        .ok()
+        .filter(|v| *v > now);
+    let delay = fields
+        .next()?
+        .trim()
+        .parse::<u64>()
+        .ok()
+        .map(|n| now.saturating_add(n));
+    if code != "429" && !(code == "403" && (remaining == "0" || delay.is_some())) {
+        return None;
+    }
+    let at = reset.max(delay).unwrap_or(now.saturating_add(HOUR));
+    Some(
+        at.saturating_add(5)
+            .clamp(now.saturating_add(60), now.saturating_add(DAY)),
+    )
 }
 
 fn verify(info: &Release, bytes: &[u8]) -> Result<()> {
@@ -192,6 +227,7 @@ fn verify(info: &Release, bytes: &[u8]) -> Result<()> {
 struct Preferences {
     enabled: bool,
     last: u64,
+    retry: u64,
 }
 fn config() -> PathBuf {
     glib::user_config_dir().join("codex-native/updates.json")
@@ -204,11 +240,13 @@ impl Preferences {
                 Self {
                     enabled: data["automatic"].as_bool().unwrap_or(false),
                     last: data["checked"].as_u64().unwrap_or(0),
+                    retry: data["retryAfter"].as_u64().unwrap_or(0),
                 }
             }
             Err(e) => Self {
                 enabled: e.kind() == std::io::ErrorKind::NotFound,
                 last: 0,
+                retry: 0,
             },
         }
     }
@@ -219,7 +257,8 @@ impl Preferences {
             .mode(0o700)
             .create(path.parent().ok_or(PREFS)?)
             .map_err(|_| PREFS)?;
-        let bytes = json!({"automatic":self.enabled,"checked":self.last}).to_string();
+        let bytes = json!({"automatic":self.enabled,"checked":self.last,"retryAfter":self.retry})
+            .to_string();
         glib::file_set_contents_full(
             path,
             bytes.as_bytes(),
@@ -229,7 +268,21 @@ impl Preferences {
         .map_err(|_| PREFS)
     }
     fn due(self, now: u64) -> bool {
-        self.enabled && (now < self.last || now.saturating_sub(self.last) >= DAY)
+        if !self.enabled {
+            return false;
+        }
+        if self.retry > 0 && self.retry.saturating_sub(now) <= DAY {
+            return now >= self.retry;
+        }
+        now < self.last || now.saturating_sub(self.last) >= DAY
+    }
+    fn record(&mut self, now: u64, success: bool, retry: Option<u64>) {
+        if success {
+            self.last = now;
+            self.retry = 0;
+        } else {
+            self.retry = retry.unwrap_or(now.saturating_add(HOUR));
+        }
     }
 }
 fn now() -> u64 {
@@ -285,19 +338,30 @@ fn check(manual: bool) -> Result<String> {
     if !installed() {
         return Err("Restart to load the updated version.");
     }
-    let mut prefs = Preferences::load();
+    let prefs = Preferences::load();
     if !manual && !prefs.due(now()) {
         return Ok("Daily updates enabled.".to_owned());
     }
-    prefs.last = now();
-    prefs.save()?;
+    let mut retry = None;
+    let result = fetch_update(&path, manual, &mut retry);
+    // Another window may have disabled checks during the download.
+    let mut latest = Preferences::load();
+    latest.record(now(), result.is_ok(), retry);
+    let saved = latest.save();
+    match (result, saved) {
+        (Ok(s), Err(_)) => Ok(format!("{s} Could not save the check time.")),
+        (result, _) => result,
+    }
+}
+
+fn fetch_update(path: &Path, manual: bool, retry: &mut Option<u64>) -> Result<String> {
     let data: Value =
-        serde_json::from_slice(&get(API, 1024 * 1024, false)?).map_err(|_| INVALID)?;
+        serde_json::from_slice(&get(API, 1024 * 1024, false, retry)?).map_err(|_| INVALID)?;
     let Some(info) = release(&data, VERSION)? else {
         return Ok("Already up to date.".to_owned());
     };
-    let bytes = get(&info.url, info.size, true)?;
-    replace(&path, &info, &bytes, || {
+    let bytes = get(&info.url, info.size, true, retry)?;
+    replace(path, &info, &bytes, || {
         installed() && (manual || Preferences::load().enabled)
     })?;
     Ok(format!(
@@ -343,7 +407,18 @@ fn request(manual: bool) {
             .unwrap_or(Err("Update check failed."));
         match result {
             Ok(message) => report(&message, false),
-            Err(error) => report(error, false),
+            Err(error) => {
+                let prefs = Preferences::load();
+                if prefs.enabled
+                    && prefs.retry > now()
+                    && let Ok(time) = glib::DateTime::from_unix_local(prefs.retry as i64)
+                    && let Ok(text) = time.format("%H:%M")
+                {
+                    report(&format!("{error} Retry after {text}."), false);
+                } else {
+                    report(error, false);
+                }
+            }
         }
     });
 }
@@ -359,7 +434,9 @@ pub fn start(window: &gtk::ApplicationWindow) {
         }
     });
     let weak = window.downgrade();
-    glib::timeout_add_local(Duration::from_secs(3600), move || {
+    // Only re-read local preferences on this tick. Network access still
+    // waits for a full day after a successful check or the retry time.
+    glib::timeout_add_local(Duration::from_secs(300), move || {
         if weak.upgrade().is_none() {
             return glib::ControlFlow::Break;
         }
@@ -516,9 +593,40 @@ mod tests {
         fs::remove_dir(dir).unwrap();
     }
     #[test]
+    fn respect_rate_limits_without_treating_every_403_as_a_quota() {
+        assert_eq!(rate_limit("403\n\n0\n12500\n", 10000), Some(12505));
+        assert_eq!(rate_limit("429\n\n0\n12500\n3600", 10000), Some(13605));
+        assert_eq!(rate_limit("429\n\n\n\n", 10000), Some(13605));
+        assert_eq!(rate_limit("403\n\n20\n12500\n", 10000), None);
+        assert_eq!(rate_limit("502\n\n0\n12500\n", 10000), None);
+    }
+    #[test]
+    fn a_failed_download_leaves_the_previous_success_intact() {
+        let mut prefs = Preferences {
+            enabled: true,
+            last: 1,
+            retry: 0,
+        };
+        prefs.record(DAY + 1, false, None);
+        assert_eq!(prefs.last, 1);
+        assert!(!prefs.due(DAY + HOUR));
+        assert!(prefs.due(DAY + HOUR + 1));
+        prefs.record(DAY + HOUR + 1, false, Some(DAY + HOUR + 71));
+        assert!(!prefs.due(DAY + HOUR + 70));
+        assert!(prefs.due(DAY + HOUR + 71));
+        prefs.enabled = false;
+        assert!(!prefs.due(3 * DAY));
+        prefs.record(3 * DAY, true, None);
+        prefs.enabled = true;
+        assert_eq!(prefs.retry, 0);
+        assert!(!prefs.due(4 * DAY - 1));
+        assert!(prefs.due(4 * DAY));
+    }
+    #[test]
     fn daily_and_disabled() {
         let on = Preferences {
             last: 1,
+            retry: 0,
             enabled: true,
         };
         assert!(!on.due(DAY));
@@ -526,6 +634,7 @@ mod tests {
         assert!(
             !Preferences {
                 last: 0,
+                retry: 0,
                 enabled: false
             }
             .due(DAY + 1)

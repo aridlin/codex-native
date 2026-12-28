@@ -201,6 +201,23 @@ def exercise(app, screen, home):
         for char in text:
             key(char)
 
+    def suggestion_selected():
+        # The request can be logged before GTK processes the response.
+        # Wait for the selected suggestion in the popover before accepting.
+        from Xlib.error import BadDrawable, BadMatch, BadWindow
+        for w in screen.screen().root.query_tree().children:
+            try:
+                if w.id == main.id or w.get_attributes().map_state != X.IsViewable:
+                    continue
+                size = w.get_geometry()
+                if 150 <= size.width <= 800 and 30 <= size.height <= 500:
+                    frame = w.get_image(0, 0, size.width, size.height, X.ZPixmap, 0xffffffff)
+                    if frame.data.count(bytes.fromhex("76 ee 86")) > 900:
+                        return True
+            except (BadDrawable, BadMatch, BadWindow):
+                continue
+        return False
+
     def window(title=None):
         from Xlib.error import BadDrawable, BadWindow
 
@@ -263,11 +280,15 @@ def exercise(app, screen, home):
     key("2", "Shift_L")  # @
     type_text("pri")
     assert expect("fuzzyFileSearch", 1)["roots"] == [str(home)]
+    wait(suggestion_selected, "visible file choice")
     key("Tab")
+    wait(lambda: not suggestion_selected(), "file picker close")
     key("4", "Shift_L")  # $
     type_text("lay")
     assert expect("skills/list", 1)["cwds"] == [str(home)]
+    wait(suggestion_selected, "visible skill choice")
     key("Return")
+    wait(lambda: not suggestion_selected(), "skill picker close")
     assert not seen("turn/start")
     key("Return")
     turn = expect("turn/start", 1)
