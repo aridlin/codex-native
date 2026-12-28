@@ -17,6 +17,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod direct;
+use direct::Direct;
 const REGISTRATION: Option<&str> = option_env!("CODEX_NATIVE_CHAT_REGISTRATION");
 pub fn registered() -> bool {
     REGISTRATION.is_some()
@@ -80,6 +82,7 @@ impl Registration {
 pub struct Account {
     epoch: u64,
     client: Option<Arc<Transport>>,
+    direct: Option<Direct>,
     login: Option<Arc<AtomicBool>>,
     pub next: Option<u32>,
     listing: bool,
@@ -88,7 +91,7 @@ pub struct Account {
 }
 impl Account {
     pub fn connected(&self) -> bool {
-        self.client.is_some()
+        self.client.is_some() || self.using_plan()
     }
     pub fn signing_in(&self) -> bool {
         self.login.is_some()
@@ -101,6 +104,7 @@ impl Account {
             flag.store(false, Ordering::Release)
         }
         self.client = None;
+        self.direct = None;
         self.epoch = self.epoch.wrapping_add(1);
         self.next = None;
         self.listing = false;
@@ -115,6 +119,9 @@ impl Drop for Account {
 }
 
 pub enum Reply {
+    StartPlan(u64, u64, String, Option<String>),
+    Plan(u64, Result<Direct, Error>),
+    RevokeFailed(u64),
     Accept(u64, u64),
     Login(u64, Result<Arc<Transport>, Error>),
     Open(u64, u64, Result<Thread, Error>),
@@ -297,6 +304,23 @@ impl Client {
                 .message("Wait for the current replies before disconnecting.", false);
             return;
         }
+        if self.native.signing_in() && !registered() {
+            self.native.close();
+            self.web.disconnect();
+            self.tasks.sync_chat_controls = true;
+            self.ui
+                .message("Sign-in cancelled. Your draft is unchanged.", false);
+            return;
+        }
+        if let Some(direct) = self.native.direct.take() {
+            let tx = self.active.tx.clone();
+            let epoch = self.native.epoch.wrapping_add(1);
+            std::thread::spawn(move || {
+                if direct.transport.sign_out().is_err() {
+                    deliver(&tx, Reply::RevokeFailed(epoch))
+                }
+            });
+        }
         self.native.close();
         self.web.disconnect();
         if offline {
@@ -312,6 +336,19 @@ impl Client {
         }
     }
     pub fn native_open(&mut self) {
+        if let Some(direct) = &self.native.direct {
+            self.web.parent = self
+                .web
+                .id
+                .as_ref()
+                .and_then(|id| direct.parents.get(id))
+                .cloned();
+            self.web.loaded = self.web.parent.is_some();
+            if !self.web.loaded {
+                self.ui.message("Personal history is separate. Start a new local chat or disconnect and use the website.",false);
+            }
+            return;
+        }
         let (Some(client), Some(id)) = (self.native.client.clone(), self.web.id.clone()) else {
             return;
         };
@@ -334,9 +371,26 @@ impl Client {
         std::thread::spawn(move || deliver(&tx, Reply::Open(epoch, n, client.open(&id))));
     }
     pub fn native_send(&mut self, prompt: String) {
-        let Some(client) = self.native.client.clone() else {
+        let client = self.native.client.clone();
+        let direct = self.native.direct.as_ref().map(|d| d.transport.clone());
+        let mut history = Vec::new();
+        let mut model = String::from("auto");
+        if let Some(plan) = &direct {
+            if let Some(id) = &self.web.id {
+                let Some(prior) = self.plan_history(id) else {
+                    self.ui
+                        .message("Open a chat from this local session to continue.", true);
+                    return;
+                };
+                history = prior;
+            }
+            let Some((slug, _)) = plan.models().get(self.ui.plan_model.selected() as usize) else {
+                return;
+            };
+            model = slug.clone();
+        } else if client.is_none() {
             return;
-        };
+        }
         if self.web.pending.is_some()
             || !self.ui.attachments.ready()
             || !self.ui.attachments.is_empty()
@@ -382,13 +436,13 @@ impl Client {
                 conversation: conversation.as_deref(),
                 parent: &parent,
                 id: &id,
-                model: "auto",
+                model: &model,
                 text: &prompt,
             };
             let mut messages = Vec::<Message>::new();
             let mut shown = None::<Instant>;
             let mut size = 0usize;
-            let response = client.send(turn, |m| {
+            let receive = |m: &Message| {
                 if tx.is_closed() || !active.load(Ordering::Acquire) {
                     return false;
                 }
@@ -408,7 +462,14 @@ impl Client {
                     shown = Some(Instant::now());
                 }
                 true
-            });
+            };
+            let response = if let Some(plan) = direct {
+                plan.send(turn, &history, receive)
+            } else if let Some(client) = client {
+                client.send(turn, receive)
+            } else {
+                Err(Error::Login)
+            };
             deliver(
                 &tx,
                 Reply::Done(epoch, n, response.map(|id| (id, messages))),
@@ -457,8 +518,10 @@ impl Client {
         self.native.sending.remove(&self.active.tx.page);
         self.tasks.sync_chat_controls = true;
         self.web.pending = None;
-        self.web.parent = None;
-        self.web.loaded = false;
+        if !self.native.using_plan() {
+            self.web.parent = None;
+            self.web.loaded = false;
+        }
         self.discard_native_response();
         self.ui.message("Stopped receiving. The service may finish the request. Check history before resending.",false);
     }
@@ -469,15 +532,20 @@ impl Client {
             Ok((id, replies)) if inbox::valid_id(&id) && !replies.is_empty() => (id, replies),
             other => {
                 self.web.pending = None;
-                self.web.loaded = false;
-                self.web.parent = None;
+                if !self.native.using_plan() {
+                    self.web.loaded = false;
+                    self.web.parent = None;
+                }
                 self.discard_native_response();
                 let error = other.err().unwrap_or(Error::Incomplete);
-                self.native_error(error);
-                self.ui.message(
-                    "Could not confirm the full reply. Check history before resending. Draft kept.",
-                    true,
-                );
+                if self.native.using_plan() && matches!(error, Error::Status(429)) {
+                    self.ui.message(
+                        "ChatGPT limit reached. See Manage usage before retrying. Draft kept.",
+                        true,
+                    )
+                } else {
+                    self.native_error(error)
+                }
                 return;
             }
         };
@@ -499,6 +567,9 @@ impl Client {
         messages.push(json!({"role":"user","text":prompt}));
         messages.extend(answers.iter().map(text));
         self.web.parent = answers.last().map(|m| m.id.clone());
+        if let (Some(d), Some(p)) = (&mut self.native.direct, &self.web.parent) {
+            d.parents.insert(id.clone(), p.clone());
+        }
         self.web_reply(
             n,
             Action::Send,
@@ -509,6 +580,9 @@ impl Client {
         let epoch = self.native.epoch;
         let current = self.web.serial;
         match r {
+            Reply::StartPlan(e,n,host,client) if epoch==e && current==n=>self.start_plan(host,client),
+            Reply::Plan(e,result) if epoch==e && self.web.pending==Some(Action::Connect)=>self.plan_ready(result),
+            Reply::RevokeFailed(e) if epoch==e=>self.ui.message("Signed out locally. Remote revocation unconfirmed. Disconnect in ChatGPT settings.",true),
             Reply::Accept(e, n)
                 if epoch == e
                     && current == n

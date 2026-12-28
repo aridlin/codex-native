@@ -104,6 +104,7 @@ const ITEMS: &[Item] = &[
     key("Find in chat or preview", "Ctrl F", "search"),
     key("Next or previous match", "F3 / Shift F3", "search find"),
     key("Attach files", "Ctrl O", "add upload"),
+    key("Manage draft attachments", "Alt O", "files inspect move reorder remove upload"),
     key("Paste files, images or text", "Ctrl V", "clipboard screenshot"),
     key("Mention a file or skill", "@ or $", "composer"),
     key("Recall prompts in this chat", "Alt ↑ / Alt ↓", "history draft"),

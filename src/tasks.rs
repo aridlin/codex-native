@@ -482,7 +482,7 @@ impl Client {
         }
         if std::mem::take(&mut self.tasks.refresh_chat_cache) {
             self.each_page(|c| {
-                if crate::chat::native::registered()
+                if (crate::chat::native::registered() || !c.web.started())
                     && !c.native.connected()
                     && !c.native.signing_in()
                 {

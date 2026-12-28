@@ -1,5 +1,7 @@
 button.attach-button {min-width:24px;padding:4px 6px;border:1px solid #216c41;color:#86ee76;}
 button.attach-button:hover,button.attach-button:focus-visible {background:#86ee76;color:#031c10;}
+.attachment-count {font-size:12px; font-weight:bold; padding:2px 9px; color:#86ee76; border:1px solid #33724d; background:#0b2d1d;}
+.attachment-count:hover,.attachment-count:focus-visible {background:#86ee76;color:#031c10;}
 .file-chip {background:#031c10;border:1px solid #216c41;color:#abcbab;}
 .file-chip button {min-height:22px;padding:3px 8px;color:inherit;}
 .file-chip label {font-size:12px;}
@@ -9,6 +11,9 @@ button.attach-button:hover,button.attach-button:focus-visible {background:#86ee7
 .file-chip button.file-remove:hover,.file-chip button.file-remove:focus-visible {background:#ff9281;color:#031c10;}
 .file-inspect {margin:12px 20px 36px 18px;}
 .file-inspect .error {font-size:12px;}
+.file-inspect list.action-list,.file-inspect list.action-list > row {background:#031c10;color:#f4f1d9;}
+.file-inspect list.action-list > row:hover {background:#0b2d1d;}
+.file-inspect list.action-list > row:selected {background:#216c41;box-shadow:inset 3px 0 #86ee76;}
 .file-details {margin:15px 20px 18px 14px;}
 .file-details .file-contents,.file-details .file-contents text {font-size:13px;color:#f4f1d9;background:#031c10;}
 .file-inspect entry.page-range {border:1px solid #489756; background:#031c10; padding:4px 8px; min-height:24px; color:#f4f1d9;}

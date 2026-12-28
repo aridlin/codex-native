@@ -21,11 +21,11 @@ def get(url):
 
 def authorize(url, home):
     start = urlsplit(url)
-    assert start.netloc == "127.0.0.1:39155" and start.path == "/authorize"
+    assert start.netloc == "127.0.0.1:39155" and start.path in ("/authorize", "/api/accounts/authorize")
     status, location = get(start)
     assert status == 302
     callback = urlsplit(location)
-    assert callback.path == "/callback"
+    assert callback.path == ("/callback" if start.path == "/authorize" else "/auth/callback")
     status, _ = get(callback)
     assert status == 200
     with (home / "callback.log").open("a") as log:

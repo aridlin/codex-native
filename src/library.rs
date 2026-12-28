@@ -1,6 +1,6 @@
 use crate::{
     Client, Event, Phase, Request,
-    chat::{Action, Input, native},
+    chat::{Action, Input},
     emit, inbox,
     transcript::{items, string, title},
     ui,
@@ -263,7 +263,31 @@ impl Client {
         if !self.web.active {
             return;
         }
-        let native = native::registered();
+        let native = self.native.uses_native();
+        let plan = self.native.using_plan();
+        self.sync_plan();
+        let local_id = self
+            .web
+            .id
+            .as_ref()
+            .is_some_and(|id| id.starts_with("plan-"));
+        u.attachments.show_upload_button(!native && !local_id);
+        u.plan_usage.set_visible(plan);
+        u.web_external.set_visible(
+            !plan
+                && !self
+                    .web
+                    .id
+                    .as_ref()
+                    .is_some_and(|id| id.starts_with("plan-")),
+        );
+        u.chat_tip.set_text(if local_id && !plan {
+            "Local session ended"
+        } else if native {
+            "Native chat  ·  Text only"
+        } else {
+            "Attached files upload on Send"
+        });
         u.attachments
             .set_sensitive(!sending && (!native || !u.attachments.is_empty()));
         u.spinner
@@ -301,7 +325,7 @@ impl Client {
             "Keep this connection running in the background until you disconnect or quit"
         }));
         u.web_refresh
-            .set_visible(started && (!native || self.native.connected()));
+            .set_visible(started && !plan && (!native || self.native.connected()));
         u.web_refresh.set_sensitive(available);
         let copies = !self.inbox.site.is_empty() || !self.inbox.live.is_empty();
         let offline = !started && copies && !self.has_other_chat_connection();
@@ -320,10 +344,23 @@ impl Client {
         u.disconnect.set_sensitive(
             (!holding || self.web.pending == Some(Action::Connect)) && !self.native.sending(),
         );
-        u.connect.set_visible(!live);
+        u.plan_connect
+            .set_visible(!started && !native && fresh && !self.has_other_chat_connection());
+        u.plan_connect.set_sensitive(available);
+        u.connect.set_visible(
+            !live
+                && !plan
+                && !self
+                    .web
+                    .id
+                    .as_ref()
+                    .is_some_and(|id| id.starts_with("plan-")),
+        );
         u.connect
             .set_sensitive(available && !self.native.signing_in());
-        u.connect.set_label(if !started {
+        u.connect.set_label(if !started && !native {
+            "Website"
+        } else if !started {
             "Connect"
         } else if self.is_chat_signed() {
             "Load chat"
@@ -334,6 +371,10 @@ impl Client {
             "Finish sign-in in your browser"
         } else if native && sending {
             "ChatGPT  ·  Replying…"
+        } else if plan && live {
+            "Using ChatGPT plan  ·  Local"
+        } else if plan {
+            "Personal chat  ·  Read only"
         } else if native && live {
             "ChatGPT  ·  Native"
         } else if matches!(self.web.pending, Some(Action::Window(_))) {
@@ -365,6 +406,13 @@ impl Client {
                 .is_empty()
         {
             "ChatGPT  ·  Local copy"
+        } else if self
+            .web
+            .id
+            .as_ref()
+            .is_some_and(|id| id.starts_with("plan-"))
+        {
+            "Local session ended  ·  Start a new chat"
         } else if !fresh {
             "ChatGPT  ·  Connect to read"
         } else {
@@ -401,6 +449,7 @@ impl Client {
     pub fn chat_input(&mut self, input: Input) {
         let tx = self.active.tx.clone();
         match input {
+            Input::Plan => self.choose_plan(),
             Input::Native(reply) => self.native_reply(*reply),
             Input::Switch(web) => {
                 if self.active.id.is_none()
@@ -441,6 +490,16 @@ impl Client {
                 self.ui
                     .message("Cleared imported history for this session.", false);
             }
+            Input::External
+                if self
+                    .web
+                    .id
+                    .as_deref()
+                    .is_some_and(|id| id.starts_with("plan-")) =>
+            {
+                self.ui
+                    .message("Local chats have no ChatGPT website link.", false);
+            }
             Input::External => {
                 let url = if let Some(id) = &self.web.id {
                     if !inbox::valid_id(id) {
@@ -456,9 +515,9 @@ impl Client {
                     self.ui.message("Could not open the default browser.", true);
                 }
             }
-            Input::Disconnect if native::registered() => self.native_disconnect(false),
-            Input::Offline if native::registered() => self.native_disconnect(true),
-            Input::Connect | Input::Refresh if native::registered() => self.native_connect(),
+            Input::Disconnect if self.native.uses_native() => self.native_disconnect(false),
+            Input::Offline if self.native.uses_native() => self.native_disconnect(true),
+            Input::Connect | Input::Refresh if self.native.uses_native() => self.native_connect(),
             Input::Disconnect => {
                 if !self.web.started() && self.has_other_chat_connection() {
                     return;
@@ -494,6 +553,16 @@ impl Client {
             {
                 self.ui.message("", false);
                 self.web.run(Action::Window(!self.web.hidden), "", &tx);
+            }
+            Input::Connect | Input::Refresh
+                if self
+                    .web
+                    .id
+                    .as_deref()
+                    .is_some_and(|id| id.starts_with("plan-")) =>
+            {
+                self.ui
+                    .message("Start a new chat before connecting to the website.", false);
             }
             Input::Connect | Input::Refresh => {
                 if !self.web.started() && self.has_other_chat_connection() {
@@ -596,7 +665,7 @@ impl Client {
         {
             self.viewed();
         }
-        if self.native.connected() && local.is_none() {
+        if self.native.connected() && (local.is_none() || self.native.using_plan()) {
             self.native_open();
         } else if self.web.signed && local.is_none() {
             self.web.run(Action::Open, "", &self.active.tx);
@@ -609,7 +678,11 @@ impl Client {
             let list = self.inbox.messages(id);
             if list.is_empty() {
                 let hint = ui::label(
-                    "Only the title is available locally. Connect to ChatGPT, open the original in your browser or import a chat export from •••.",
+                    if id.starts_with("plan-") {
+                        "This local chat ended. Press Ctrl N to start a new chat. Personal ChatGPT history stays separate."
+                    } else {
+                        "Only the title is available locally. Connect to ChatGPT, open the original in your browser or import a chat export from •••."
+                    },
                     "muted",
                 );
                 hint.set_wrap(true);
@@ -658,7 +731,7 @@ impl Client {
             );
             return;
         }
-        if native::registered() {
+        if self.native.uses_native() {
             if !self.ui.attachments.is_empty() {
                 self.ui.message(
                     "Native chat currently supports text only. Remove attachments first.",

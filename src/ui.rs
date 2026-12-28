@@ -82,6 +82,11 @@ pub struct Page {
     pub switch: gtk::ToggleButton,
     code_choice: gtk::ToggleButton,
     pub chat_notice: gtk::Label,
+    pub plan_connect: gtk::Button,
+    pub plan_model: gtk::DropDown,
+    pub plan_usage: gtk::LinkButton,
+    pub web_external: gtk::Button,
+    pub chat_tip: gtk::Label,
     pub connect: gtk::Button,
     pub web_window: gtk::Button,
     pub web_offline: gtk::Button,
@@ -1057,6 +1062,19 @@ impl Page {
         let chat_notice = short("ChatGPT");
         chat_notice.add_css_class("web-note");
         web_bar.append(&chat_notice);
+        let plan_connect = gtk::Button::with_label("Use plan");
+        plan_connect.set_tooltip_text(Some(
+            "Native text chat · Sign in once for this session, then close the browser",
+        ));
+        on(&plan_connect, tx, || Event::Chat(Input::Plan));
+        web_bar.append(&plan_connect);
+        let plan_model = gtk::DropDown::new(None::<gtk::StringList>, gtk::Expression::NONE);
+        plan_model.set_visible(false);
+        web_bar.append(&plan_model);
+        let plan_usage =
+            gtk::LinkButton::with_label("https://chatgpt.com/settings/usage", "Manage usage");
+        plan_usage.set_visible(false);
+        web_bar.append(&plan_usage);
         let connect = gtk::Button::with_label("Connect");
         let web_window = gtk::Button::with_label("Hide browser");
         let web_offline = gtk::Button::with_label("Go offline");
@@ -1612,6 +1630,11 @@ impl Page {
             switch,
             code_choice,
             chat_notice,
+            plan_connect,
+            plan_model,
+            plan_usage,
+            web_external: external,
+            chat_tip,
             connect,
             web_window,
             web_offline,

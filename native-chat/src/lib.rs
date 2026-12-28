@@ -1,6 +1,7 @@
 //! Browser-independent conversation transport. The host supplies the service
 //! base. No credential discovery, login emulation or browser integration.
 mod login;
+pub mod plan;
 pub use login::Login;
 mod sse;
 mod stream;
@@ -20,6 +21,7 @@ const MAX_STREAM: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Error {
+    PlanPermission,
     Login,
     InvalidInput,
     Network,
@@ -37,6 +39,9 @@ impl std::fmt::Display for Error {
     fn fmt(&self, out: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // Never forward server HTML, user text or request URLs to diagnostics.
         match self {
+            Self::PlanPermission => out.write_str(
+                "ChatGPT plan usage was not granted. Review access in ChatGPT settings.",
+            ),
             Self::Status(n) => write!(out, "Chat service returned HTTP {n}"),
             Self::Login => out.write_str("Sign-in could not be verified. Start a fresh login."),
             Self::InvalidInput => out.write_str("Invalid chat address or parameters"),

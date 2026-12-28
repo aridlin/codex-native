@@ -70,6 +70,7 @@ Click the green project strip before sending to work in a particular folder. Use
 | Toggle sidebar | Ctrl B |
 | Change chat text size | Ctrl + or Ctrl −, Ctrl scroll, Ctrl 0 to reset |
 | Attach files | Ctrl O or the paperclip |
+| Review and reorder attachments | Alt O, then Alt ↑ or Alt ↓ |
 | Browse the chat folder | Ctrl Shift E or `/files` |
 | Find and save files from messages | Ctrl Shift J or `/artifacts` |
 | Find a tool or mention an app | Ctrl Shift M |
@@ -647,22 +648,40 @@ Token tracking begins when enabled. Raising a cap keeps the count. Setting it to
 Use the switch in [New chat](screenshots/chatgpt.png). The recent list combines Codex threads and ChatGPT titles by date, with a different icon for each source. A matching local desktop catalog, when available, supplies ChatGPT titles through a read-only query scoped to the current user and workspace. It does not supply full message text.
 
 - **••• → Import export** loads text from a [ChatGPT export](https://help.openai.com/en/articles/7260999-exporting-your-chatgpt-history-and-data) ZIP or conversations JSON. This lasts for the session and can be cleared from the same menu.
-- **Connect** opens a separate temporary browser. Sign in yourself and choose **Sync chats**. Sync and Open can expand a collapsed ChatGPT sidebar. If the site layout changes, open the sidebar yourself and sync again. Cached titles and imported history work without the browser.
+### Chat with your plan
+
+From **New chat → ChatGPT → Use plan**, choose **Continue with ChatGPT**. Review the permissions in your system browser. When the client shows **Using ChatGPT plan**, close the browser. Choose a model and send a message. The Rust client streams the reply directly, with no background browser, API key or Codex task.
+
+This experimental mode uses [Sign in with ChatGPT for open-source clients](https://developers.openai.com/siwc/token-sharing-open-source/sign-in). An eligible account and permission to use your plan are required. Requests may count against your plan or use credits. Review [Manage usage](https://chatgpt.com/settings/usage) before sending. The Codex task budget controls do not apply here.
+
+- Each request includes the text of earlier turns in this local chat. OpenAI receives a [streaming Responses request](https://developers.openai.com/siwc/token-sharing-open-source/models-and-inference) with `store: false`. There are no tools or attachments in this mode.
+- Chats appear in Recent during this session. They do not sync with the ChatGPT website or mobile app. [The authorization does not grant access to personal conversations.](https://developers.openai.com/cookbook/articles/sign-in-with-chatgpt) Use **Website** for those.
+- **Stop** ends local receipt and restores the prompt. The server may finish the request. There is no automatic resend.
+- **Go offline** signs out and keeps loaded text in memory. **×** signs out and clears copies. Reconnecting, changing the Codex account or quitting also clears copies. Export anything you want to keep first. Draft autosave is independent.
+- Access and refresh tokens stay in memory. On explicit sign-out the client attempts to revoke the renewable session. The private file `$XDG_CONFIG_HOME/codex-native/chat-plan/registrations.json` holds a host ID, issued client IDs, hashed account identifiers and welcome state. Select the matching registration on your next sign-in.
+
+The screenshot below uses a synthetic provider on a private display. Live authorization and inference with a real plan still need verification.
+
+![Two local turns using the synthetic Demo model on an 850 × 565 display](screenshots/chat-plan.png)
+
+### Personal ChatGPT conversations
+
+- **Website** opens a separate temporary browser. Sign in yourself and choose **Sync chats**. Sync and Open can expand a collapsed ChatGPT sidebar. If the site layout changes, open the sidebar yourself and sync again. Cached titles and imported history work without the browser.
 - **Go offline** closes the temporary browser and keeps already loaded messages readable in memory. Sending and refreshing require a connection. Select × to clear these copies. They also clear on reconnect, account change or exit. [View offline chat](screenshots/chatgpt-offline.png).
 - **Hide browser** appears after Sync on supported Chromium installations. It reopens the same temporary profile in the background. You can refresh, read and send from the native window. **Show browser** brings back the website. Finish any website draft, close extra tabs and wait for replies before hiding it.
-- A browser process still runs while connected. If the site requires a visible sign-in, the client tries to restore the window. Firefox stays visible. **Disconnect** or quitting the app closes the browser and removes the temporary profile on normal exit. The bridge never imports your usual browser profile.
-- **Attach** or **Ctrl O** in ChatGPT adds whole files. An **Upload** chip identifies each one. Add a message, then press **Send** to upload to the connected conversation. The client accepts up to ten nonempty files with distinct names and 20 MiB combined. ChatGPT may apply additional limits.
+- A browser process still runs while connected to the website. If the site requires a visible sign-in, the client tries to restore the window. Firefox stays visible. **Disconnect** or quitting the app closes the browser and removes the temporary profile on normal exit. The bridge never imports your usual browser profile.
+- **Attach** or **Ctrl O** in website mode adds whole files. An **Upload** chip identifies each one. Add a message, then press **Send** to upload to the connected conversation. The client accepts up to ten nonempty files with distinct names and 20 MiB combined. ChatGPT may apply additional limits.
 - Your Codex draft, local references and tools stay separate. If a selected file changes, review and reattach it. If the website reports an upload or submission problem, check the browser before retrying. It may have already received files. The app does not automatically retry.
 
 ![An upload attached to the ChatGPT composer using a synthetic site](screenshots/chatgpt-upload.png)
 
 ![ChatGPT in the native client with the temporary browser running in the background](screenshots/chatgpt-background.png)
 
-### Experimental native connection
+### Separate history transport tests
 
 The [Rust networking client](native-chat/README.md) is integrated with GTK. A [separate test build](tests/native_chat/README.md) signs in with a synthetic provider, loads paginated history, opens the selected branch and streams text into a tab. **Stop** ends local receipt and restores the draft. It cannot guarantee that the server stopped. The test uses no web renderer or JavaScript runtime.
 
-**Live personal ChatGPT is still browser-based in this release.** There is no production registration for this native sign-in. The following screenshot is from the isolated test build.
+This history protocol has no production registration. The plan sign-in above has its own separate transport. The following screenshot is from the isolated history test build.
 
 ![Synthetic reply streaming through the Rust transport into GTK](screenshots/native-chat-test.png)
 
@@ -816,6 +835,10 @@ When a command, network access, change, permission or browser action needs your 
 - Deferred requests stay with their chat when you switch tasks. **Dismiss** drops one. **Stop** clears that chat’s reviews, and quitting clears all reviews. Approval does not guarantee that the model will retry or that the backend will allow the action.
 
 ## Attachments
+
+Press **Alt O** or click the attachment count to manage a draft. Use ↑ and ↓ to select, **Alt ↑** and **Alt ↓** to reorder, **Enter** to inspect and **Delete** to remove an item from the draft. Reordering and removing restored paths do not read or delete the original files. Press **Esc** to return to the composer.
+
+![Reviewing a draft and moving files before sending](screenshots/attachment-manager.png)
 
 Type `@` followed by part of a filename to search the current project. Choose with ↑ or ↓ and Tab or Enter, or click a result. The composer inserts an editable path. An unchanged selection in the same project sends a structured file reference. To include the file contents, use an attachment instead.
 

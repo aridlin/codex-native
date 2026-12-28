@@ -1,8 +1,16 @@
 # Native conversation transport
 
-The [GTK client](../src/chat/native.rs) uses this Rust library to sign in, load and refresh history, and stream replies. The native connection has no WebView, browser worker or JavaScript runtime. A distributor must supply a trusted client registration when building. The release has no production registration.
+The [GTK client](../src/chat/native.rs) uses two separate transports. Neither embeds a browser. The system browser opens for interactive sign-in.
 
-**Current status** — The local tests cover the protocol end to end with a synthetic provider. Personal ChatGPT sign-in and live access are unverified. The library has no registered ChatGPT client identity or production configuration. The desktop app's existing ChatGPT connection still uses the optional browser bridge. Codex uses its own app server.
+## ChatGPT plan
+
+[PlanLogin and Plan](src/plan.rs) implement [OpenAI's open-source client flow](https://developers.openai.com/siwc/token-sharing-open-source/sign-in). The host saves an installation identifier and registration bindings. The library uses PKCE, validates the callback state and issued client ID, checks the signed identity against the issuer's JWKS and requires explicit direct plan permission. Session credentials stay in memory. Refresh is serialized per session. Explicit sign-out attempts revocation.
+
+Only the signed-in model catalog and streaming Responses endpoint accept this grant. Completed turns are assembled locally and supplied as text on the next send. The client never asks for a personal conversation with a plan grant. A disconnected stream is incomplete unless a completion event arrived. A debug-only loopback provider exercises these paths without user credentials. Live access remains unverified.
+
+## Separate history protocol
+
+This protocol requires a separate trusted build-time registration. The release has none. A synthetic provider exercises the history and streaming methods. Personal ChatGPT conversations use the optional website bridge. Codex uses its own app server.
 
 ## What runs
 

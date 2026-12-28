@@ -16,3 +16,20 @@ Append `full`, `spring` or `alpha` to select one scenario. By default all run in
 - **spring** and **alpha** switch tabs during a reply in a new and an existing conversation respectively. Stop must restore the draft and ignore a late reply without resending.
 
 The server holds the final chunk until the test copies the partial response directly from GTK. The fixture checks the request count and the parent message ID. If Xvfb is outside PATH, set `XVFB` to its absolute path. The XTEST clicks assume the default 850 × 565 layout. To match the app's typography, set `TEST_FONTS` to a directory containing only IBM Plex Mono and Archivo Black font files.
+
+## Direct ChatGPT plan transport
+
+This suite uses Python's `cryptography` package and generates a temporary RSA signing key in the private test process. Both the synthetic issuer and inference API run on loopback. The debug port is a compile-time option and the release build ignores it. Use a separate target directory with no history registration.
+
+```sh
+unset CODEX_NATIVE_CHAT_REGISTRATION
+CODEX_NATIVE_PLAN_TEST_PORT=39155 cargo build --locked --target-dir target/plan-test
+bash tests/native_chat/run.sh target/plan-test/debug/codex-native \
+    plan stop-plan nonce audience expired issuer signature permission
+```
+
+- **plan** checks registration, PKCE, signed identity, model discovery, refresh, incremental text in GTK, two-turn context, final text and revocation.
+- **stop-plan** interrupts a partial answer, checks the restored draft, signs out and signs in with the issued client ID. The registration file must be private and contain no fixture credentials.
+- The remaining cases return an invalid identity or missing plan permission. Each must stop before requesting models or inference.
+
+The test uses synthetic prompts and verifies that the ChatGPT tab does not start a Codex task. A passing run does not establish eligibility or authorization on a live OpenAI account.

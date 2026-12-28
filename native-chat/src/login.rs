@@ -17,19 +17,19 @@ type OAuth = BasicClient<EndpointSet, EndpointNotSet, EndpointNotSet, EndpointNo
 const POLL: Duration = Duration::from_millis(20);
 
 enum Callback {
-    Code(AuthorizationCode),
+    Code(AuthorizationCode, Option<String>),
     Denied,
 }
 
 pub struct Login {
     created: Instant,
     listener: TcpListener,
-    redirect: Url,
-    client: Client,
+    pub(super) redirect: Url,
+    pub(super) client: Client,
     oauth: OAuth,
     state: CsrfToken,
-    verifier: PkceCodeVerifier,
-    start: Url,
+    pub(super) verifier: PkceCodeVerifier,
+    pub(super) start: Url,
 }
 pub(super) struct Session {
     oauth: OAuth,
@@ -64,6 +64,16 @@ impl Login {
         client_id: &str,
         scopes: &[&str],
     ) -> Result<Self, Error> {
+        Self::with_path(base, authorize, token, client_id, scopes, "/callback")
+    }
+    pub(super) fn with_path(
+        base: &str,
+        authorize: &str,
+        token: &str,
+        client_id: &str,
+        scopes: &[&str],
+        path: &str,
+    ) -> Result<Self, Error> {
         let client = Client::new(base)?;
         let parse = |s: &str| Url::parse(s).map_err(|_| Error::InvalidInput);
         let auth = parse(authorize)?;
@@ -85,7 +95,7 @@ impl Login {
         let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|_| Error::Network)?;
         listener.set_nonblocking(true).map_err(|_| Error::Network)?;
         let socket = listener.local_addr().map_err(|_| Error::Network)?;
-        let redirect = parse(&format!("http://{socket}/callback"))?;
+        let redirect = parse(&format!("http://{socket}{path}"))?;
         let oauth = BasicClient::new(ClientId::new(client_id.to_owned()))
             .set_auth_uri(AuthUrl::from_url(auth))
             .set_token_uri(TokenUrl::from_url(exchange))
@@ -125,7 +135,7 @@ impl Login {
             return None;
         }
         let target = words.next()?;
-        if !target.starts_with("/callback?")
+        if target.split_once('?')?.0 != self.redirect.path()
             || target.contains(['#', '\\'])
             || !matches!(words.next(), Some("HTTP/1.1" | "HTTP/1.0"))
             || words.next().is_some()
@@ -151,18 +161,31 @@ impl Login {
         let uri = self.redirect.join(target).ok()?;
         let mut result = None;
         let mut matched = false;
+        let mut issued = None;
         for (field, value) in uri.query_pairs() {
             match field.as_ref() {
                 "state" if !matched && value == self.state.secret().as_str() => matched = true,
                 "code" if result.is_none() && !value.is_empty() => {
-                    result = Some(Callback::Code(AuthorizationCode::new(value.into_owned())))
+                    result = Some(Callback::Code(
+                        AuthorizationCode::new(value.into_owned()),
+                        None,
+                    ))
                 }
                 "error" if result.is_none() && !value.is_empty() => result = Some(Callback::Denied),
-                "error" | "code" | "state" => return None,
+                "client_id" if issued.is_none() && super::id(&value) => {
+                    issued = Some(value.into_owned())
+                }
+                "client_id" | "error" | "code" | "state" => return None,
                 _ => {}
             }
         }
-        if matched { result } else { None }
+        if !matched {
+            return None;
+        }
+        if let Some(Callback::Code(_, id)) = &mut result {
+            *id = issued;
+        }
+        result
     }
 
     fn callback(
@@ -212,7 +235,7 @@ impl Login {
                 if !active() {
                     return Err(Error::Cancelled);
                 }
-                let status = if matches!(callback, Some(Callback::Code(_))) {
+                let status = if matches!(callback, Some(Callback::Code(..))) {
                     "200 OK"
                 } else {
                     "400 Bad Request"
@@ -243,29 +266,7 @@ impl Login {
     ) -> Result<Client, Error> {
         let created = self.created;
         let pending = || active() && created.elapsed() < timeout;
-        let code = loop {
-            if !pending() {
-                return Err(Error::Cancelled);
-            }
-            let stream = match self.listener.accept() {
-                Ok((s, _)) => s,
-                Err(e) if e.kind() == ErrorKind::WouldBlock => {
-                    std::thread::sleep(POLL);
-                    continue;
-                }
-                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-                Err(_) => return Err(Error::Network),
-            };
-            let callback = self.callback(&stream, &pending)?;
-            if !pending() {
-                return Err(Error::Cancelled);
-            }
-            match callback {
-                Some(Callback::Code(code)) => break code,
-                Some(Callback::Denied) => return Err(Error::Login),
-                None => continue,
-            }
-        };
+        let (code, _) = self.wait(&pending)?;
         drop(self.listener);
         let tokens = self
             .oauth
@@ -292,6 +293,34 @@ impl Login {
             issued: Instant::now(),
         }));
         Ok(self.client)
+    }
+    pub(super) fn wait(
+        &self,
+        pending: &impl Fn() -> bool,
+    ) -> Result<(AuthorizationCode, Option<String>), Error> {
+        loop {
+            if !pending() {
+                return Err(Error::Cancelled);
+            }
+            let stream = match self.listener.accept() {
+                Ok((s, _)) => s,
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                    std::thread::sleep(POLL);
+                    continue;
+                }
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(_) => return Err(Error::Network),
+            };
+            let callback = self.callback(&stream, pending)?;
+            if !pending() {
+                return Err(Error::Cancelled);
+            }
+            match callback {
+                Some(Callback::Code(code, client)) => return Ok((code, client)),
+                Some(Callback::Denied) => return Err(Error::Login),
+                None => continue,
+            }
+        }
     }
 }
 impl Session {

@@ -32,6 +32,7 @@ pub enum Action {
 pub enum Input {
     Switch(bool),
     Native(Box<native::Reply>),
+    Plan,
     Connect,
     Refresh,
     Window,

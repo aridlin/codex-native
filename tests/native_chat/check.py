@@ -15,6 +15,8 @@ from Xlib.ext import xtest
 
 from provider import serve
 
+PLAN_CASES = {"plan", "stop-plan", "nonce", "audience", "expired", "issuer", "signature", "permission"}
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from reconnect import isolated_screen, process, wait
 
@@ -159,6 +161,60 @@ def exercise(app, screen, home, service, stop):
     focus(main)
     time.sleep(0.9)
     click(177, 262)  # ChatGPT
+    if stop in PLAN_CASES:
+        service.scenario = stop
+
+        def sign_in():
+            click(657, 318)
+            dialog = wait(lambda: window(True), "plan consent")
+            size = dialog.get_geometry()
+            click(size.width - 85, size.height - 35, dialog)
+
+        sign_in()
+        until("keys")
+        if stop not in {"plan", "stop-plan"}:
+            time.sleep(0.7)
+            assert service.events == ["authorize", "token", "keys"] and not service.failures
+            return
+        until("models")
+        welcome = wait(lambda: window(True), "plan notice")
+        focus(welcome)
+        key("Return")
+        click(133, 363)
+        type_text(service.cases["spring"][0])
+        key("Return")
+        until("partial spring")
+        expect_text(60, 157, service.cases["spring"][1])
+        if stop == "stop-plan":
+            click(775, 518)
+        service.gate("spring").set()
+        until("final spring")
+        if stop == "stop-plan":
+            expect_text(115, 361, service.cases["spring"][0])
+            click(797, 318)
+        else:
+            time.sleep(8.5)
+            click(110, 514)
+            type_text(service.cases["alpha"][0])
+            key("Return")
+            until("partial alpha")
+            service.gate("alpha").set()
+            until("final alpha")
+            time.sleep(8.5)
+            expect_text(72, 299, service.cases["alpha"][2], copy_button=True)
+            click(800, 68)
+        until("revoked")
+        path = home / "CONFIG_HOME/codex-native/chat-plan/registrations.json"
+        assert path.stat().st_mode & 0o077 == 0
+        assert all(v not in path.read_text() for v in ("replacement", "test-renew", "synthetic-person", "renewed", "which trees"))
+        assert service.events.count("refresh") == 1
+        if stop == "stop-plan":
+            sign_in()
+            until("models", 2)
+            assert not window(True)
+        assert not service.failures
+        assert not set(backend_calls()) & {"turn/start", "thread/start"}
+        return
     for confirm in (False, True):
         click(738, 322)  # Connect
         consent = wait(lambda: window(True), "login confirmation")
@@ -221,11 +277,14 @@ def monitor(done, names):
 def run(stop):
     with tempfile.TemporaryDirectory(dir="/tmp", prefix="native-chat-") as directory:
         home = Path(directory)
-        with isolated_screen(home) as (screen, env), serve() as service:
+        provider = serve
+        if stop in PLAN_CASES:
+            from plan_provider import serve as provider
+        with isolated_screen(home) as (screen, env), provider() as service:
             install_standins(home, env)
             with process(["/fixture/app"], env=env, cwd=home) as app:
                 exercise(app, screen, home, service, stop)
-        print("PASS", "Stop and tabs on " + stop if stop else "login, stream, refresh, offline")
+        print("PASS", stop or "login, stream, refresh, offline")
 
 
 if __name__ == "__main__":
@@ -239,7 +298,7 @@ if __name__ == "__main__":
     watcher.start()
     try:
         for case in sys.argv[1:] or ["full", "spring", "alpha"]:
-            assert case in {"full", "spring", "alpha"}
+            assert case in PLAN_CASES | {"full", "spring", "alpha"}
             run(None if case == "full" else case)
     finally:
         done.set()

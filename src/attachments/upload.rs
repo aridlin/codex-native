@@ -107,6 +107,9 @@ impl Attachments {
         }
         prepare(&self.0.files.borrow())
     }
+    pub fn show_upload_button(&self, visible: bool) {
+        self.0.button.set_visible(visible);
+    }
     pub fn set_web(&self, web: bool) {
         self.0
             .button

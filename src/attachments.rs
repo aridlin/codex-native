@@ -3,6 +3,7 @@
 //! input. Send small UTF-8 documents as data and label local-only paths.
 mod document;
 mod inspect;
+mod manager;
 mod recovery;
 pub(crate) mod upload;
 const ATTACH_TIP: &str = "Attach files · Ctrl+O\nDrop files here or paste an image. Small UTF-8 files are sent inline. PATH shares the local path only.";
@@ -344,7 +345,8 @@ impl Snapshot {
 struct Draft {
     tx: Sender,
     button: gtk::Button,
-    strip: gtk::ScrolledWindow,
+    strip: gtk::Box,
+    manage: gtk::Button,
     row: gtk::Box,
     inspector: glib::WeakRef<gtk::Window>,
     files: RefCell<Vec<File>>,
@@ -654,6 +656,15 @@ impl Draft {
         if let Some(inspector) = self.inspector.upgrade() {
             inspector.close();
         }
+        self.render_strip();
+    }
+    fn render_strip(self: &Rc<Self>) {
+        let n = self.files.borrow().len();
+        self.manage.set_visible(n > 1);
+        self.manage.set_sensitive(!self.loading.get());
+        if n > 1 {
+            self.manage.set_label(&format!("{n} ITEMS  ›"));
+        }
         while let Some(w) = self.row.first_child() {
             self.row.remove(&w);
         }
@@ -732,18 +743,27 @@ impl Attachments {
         button.add_css_class("attach-button");
         tools.append(&button);
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-        let strip = gtk::ScrolledWindow::builder()
+        let strip = gtk::Box::new(gtk::Orientation::Horizontal, 5);
+        let chips = gtk::ScrolledWindow::builder()
             .child(&row)
+            .hexpand(true)
             .min_content_height(32)
             .hscrollbar_policy(gtk::PolicyType::Automatic)
             .vscrollbar_policy(gtk::PolicyType::Never)
             .build();
+        let manage = gtk::Button::new();
+        manage.add_css_class("attachment-count");
+        manage.set_tooltip_text(Some("Manage draft attachments  ·  Alt O"));
+        manage.update_property(&[gtk::accessible::Property::Label("Manage draft attachments")]);
+        strip.append(&chips);
+        strip.append(&manage);
         strip.set_visible(false);
         composer.prepend(&strip);
         let draft = Rc::new(Draft {
             tx: tx.clone(),
             button: button.clone(),
             strip,
+            manage,
             row,
             inspector: glib::WeakRef::new(),
             files: RefCell::default(),
@@ -757,6 +777,12 @@ impl Attachments {
             revision: Cell::new(0),
             enabled: Cell::new(true),
             web: Cell::new(false),
+        });
+        let weak = Rc::downgrade(&draft);
+        draft.manage.connect_clicked(move |_| {
+            if let Some(d) = weak.upgrade() {
+                d.manage_files();
+            }
         });
         let weak = Rc::downgrade(&draft);
         draft.strip.connect_unmap(move |_| {
@@ -845,6 +871,16 @@ impl Attachments {
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let weak = Rc::downgrade(&draft);
         keys.connect_key_pressed(move |_, key, _, mods| {
+            if key == gdk::Key::o
+                && mods.contains(gdk::ModifierType::ALT_MASK)
+                && !mods.intersects(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SUPER_MASK)
+                && let Some(d) = weak.upgrade()
+                && d.strip.is_mapped()
+                && !d.files.borrow().is_empty()
+            {
+                d.manage_files();
+                return glib::Propagation::Stop;
+            }
             if key == gdk::Key::o
                 && mods.contains(gdk::ModifierType::CONTROL_MASK)
                 && let Some(d) = weak.upgrade()
