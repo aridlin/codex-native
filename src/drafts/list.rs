@@ -1,6 +1,6 @@
 //! A window-local index of unsent drafts. Preview only a short text excerpt.
 //! Selection moves the original editor snapshot via ordinary navigation.
-use super::Key;
+use super::{Action, Key};
 use crate::{
     Client, Conversation, Event, emit, icons,
     press::{self, Style},
@@ -128,20 +128,24 @@ impl Client {
             }
         }
     }
-    pub fn show_drafts(&self) {
+    pub fn show_drafts(&mut self) {
         if !self.foreground || !self.can_navigate() {
             self.ui
                 .message("Finish loading the current chat to switch drafts.", false);
             return;
         }
+        if !self.recovery.enabled() {
+            self.load_recovery();
+        }
+        self.flush_recovery();
         let rows = self.draft_rows();
         let w = gtk::Window::builder()
             .transient_for(&self.ui.window)
             .modal(true)
             .destroy_with_parent(true)
             .title("Unsent drafts")
-            .default_width(564)
-            .default_height(376)
+            .default_width(612)
+            .default_height(444)
             .build();
         // Account changes close all window-local chat management surfaces.
         w.add_css_class("chat-management-dialog");
@@ -151,7 +155,13 @@ impl Client {
         body.set_margin_top(12);
         body.set_margin_bottom(32);
         let head = gtk::Box::new(H, 8);
-        let title = ui::label(&format!("UNSENT DRAFTS   /   {}", rows.len()), "section");
+        let title = ui::label(
+            &format!(
+                "UNSENT DRAFTS   /   {}",
+                rows.len() + self.recovery.rows().len()
+            ),
+            "section",
+        );
         title.set_hexpand(true);
         head.append(&title);
         let close = icons::button("window-close-symbolic");
@@ -174,6 +184,10 @@ impl Client {
             .margin_start(12)
             .margin_end(20)
             .build();
+        self.recovered_list(&w, &list);
+        if !self.recovery.rows().is_empty() {
+            list.append(&ui::label("THIS WINDOW", "section"));
+        }
         if rows.is_empty() {
             list.append(&ui::label("No unsent drafts in this window.", "minor"));
         }
@@ -218,12 +232,7 @@ impl Client {
         let panel = press::plate(&scroll, &list, Style::Panel);
         panel.set_vexpand(true);
         body.append(&panel);
-        let note = ui::label(
-            "Choose a draft to edit it. Drafts clear when you quit the app.",
-            "minor",
-        );
-        note.add_css_class("catalog-note");
-        body.append(&note);
+        self.recovery_footer(&w, &body);
         w.set_child(Some(&press::plate(&body, &body, Style::Paper)));
         let keys = gtk::EventControllerKey::new();
         let weak = w.downgrade();
@@ -240,6 +249,157 @@ impl Client {
         w.present();
         if let Some(first) = list.first_child() {
             first.grab_focus();
+        }
+    }
+}
+
+impl Client {
+    fn recovery_button(&self, parent: &gtk::Window, name: &str, action: Action) -> gtk::Button {
+        let button = gtk::Button::new();
+        let style = if matches!(action, Action::Disable | Action::Delete(_)) {
+            Style::Danger
+        } else {
+            Style::Key
+        };
+        press::key(&button, &ui::label(name, "action"), style);
+        let win = parent.downgrade();
+        let tx = self.active.tx.clone();
+        let login = self.login;
+        button.connect_clicked(move |_| {
+            let Some(w)=win.upgrade() else{return};
+            let tx=tx.clone();
+            let window=win.clone();
+            let finish=move || {
+                if let Some(window)=window.upgrade() && window.is_visible() {
+                    window.close();
+                    emit(&tx,Event::Recover(login,action));
+                }
+            };
+            let (title,details,yes)=match action {
+                Action::Enable=>("Save unsent Codex text on this device?",
+                "This window will save new and existing drafts as plain text in a private local file for this account and workspace. Includes any sensitive text you type. Excludes files, plans, queued messages and ChatGPT chats. Turn off to delete all saved copies.","Enable recovery"),
+                Action::Disable=>("Turn off recovery and erase saved copies?",
+                "All recovered text for this account and workspace will be removed. Open drafts stay in memory.","Turn off and erase"),
+                Action::Delete(_)=>("Delete this recovered draft?",
+                "This removes the saved text from this device.","Delete"),
+                Action::Restore(_)=>return finish(),
+            };
+            gtk::AlertDialog::builder().message(title).detail(details).buttons(["Cancel",yes])
+                .default_button(0).cancel_button(0).build()
+                .choose(Some(&w),gtk::gio::Cancellable::NONE, move |r| if matches!(r,Ok(1)){finish()});
+        });
+        button
+    }
+    fn recovery_footer(&self, w: &gtk::Window, body: &gtk::Box) {
+        let footer = gtk::Box::new(H, 8);
+        let info = gtk::Box::new(V, 3);
+        info.set_hexpand(true);
+        let enabled = self.recovery.enabled();
+        info.append(&ui::label(
+            if enabled {
+                "TEXT RECOVERY   /   ON"
+            } else {
+                "TEXT RECOVERY   /   OFF"
+            },
+            "section",
+        ));
+        let issue = self
+            .recovery
+            .issue
+            .or_else(|| (!self.recovery.available()).then_some("Sign in to enable text recovery."));
+        let note = ui::label(
+            issue.unwrap_or(if enabled {
+                "Codex text only · private file on this device"
+            } else {
+                "Drafts clear when you quit this window."
+            }),
+            "minor",
+        );
+        note.set_wrap(true);
+        note.set_max_width_chars(44);
+        note.set_halign(gtk::Align::Start);
+        if issue.is_some() {
+            note.add_css_class("error");
+        }
+        info.append(&note);
+        footer.append(&info);
+        if self.recovery.available() {
+            let b = if enabled {
+                self.recovery_button(w, "Turn off", Action::Disable)
+            } else {
+                self.recovery_button(w, "Enable…", Action::Enable)
+            };
+            b.set_valign(gtk::Align::Center);
+            footer.append(&b);
+        }
+        body.append(&footer);
+    }
+    fn recovered_list(&self, w: &gtk::Window, list: &gtk::Box) {
+        let rows = self.recovery.rows();
+        if rows.is_empty() {
+            return;
+        }
+        list.append(&ui::label(
+            &format!("FROM EARLIER SESSIONS   /   {}", rows.len()),
+            "section",
+        ));
+        let can_restore =
+            !self.web.active && !super::Drafts::live(self) && self.ui.prompt.is_editable();
+        if !can_restore {
+            let label = ui::label("Restore needs an empty Codex composer.", "minor");
+            label.set_wrap(true);
+            list.append(&label);
+        }
+        for (i, text) in rows.iter().enumerate() {
+            let card = gtk::Box::new(V, 4);
+            card.add_css_class("compact-fields");
+            let header = gtk::Box::new(H, 6);
+            header.append(&ui::product_icon(false));
+            let preview = ui::short(&sample(text, false));
+            preview.add_css_class("title");
+            header.append(&preview);
+            let expand = gtk::ToggleButton::with_label("View");
+            let copy = gtk::Button::with_label("Copy");
+            let content = ui::label("", "");
+            content.set_selectable(true);
+            content.set_valign(gtk::Align::Start);
+            content.set_wrap(true);
+            content.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+            content.set_width_chars(1);
+            let full = gtk::ScrolledWindow::builder()
+                .hscrollbar_policy(gtk::PolicyType::Never)
+                .child(&content)
+                .min_content_height(100)
+                .visible(false)
+                .build();
+            let data = std::rc::Rc::new(text.clone());
+            let details = data.clone();
+            let view = full.downgrade();
+            expand.connect_toggled(move |b| {
+                if let Some(view) = view.upgrade() {
+                    content.set_text(if b.is_active() { details.as_str() } else { "" });
+                    view.set_visible(b.is_active());
+                    b.set_label(if b.is_active() { "Hide" } else { "View" });
+                }
+            });
+            copy.connect_clicked(move |b| {
+                b.clipboard().set_text(&data);
+                b.set_label("Copied");
+            });
+            let actions = gtk::Box::new(H, 4);
+            actions.append(&expand);
+            actions.append(&copy);
+            let count = ui::short(&format!("{} chars", text.chars().count()));
+            count.add_css_class("minor");
+            actions.append(&count);
+            let restore = self.recovery_button(w, "Restore", Action::Restore(i));
+            restore.set_sensitive(can_restore);
+            actions.append(&restore);
+            actions.append(&self.recovery_button(w, "Delete", Action::Delete(i)));
+            card.append(&header);
+            card.append(&actions);
+            card.append(&full);
+            list.append(&card);
         }
     }
 }

@@ -23,6 +23,8 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("/mcp", "Browse servers and tools"),
     ("/apps", "Mention a connected app"),
     ("/plugins", "Browse installed plugins and skills"),
+    ("/actions", "Find actions and keyboard shortcuts"),
+    ("/activity", "Revisit alerts in this window"),
     ("/tasks", "See waiting, active and unread chats"),
     ("/queue", "Manage queued follow-ups"),
     ("/jump", "Jump to a message in this chat"),

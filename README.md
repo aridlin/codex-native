@@ -33,6 +33,8 @@ Click the green project strip before sending to work in a particular folder. Use
 
 | Action | Key or control |
 | --- | --- |
+| Find an action or keyboard shortcut | F1, Ctrl . or `/actions` |
+| Revisit alerts | Ctrl Shift X or `/activity` |
 | New chat | Ctrl N |
 | Cycle through open Codex tasks | Ctrl Tab or Ctrl Shift Tab |
 | See which chats need attention | Ctrl Shift K or `/tasks` |
@@ -78,6 +80,12 @@ The sidebar folds away below 980 pixels. In an open chat up to 820 pixels tall, 
 
 ![Chat view on an 850-pixel-wide laptop window](screenshots/laptop.png)
 
+### Search actions
+
+Press **F1** or **Ctrl .** to find an action by title, slash command or shortcut. Try `usage`, `/tasks` or `Ctrl Shift D`. Choose a result with the arrow keys and press Enter, or click it. Esc returns to your draft. **Ctrl Tab** switches between actions and a read-only shortcut guide. You can open tools while a task runs without typing over your message.
+
+![Action search and shortcuts on a laptop](screenshots/actions.png)
+
 ### Changing models
 
 Press **Ctrl Shift I** to search the models your server offers and see their reasoning options. When idle, **Save** sets the defaults for future messages and remembers them across restarts.
@@ -103,7 +111,7 @@ To stop a background turn, choose **Stop** beside its title, then **Stop turn**.
 ![A paused queue with one file attachment and four follow-ups](screenshots/queue.png)
 
 - [**Other chats**](screenshots/switcher.png) in the title bar lists background tasks. The count button works with the sidebar folded away. Select a task or use **Ctrl Tab**. **Answer** means a question is waiting. **Review** means a decision is available.
-- [**Unsent drafts**](screenshots/drafts.png) lists the Codex and ChatGPT drafts in this window. Press **Ctrl Shift D** or use the menu beside Recent. Select a row to restore the text, selection, attachments and Plan choice without sending anything. The client checks local attachments for changes before sending. Parked drafts share a 128 MiB limit in memory. The window warns before you quit with unsent work. Switching accounts or quitting discards drafts.
+- [**Unsent drafts**](screenshots/drafts.png) lists the Codex and ChatGPT drafts in this window. Press **Ctrl Shift D** or use the menu beside Recent. Select a row to restore the text, selection, attachments and Plan choice without sending anything. The client checks local attachments for changes before sending. Parked drafts share a 128 MiB limit in memory. The window warns before you quit with unsent work. Switching accounts or quitting clears the in-memory drafts. You can turn on [text recovery](#recover-unsent-text) for Codex chats.
 - **Prompt history** lets you reuse your text from this chat. Press ↑ in an empty composer or Alt ↑ with a draft. Browse with Alt ↑ and Alt ↓. Esc restores the draft and its selection until you edit the recalled text. Recall uses up to 100 loaded prompts per chat within 1 MiB. It neither resends a message nor reattaches old files.
 - **Pin** a Codex or ChatGPT conversation from its ⋮ menu or by right-clicking. Pinned conversations appear above Recent and still follow search. With a known ChatGPT user and workspace, the client stores Codex IDs and hashed ChatGPT IDs under `$XDG_STATE_HOME/codex-native/pins`. Otherwise pins last for this session. A pinned ChatGPT conversation needs a matching title source.
 - **Steer** sends a change of direction to the running Codex turn. **Queue** saves a separate follow-up until that turn succeeds. Select the queued text to edit it, use the arrows to reorder it, or remove it. [**Steer now**](screenshots/steer.png) sends just the selected follow-up to the current turn and leaves your composer draft alone. If delivery is uncertain, check the chat before retrying. Stop, an unconfirmed steer, a failure or either usage limit pauses automatic sending. Use **Start** to resume. Queued work belongs to this window and disappears when you close it.
@@ -112,6 +120,22 @@ To stop a background turn, choose **Stop** beside its title, then **Stop turn**.
 - [**Orange rows**](screenshots/unread.png) flag unread results. Bring the conversation into view and return to the latest message to clear the marker. When available, Codex supplies revisioned read state. A local marker for other completions contains no message text.
 - Right-click a conversation to [**Mark as unread** or **Mark as read**](screenshots/mark.png). You can leave the open chat orange as a reminder until you reopen it. Codex syncs manual changes when the server supports read state. For ChatGPT and older servers, manual changes last for this session.
 - **Settings → App** controls notifications for questions, manual approvals, completed tasks, failures, disconnects during work and limits. Background-only mode still alerts you about other chats and about the current chat when a full-width preview covers it. A completed result stays unread until you can see the latest message. Notifications omit prompts, commands and filenames. Click an alert to open its conversation, even if a search hides the row. This requires an open client and a Linux notification service that supports actions. Window focus also depends on the compositor.
+
+### Revisit alerts
+
+Press **Ctrl Shift X** or type `/activity` to see the last 100 alerts in this window. Filter by chat or event, or choose **Questions**, **Permissions** or **Results**. Select a row to open the chat. A question that still needs an answer gets focus. Opening an alert never submits an answer or approves a request.
+
+Activity works even with desktop banners turned off. It clears when you switch accounts or close the window. **Clear list** leaves orange unread markers and pending decisions in place.
+
+![Questions, permissions, a completed task and a failure in Activity](screenshots/alert-history.png)
+
+### Recover unsent text
+
+Open **Ctrl Shift D → Enable…** to save unsent Codex text across restarts. Recovery is off by default. It requires a verified ChatGPT sign-in and workspace. One window at a time can save for each account and workspace. After restarting, return to **Ctrl Shift D** to **View**, **Copy** or **Delete** earlier text. **Restore** moves the text into an empty Codex composer. Choose the destination chat yourself and check it before sending.
+
+![Two drafts after reopening the app](screenshots/recovery.png)
+
+Recovery writes plain text to an owner-only file in `$XDG_STATE_HOME/codex-native/drafts`, normally under `~/.local/state`. This includes sensitive text you type. **Turn off** asks before deleting the account’s saved copies. The app saves up to 64 drafts, 256 KiB each and 2 MiB total, about 650 ms after editing and on normal exit. An abrupt shutdown can lose recent changes. Attachments, queued messages, attached plans, project choices and ChatGPT chats stay out of this file.
 
 ### Organize chats into sections
 
@@ -192,7 +216,9 @@ Type `/` at the start of an idle Codex message. Filter by typing more letters. C
 | `/memory` | Show memory status or change whether this chat can contribute to memory |
 | `/files` | Browse the current chat folder |
 | `/artifacts` | Search file cards in loaded messages and save a copy |
-| `/drafts` | Open the list of unsent drafts |
+| `/activity` | Revisit questions, permissions and task results |
+| `/actions` | Search actions or view keyboard shortcuts |
+| `/drafts` | Open unsent drafts and optional text recovery |
 | `/sections` | Manage Codex chat sections or filter Recent |
 | `/export` | Preview a saved Codex conversation as Markdown |
 | `/skills` | Choose an enabled Codex skill for this message |
@@ -247,7 +273,7 @@ Press **Ctrl Shift T** to see background commands that Codex still manages for t
 
 ![Two background commands, each with a separate Stop button](screenshots/terminals.png)
 
-The commands `/mcp`, `/apps`, `/plugins`, `/sections`, `/agents`, `/changes`, `/memory` and `/terminals` also work during a running Codex turn. Type the full command by itself and press Enter. Use the keyboard shortcuts to keep an existing draft.
+The commands `/activity`, `/actions`, `/drafts`, `/files`, `/mcp`, `/apps`, `/plugins`, `/sections`, `/agents`, `/changes`, `/memory` and `/terminals` also work during a running Codex turn. Type the full command by itself and press Enter. Use the keyboard shortcuts to keep an existing draft.
 
 ### Chat memory
 
@@ -341,6 +367,12 @@ The list is a snapshot. Reopen it after loading earlier messages or receiving an
 Open **Ctrl Shift E** or **/files** to browse the current folder without leaving the conversation. Filter the list, show hidden files, open a subfolder, preview a file, copy its path or attach it to the draft. The browser is read-only. It scans up to 10,000 entries per directory and skips symbolic links, special files and filenames it cannot safely display. Choose a project or send the first message in **No project** to give the chat a folder.
 
 ![Workspace files and a draft with a selected skill](screenshots/files.png)
+
+Choose **Tree** to search nested file names or relative paths under the current folder. Select a result to preview it or use its paperclip to attach it. **Refresh** picks up new files. The index lives in memory and stores names and paths only. Hidden entries are optional. The search skips symbolic links, version-control folders, `node_modules`, `target`, `.venv` and `__pycache__`. Browse into an excluded folder directly to search it.
+
+The panel reports skipped entries and partial searches. Each scan covers up to 50,000 entries, 32 levels and 16 MiB of indexed paths, with up to 1,000 matches displayed.
+
+![Searching for owl files across subfolders](screenshots/file-tree.png)
 
 Codex can display generated images, local image links, audio and video in the conversation. Play media with the inline controls or click **Preview** on an audio or video card for a separate player. Remote media links do not trigger background downloads. A document link or **Ctrl P** opens a side preview. ODT, DOCX and supported office documents show extracted text, so layout can differ. The preview can take the full width on small screens.
 
@@ -460,6 +492,8 @@ cargo clippy --locked --all-targets -- -D warnings
 ### Verification
 
 The screenshots were captured from GTK on private offscreen Xvfb displays with synthetic chats, example documents and sample usage data. Tests cover the Dither Press masks, message parsing, attachments, chat budgets, automatic update validation and other client behavior. The GUI checks include a right-edge drag, all three stop modes, choice submission, text entry and file previews. The bundled Codex app server was also exercised with a temporary profile and a local model fixture for Plan and Default questions, token updates, attachments, project instructions, browser calls and delayed approvals.
+
+Offscreen tests exercised Activity with banners both on and off, opening a pending question, filtering results, clearing the list and changing accounts. A forced restart with two drafts checked recovery, account separation and explicit sending. Other tests used a draft during an active turn to check action search and a nested folder to verify which file reached the test backend.
 
 The [integration tests](tests/README.md) run against isolated GTK windows and synthetic backends. They check concurrent tasks, background budget stops, queue handling, question routing, draft restoration, status, branching, file mentions, skills, disconnects, unread revisions and account changes. Separate checks used the installed Codex app server and a local model for interrupted sessions, grouped questions, steering queued messages and attachments, concurrent turns, branching, plan handoff, command execution, two-file edits, message search, skill loading and MCP form responses. The progress checklist was exercised with synthetic events. A private notification service exercised filtered history, late clicks, approval requests, disconnects and unread receipts.
 

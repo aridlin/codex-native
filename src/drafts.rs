@@ -1,9 +1,11 @@
 //! Session-only drafts shared by the composer pages. A parked message has
 //! one owner. Restoring moves it into the live editor and consumes its slot.
 mod list;
+mod recovery;
 use crate::{Client, Phase, attachments, budget, chat, ui, usage};
 use gtk::prelude::*;
 pub use list::Target;
+pub use recovery::{Action, Recovery};
 use serde_json::{Value, json};
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
 

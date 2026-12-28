@@ -1,5 +1,6 @@
 // Freedesktop notifications work with independent NON_UNIQUE app windows.
 // Keep conversation text, commands, filenames and account data off lock screens.
+mod history;
 use crate::{Client, Event, Sender, emit};
 use gtk::{gio, glib, prelude::*};
 use serde_json::{Value, json};
@@ -94,6 +95,10 @@ impl Alert {
         if id.is_empty() {
             return;
         }
+        // Record only alerts accepted by the existing task router. Desktop
+        // preferences and daemon availability affect banners independently.
+        let router = &client.active.receipts.alerts.0;
+        router.borrow_mut().history.record(client, self, web, id);
         let window = &client.ui.window;
         let current = if client.web.active {
             client.web.id.as_deref()
@@ -115,7 +120,6 @@ impl Alert {
         };
         let weak = window.downgrade();
         let tx = client.active.tx.clone();
-        let router = &client.active.receipts.alerts.0;
         let generation = router.borrow().generation;
         let routes = Rc::downgrade(router);
         glib::MainContext::default().spawn_local(async move {
@@ -163,7 +167,13 @@ pub(crate) struct Router(Rc<RefCell<Routes>>);
 
 impl Router {
     pub fn reset(&self) {
-        self.0.borrow_mut().invalidate();
+        let mut routes = self.0.borrow_mut();
+        routes.invalidate();
+        let window = routes.history.reset();
+        drop(routes);
+        if let Some(window) = window {
+            window.close();
+        }
     }
 }
 
@@ -175,6 +185,7 @@ struct Target {
 
 #[derive(Default)]
 struct Routes {
+    history: history::History,
     generation: u64,
     targets: HashMap<u32, Target>,
     bus: Option<gio::DBusConnection>,
@@ -246,6 +257,10 @@ impl Routes {
                 if let Some(target) = target
                     && let Some(window) = window.upgrade()
                 {
+                    let history = registry.borrow().history.window();
+                    if let Some(panel) = history {
+                        panel.close();
+                    }
                     if let Some(token) = target.token {
                         window.set_startup_id(&token);
                     }

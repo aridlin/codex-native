@@ -1,3 +1,4 @@
+mod actions;
 mod activity;
 mod agents;
 mod alerts;
@@ -137,7 +138,12 @@ enum Event {
     Acknowledge,
     FocusAnswer,
     Drafts,
+    Activity,
+    Actions,
+    OpenAlert(u64),
     RestoreDraft(drafts::Target),
+    Recover(u64, drafts::Action),
+    Autosave,
     Answer(Value, Value),
     Reserve(Option<usage::Reserve>),
     BudgetSettings(u64, u32, Option<usage::Reserve>, Option<u64>, u32),
@@ -345,6 +351,7 @@ struct Client {
     board: board::State,
     stats: stats::State,
     drafts: drafts::Drafts,
+    recovery: drafts::Recovery,
     export: export::State,
     sections: sections::State,
     foreground: bool,
@@ -388,6 +395,7 @@ impl Client {
             active: Conversation::new(&ui.page, tx.for_page(1), Default::default()),
             foreground: true,
             drafts: Default::default(),
+            recovery: Default::default(),
             export: Default::default(),
             sections: Default::default(),
             tasks: Default::default(),
@@ -690,6 +698,14 @@ impl Client {
                 } else {
                     self.ui.prompt.buffer().set_text("");
                     emit(&self.active.tx, Event::New);
+                }
+            }
+            Command::Actions | Command::Activity => {
+                self.ui.prompt.buffer().set_text("");
+                if cmd == Command::Actions {
+                    self.show_actions();
+                } else {
+                    self.show_activity();
                 }
             }
             Command::Drafts => {
@@ -1316,7 +1332,12 @@ impl Client {
             Event::UsageTick(full) if full || self.uses_reserve() => self.usage_read(),
             Event::Manage(a) => self.manage(a),
             Event::Drafts => self.show_drafts(),
+            Event::Actions => self.show_actions(),
+            Event::Activity => self.show_activity(),
+            Event::OpenAlert(id) => self.open_alert(id),
             Event::RestoreDraft(target) => self.open_draft(target),
+            Event::Recover(login, action) => self.recovery_action(login, action),
+            Event::Autosave => self.flush_recovery(),
             Event::Flow(a) => self.flow_action(a),
             Event::Preferences => self.preferences_changed(),
             Event::Adjust(action) => self.picker_action(action),
@@ -1482,6 +1503,10 @@ impl Client {
                     && let Some(
                         cmd @ (Command::Queue
                         | Command::Tasks
+                        | Command::Actions
+                        | Command::Activity
+                        | Command::Drafts
+                        | Command::Files
                         | Command::Jump
                         | Command::Terminals
                         | Command::Changes
@@ -1853,6 +1878,7 @@ impl Client {
                 self.ui.sign_in.account(r);
                 self.ui.usage.plan(string(&r["account"]["planType"]));
                 self.identity = json!({"account":{"type":r["account"]["type"]},"userId":r["userId"],"workspaceRouting":{"chatgptAccountId":r["workspaceRouting"]["chatgptAccountId"]}});
+                self.load_recovery();
                 self.pin_account(r);
                 self.desktop_read();
                 self.usage_read();
@@ -2541,14 +2567,25 @@ fn main() -> glib::ExitCode {
         ui.window.connect_destroy(move |_| {
             emit(&close, Event::Close);
         });
-        let mut c = Client::new(ui, tx);
+        let window = ui.window.clone();
+        let c = std::rc::Rc::new(std::cell::RefCell::new(Client::new(ui, tx)));
+        // GTK may quit before the debounce timer or Event::Close is delivered.
+        let weak = std::rc::Rc::downgrade(&c);
+        window.connect_close_request(move |_| {
+            if let Some(client) = weak.upgrade()
+                && let Ok(mut client) = client.try_borrow_mut()
+            {
+                client.flush_recovery();
+            }
+            glib::Propagation::Proceed
+        });
         glib::MainContext::default().spawn_local(async move {
             let mut last_frame = std::time::Instant::now();
             while let Some(e) = rx.next().await {
                 if matches!(e, Event::Close) {
                     break;
                 }
-                c.dispatch(e);
+                c.borrow_mut().dispatch(e);
                 if last_frame.elapsed() >= std::time::Duration::from_millis(6) {
                     glib::timeout_future(std::time::Duration::from_millis(1)).await;
                     last_frame = std::time::Instant::now();

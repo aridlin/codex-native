@@ -60,7 +60,7 @@ enum Host {
 
 // Never use a workspace ID alone (other users can share that workspace), a
 // user ID alone (another workspace), or an email as a fallback.
-fn account_key(account: &Value) -> Option<String> {
+pub(crate) fn account_key(account: &Value) -> Option<String> {
     if account["account"]["type"] != "chatgpt" {
         return None;
     }

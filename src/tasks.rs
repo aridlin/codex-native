@@ -198,6 +198,8 @@ impl Client {
         self.retire_requests(page);
     }
     pub fn change_account(&mut self) {
+        self.flush_recovery();
+        self.recovery = Default::default();
         self.board.close();
         self.stats.close();
         self.export.reset();
@@ -368,6 +370,9 @@ impl Client {
             Event::Rpc(_, ref v) => (self.request_owner(v), e),
             _ => (None, e),
         };
+        if matches!(e, Event::Edit) {
+            self.schedule_recovery();
+        }
         let update = match &e {
             Event::Rpc(_, v) => {
                 !v["id"].is_null()

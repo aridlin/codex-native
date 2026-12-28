@@ -66,8 +66,8 @@ impl Switcher {
                 return glib::Propagation::Stop;
             }
             let query = gtk::AlertDialog::builder()
-                .message(if work>0 {"Quit with unfinished work?"}else{"Discard unsent drafts?"})
-                .detail(if work>0 {"Quitting ends local tasks and discards drafts and queued messages in all chats."}else{"Drafts last only for this window. Choose Keep working and press Ctrl+Shift+D to see them."})
+                .message(if work>0 {"Quit with unfinished work?"}else{"Quit with unsent drafts?"})
+                .detail(if work>0 {"Quitting ends local tasks. Queued messages, attachments and unsaved drafts will be lost."}else{"Only Codex text with recovery enabled can be restored. Choose Keep working and press Ctrl+Shift+D to review drafts."})
                 .buttons(["Keep working", "Quit"])
                 .cancel_button(0)
                 .default_button(0)

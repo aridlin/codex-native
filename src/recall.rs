@@ -325,6 +325,15 @@ impl Recall {
             memory.log.push(text, false);
         }
     }
+    /// Merely browsing sent prompts must never persist them as new drafts.
+    pub fn original_draft(&self) -> Option<String> {
+        self.0
+            .memory
+            .borrow()
+            .nav
+            .as_ref()
+            .map(|n| n.draft.text.clone())
+    }
     pub fn restore_draft(&self) {
         if let Some(view) = self.0.prompt.upgrade() {
             self.go(&view, Move::Restore);

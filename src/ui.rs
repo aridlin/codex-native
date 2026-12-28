@@ -347,6 +347,8 @@ impl Ui {
             ("Tasks  ·  Ctrl Shift K", || {
                 Event::Board(crate::board::Action::Open)
             }),
+            ("Activity  ·  Ctrl Shift X", || Event::Activity),
+            ("All actions  ·  F1", || Event::Actions),
             ("Sections  ·  Ctrl Shift O", || {
                 Event::Sections(crate::sections::Action::Open)
             }),
@@ -374,7 +376,14 @@ impl Ui {
         forget.set_visible(false);
         options.append(&import);
         options.append(&forget);
-        menu.set_child(Some(&options));
+        let actions_scroll = gtk::ScrolledWindow::builder()
+            .child(&options)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .propagate_natural_width(true)
+            .propagate_natural_height(true)
+            .max_content_height(334)
+            .build();
+        menu.set_child(Some(&actions_scroll));
         dots.set_popover(Some(&menu));
         recent.append(&dots);
         let archive = crate::management::toggle(tx);
@@ -538,8 +547,22 @@ impl Ui {
         key.set_propagation_phase(gtk::PropagationPhase::Capture);
         let (keys, bar, find) = (tx.clone(), sidebar.clone(), search.clone());
         key.connect_key_pressed(move |_, k, _, mods| {
+            if k == gdk::Key::F1
+                && !mods.intersects(
+                    gdk::ModifierType::CONTROL_MASK
+                        | gdk::ModifierType::ALT_MASK
+                        | gdk::ModifierType::SHIFT_MASK,
+                )
+            {
+                emit(&keys, Event::Actions);
+                return glib::Propagation::Stop;
+            }
             if mods.contains(gdk::ModifierType::CONTROL_MASK) {
                 match k {
+                    gdk::Key::period => emit(&keys, Event::Actions),
+                    gdk::Key::X if mods.contains(gdk::ModifierType::SHIFT_MASK) => {
+                        emit(&keys, Event::Activity)
+                    }
                     gdk::Key::n => emit(&keys, Event::New),
                     gdk::Key::O if mods.contains(gdk::ModifierType::SHIFT_MASK) => {
                         emit(&keys, Event::Sections(crate::sections::Action::Open))
