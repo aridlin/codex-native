@@ -123,6 +123,7 @@ enum Event {
     QueueCheckTimeout(u64),
     Approvals,
     InsertPrompt(prompts::Insert),
+    ReviewComment(patch::Insert),
     PreviewLine(PathBuf, u32),
     CodeReview(code_review::Action),
     Diff(String),
@@ -953,7 +954,7 @@ impl Client {
             Command::Diff => {
                 self.ui.prompt.buffer().set_text("");
                 if let Some(patch) = self.active.log.review() {
-                    self.ui.preview.diff(patch);
+                    self.ui.preview.diff(patch, self.comment_target());
                 } else {
                     self.ui
                         .message("No changes to review in the loaded turns.", false);
@@ -1506,7 +1507,9 @@ impl Client {
             }
             Event::Preview(path) => self.ui.preview.open(path),
             Event::PreviewLine(path, line) => self.ui.preview.open_line(path, line as usize),
-            Event::Diff(text) if self.foreground => self.ui.preview.diff(text),
+            Event::Diff(text) if self.foreground => {
+                self.ui.preview.diff(text, self.comment_target())
+            }
             Event::UsePlan(text) if self.foreground => self.new_from_plan(text),
             Event::ShowPlan if self.foreground => {
                 if let Some(text) = &self.active.proposal {
@@ -1538,6 +1541,7 @@ impl Client {
             Event::Progress => self.show_progress(),
             Event::SavedPrompts => self.saved_prompts(),
             Event::InsertPrompt(value) => self.insert_prompt(value),
+            Event::ReviewComment(value) => self.insert_review_comment(value),
             Event::OpenAlert(id) => self.open_alert(id),
             Event::RestoreDraft(target) => self.open_draft(target),
             Event::Recover(login, action) => self.recovery_action(login, action),

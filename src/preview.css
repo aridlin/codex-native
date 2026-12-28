@@ -3,6 +3,7 @@
 .preview { background:#062517; border-left:1px solid #33724d; margin-right:16px; padding:7px 10px 8px 13px; }
 .preview > overlay > box { margin:2px 6px 2px 11px; }
 .preview > scrolledwindow { border:1px solid #216c41; background:#031c10; }
+.patch-sample textview,.patch-sample textview text { color:#e4ead5; background:#031c10; font-size:14px; }
 .preview textview,.preview textview text { color:#f4f1d9; background:#031c10; font-size:14px; caret-color:#86ee76; }
 .preview textview text selection { background:#216c41; color:#f4f1d9; }
 .preview button.image-button { min-width:20px; padding:4px 6px; color:#86ee76; }

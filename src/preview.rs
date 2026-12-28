@@ -665,7 +665,12 @@ impl Preview {
                 .as_ref()
                 .is_some_and(|b| b.accepts(choice))
     }
-    pub fn diff(&self, patch: String) {
+    pub fn return_from_diff(&self) {
+        if self.0.review.is_mapped() {
+            self.0.hide();
+        }
+    }
+    pub fn diff(&self, patch: String, comments: patch::Target) {
         let weak = Rc::downgrade(&self.0);
         let epoch = self.0.epoch.get();
         let request = self.0.review_id.get().wrapping_add(1);
@@ -689,7 +694,7 @@ impl Preview {
                     s.toolbar.set_visible(false);
                     s.scroll.set_visible(false);
                     s.status_row.set_visible(false);
-                    s.review.append(&doc.widget());
+                    s.review.append(&doc.widget(comments));
                     s.review.set_visible(true);
                 }),
                 Err(message) => {

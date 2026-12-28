@@ -11,6 +11,22 @@ mod draft;
 
 type Layout = Rc<dyn Fn(i32, i32)>;
 
+// A DropDown can keep its own popup open after its parent changes. Dismiss
+// it before moving the fields so it cannot consume the next settings click.
+fn close_field_popups(widget: &gtk::Widget) {
+    if let Some(popup) = widget.downcast_ref::<gtk::Popover>() {
+        if popup.get_visible() {
+            popup.popdown();
+        }
+        return;
+    }
+    let mut child = widget.first_child();
+    while let Some(current) = child {
+        child = current.next_sibling();
+        close_field_popups(&current);
+    }
+}
+
 pub struct Ui {
     pub connection: crate::connection::Banner,
     pub notices: gtk::Box,
@@ -622,6 +638,15 @@ impl Ui {
         key.set_propagation_phase(gtk::PropagationPhase::Capture);
         let (keys, bar, find) = (tx.clone(), sidebar.clone(), search.clone());
         key.connect_key_pressed(move |controller, k, _, mods| {
+            if k == gdk::Key::M
+                && mods.contains(gdk::ModifierType::CONTROL_MASK | gdk::ModifierType::SHIFT_MASK)
+                && controller
+                    .widget()
+                    .and_downcast::<gtk::Window>()
+                    .is_some_and(|window| crate::patch::captures(&window, k))
+            {
+                return glib::Propagation::Proceed;
+            }
             if crate::tabs::shortcut(&keys, 0, k, mods) {
                 return glib::Propagation::Stop;
             }
@@ -1403,6 +1428,10 @@ impl Page {
                     .is_some_and(|b| b.property::<bool>("visible"));
                 let slim = h > 0
                     && (h <= 820 && (editing || panel.property::<bool>("visible")) || h < 520);
+                if compact.get() != slim {
+                    close_field_popups(meta.upcast_ref());
+                    close_field_popups(selectors.upcast_ref());
+                }
                 line.set_orientation(if slim && !editing { H } else { V });
                 space.set_visible(!slim || editing);
                 options.set_visible(slim && meta.property::<bool>("visible"));

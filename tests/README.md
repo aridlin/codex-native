@@ -13,6 +13,7 @@ python3 -B tests/last_chat.py target/debug/codex-native
 python3 -B tests/bookmarks.py target/debug/codex-native
 python3 -B tests/chat_access.py target/debug/codex-native
 python3 -B tests/tabs.py target/debug/codex-native
+python3 -B tests/review_comments.py target/debug/codex-native
 ```
 
 Set `XVFB` to an executable path if Xvfb is outside `PATH`. If the system temporary directory forbids execution, set `TMPDIR` to a writable directory that permits it.
@@ -22,6 +23,10 @@ Each test starts a private, authenticated X11 display with TCP disabled. It crea
 ## Optional ChatGPT browser check
 
 Run `python3 -B tests/chat_web.py` from the repository root with the desktop Playwright package, Node and Chromium installed. Set `PLAYWRIGHT_BROWSERS_PATH` to an installed Playwright browser directory if necessary. The test substitutes a loopback website before launching the browser helper and uses a private X11 display with a fresh temporary profile. It checks delayed sidebar opening, the number of visible windows, draft protection, sign-in fallback and cleanup. It can run with only loopback networking.
+
+## Review comments
+
+`review_comments.py` opens a saved chat on a laptop-sized display and uses `/diff`. The selection ends at the beginning of a context line. The test verifies the exact two added lines, filename, line numbers and note in the autosaved draft, then checks that a single Undo clears it. No task should resume or start.
 
 ## Chat access
 

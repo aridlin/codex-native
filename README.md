@@ -80,6 +80,7 @@ Click the green project strip before sending to work in a particular folder. Use
 | Browse MCP resources | Ctrl Shift M → Resources or `/resources` |
 | Inspect delegated tasks | Ctrl Shift B or `/agents` |
 | Review the Git working tree | Ctrl Shift H or `/changes` |
+| Comment on a line or selection in a Codex or Git diff | Ctrl Shift M with the diff focused |
 | Open or create a Git worktree | `/worktrees` or Ctrl T inside Git changes |
 | Review this chat’s memory options | Ctrl Shift Y or `/memory` |
 | Mention a file or select a skill | Type `@` or `$` in the composer |
@@ -585,6 +586,20 @@ Click the file and line in a finding to jump to the highlighted source in Previe
 
 Select **Review changes** below a turn. Pick a file, jump between hunks with the arrows and toggle wrapping or patch headers. **Copy diff** copies the selected file. **Copy all** copies the whole patch. The viewer is read-only and never opens file paths from a patch.
 
+### Comment on changed lines
+
+Click a line or select a range in a Codex or Git diff. Choose **Comment**, right-click the selection, or press **Ctrl Shift M** with the diff focused. Check the filename, original and revised line numbers and the excerpt. Type your note and press **Ctrl Enter** to add it to the conversation draft. **Esc** cancels.
+
+![Adding a note to two lines in a Codex diff on a laptop](screenshots/review-comment-laptop.png)
+
+[See a comment on a Git diff with both old and new lines](screenshots/review-comment.png).
+
+The draft keeps your existing text and attachments. Each comment appends an excerpt and a note in one undoable edit. You can add several before sending. On a narrow display the conversation preview returns to the composer. The Git window stays open so you can select the next change. Comments use the patch already on screen and leave the working tree and index untouched. Nothing goes to the agent until you send, steer or queue the draft.
+
+Select up to 128 lines and 16 KiB within one hunk. The excerpt includes full source lines even if a long line was split for display. A deletion refers to its old line number and an addition to its new one. File headers, malformed hunks and incomplete ranges cannot be attached as comments. [Autosave](#autosave-and-recovery) includes the excerpt and note once you add them to your draft.
+
+### Find text in a diff
+
 Click the magnifier or press **Ctrl F** with the patch focused to search the selected file. **Enter** or **F3** advances to the next match, **Shift F3** goes back and **Esc** closes search. Search spans all pages and includes patch headers when **Headers** is on. The viewer shows up to 10,000 hits for a query of up to 512 characters.
 
 **Alt ↑ / ↓** jumps between hunks and shows the old and new starting line numbers. **Alt Page Up / Page Down** steps through long patches, including changes within one large hunk. Pages hold up to 2,500 displayed lines or 192 KiB. Long lines can split for display. Copy preserves the original text.
@@ -915,6 +930,8 @@ Offscreen tests exercised Activity with banners both on and off, opening a pendi
 The [integration tests](tests/README.md) run against isolated GTK windows and synthetic backends. They check concurrent tasks, background budget stops, queue handling, question routing, draft restoration, status, branching, file mentions, skills, disconnects, unread revisions and account changes. Separate checks used the installed Codex app server and a local model for interrupted sessions, grouped questions, steering queued messages and attachments, restoring a paused queue after restart, running a single follow-up, concurrent turns, branching, plan handoff, command execution, two-file edits, message search, skill loading and MCP form responses. The progress checklist was exercised with synthetic events. A private notification service exercised filtered history, late clicks, approval requests, disconnects and unread receipts.
 
 Goal checks with the installed backend and a local model covered automatic turns, reopening without starting work, pausing, resuming, clearing and both goal and local chat limits. The keyboard test also simulates a second automatic turn starting while the client requests a pause. Separate offscreen checks covered prompt recall across chats, table search and file previews.
+
+The keyboard regression for diff comments opens a saved chat, selects two added lines, checks the exact autosaved draft and undoes the insertion. A separate Git test checked a mixed addition and removal, canceling, and byte comparisons of the worktree file and Git index. A nested Wayland test at 125% scaling reproduced a stale model dropdown swallowing the next click on Access after a layout change. The same test passed with the fix.
 
 Code review checks used the installed backend, a temporary Git repository and a local model. They covered all four targets, a running review interrupted by its child turn ID, a queued follow-up in the background, and reopening the conversation. The synthetic keyboard test covers the custom picker and Stop. Offscreen checks also covered Markdown links, jumping to the cited line and independent search in the transcript, ODT preview and Canvas.
 

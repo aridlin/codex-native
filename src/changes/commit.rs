@@ -181,7 +181,7 @@ impl Dialog {
                 Ok((plan, review)) => {
                     pane.remove(&loading);
                     summary.set_text(&review.summary());
-                    pane.append(&review.widget());
+                    pane.append(&review.widget(d.comments.clone()));
                     let by = if plan.author == plan.committer {
                         format!("Author   {}", plan.author)
                     } else {

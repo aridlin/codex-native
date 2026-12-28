@@ -93,7 +93,7 @@ impl Dialog {
                 preview.remove(&w)
             }
             if let Some(review) = parts.preview(&s.raw, i) {
-                preview.append(&review.widget());
+                preview.append(&review.widget(d.comments.clone()));
                 yes.set_sensitive(true);
             } else {
                 preview.append(&ui::label(

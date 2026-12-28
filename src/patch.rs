@@ -1,5 +1,7 @@
 //! A diff is a document, never a set of filesystem instructions. File names
 //! are inert labels, including absolute paths, URLs and traversal components.
+mod comment;
+pub(crate) use comment::{Insert, Target};
 mod pages;
 mod reader;
 use crate::{icons, syntax, ui};
@@ -261,17 +263,17 @@ impl Review {
         let noun = if n == 1 { "file" } else { "files" };
         format!("{n} {noun}  ·  +{plus}  −{minus}")
     }
-    pub fn widget(self) -> gtk::Box {
-        self.build_widget(false)
+    pub fn widget(self, target: Target) -> gtk::Box {
+        self.build_widget(false, Some(target))
     }
 
     /// Canvas already displays its document name above the comparison.
     pub(crate) fn canvas_widget(self) -> gtk::Box {
         let single = self.files.len() == 1;
-        self.build_widget(single)
+        self.build_widget(single, None)
     }
 
-    fn build_widget(self, single: bool) -> gtk::Box {
+    fn build_widget(self, single: bool, comments: Option<Target>) -> gtk::Box {
         let panel = gtk::Box::new(V, 6);
         panel.add_css_class("patch");
         panel.set_vexpand(true);
@@ -306,7 +308,7 @@ impl Review {
 
         let view = gtk::TextView::builder()
             .editable(false)
-            .cursor_visible(false)
+            .cursor_visible(comments.is_some())
             .monospace(true)
             .wrap_mode(gtk::WrapMode::WordChar)
             .left_margin(8)
@@ -328,6 +330,9 @@ impl Review {
         warning.set_wrap(true);
         warning.set_width_chars(1);
         panel.append(&warning);
+        if let Some(target) = comments {
+            comment::connect(&panel, &top, &menu, &view, &reader, target);
+        }
 
         let foot = gtk::Box::new(H, 6);
         let wrap = gtk::CheckButton::with_label("Wrap");

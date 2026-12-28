@@ -23,7 +23,7 @@ impl Library {
 }
 
 #[derive(Clone, PartialEq)]
-struct Destination {
+pub(crate) struct Destination {
     login: u64,
     page: u64,
     visit: u64,
@@ -33,7 +33,7 @@ struct Destination {
 pub struct Insert(Destination, String);
 
 impl Client {
-    fn prompt_destination(&self) -> Destination {
+    pub(crate) fn prompt_destination(&self) -> Destination {
         Destination {
             login: self.login,
             page: self.active.tx.page,
@@ -94,6 +94,13 @@ impl Client {
             );
             return;
         }
+        self.append_prompt(raw);
+        self.ui
+            .message("Prompt added to your draft. Ctrl Z to undo.", false);
+    }
+
+    pub(crate) fn append_prompt(&self, raw: String) {
+        let prompt = &self.ui.prompt;
         let buffer = prompt.buffer();
         let text = if buffer.char_count() == 0 {
             raw
@@ -110,7 +117,5 @@ impl Client {
         buffer.end_user_action();
         prompt.grab_focus();
         prompt.scroll_mark_onscreen(&buffer.get_insert());
-        self.ui
-            .message("Prompt added to your draft. Ctrl Z to undo.", false);
     }
 }

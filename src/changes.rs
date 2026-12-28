@@ -191,6 +191,7 @@ impl Client {
         body.append(&bottom);
 
         let dialog = Rc::new(Dialog {
+            comments: self.comment_target(),
             folder,
             history,
             selection: selection.clone(),
@@ -367,6 +368,7 @@ fn key(text: &str, style: press::Style) -> gtk::Button {
     b
 }
 struct Dialog {
+    comments: crate::patch::Target,
     folder: PathBuf,
     history: history::Mode,
     selection: gtk::SingleSelection,
@@ -599,7 +601,7 @@ impl Dialog {
                         hunks,
                     }));
                     d.open.set_sensitive(true);
-                    d.preview.append(&review.widget());
+                    d.preview.append(&review.widget(d.comments.clone()));
                 }
                 Err(msg) => d.note(msg),
             }

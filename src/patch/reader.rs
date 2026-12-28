@@ -25,6 +25,7 @@ pub(crate) fn captures(window: &gtk::Window, key: gdk::Key) -> bool {
             && match key {
                 gdk::Key::Escape => w.has_css_class("patch-search-open"),
                 gdk::Key::f => true,
+                gdk::Key::M => w.has_css_class("patch-comments"),
                 _ => false,
             }
     })
@@ -201,6 +202,17 @@ impl Reader {
         self.pages.replace(pages);
         self.name.replace(name.into());
         self.reset();
+    }
+    pub(super) fn selected(&self) -> Result<(String, String, String), &'static str> {
+        let b = self.view.buffer();
+        let (start, end) = b.selection_bounds().unwrap_or_else(|| {
+            let at = b.iter_at_offset(b.cursor_position());
+            (at, at)
+        });
+        let (first, last) = super::comment::lines(start.line(), end.line(), end.starts_line());
+        let page = self.current.get().ok_or("Choose a file first.")?;
+        let (location, text) = self.pages.borrow().excerpt(page, first, last)?;
+        Ok((self.name.borrow().clone(), location, text))
     }
     pub fn headers(&self, on: bool) {
         self.pages.borrow_mut().paginate(on);

@@ -218,7 +218,7 @@ impl Dialog {
                         hunks: None,
                     }));
                     d.open.set_sensitive(true);
-                    d.preview.append(&review.widget());
+                    d.preview.append(&review.widget(d.comments.clone()));
                 }
                 empty => {
                     let label = ui::label(
