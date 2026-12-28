@@ -215,6 +215,15 @@ impl Usage {
             account: area,
             slider: Slider::new(tx),
         };
+        for edge in [&result.account, &result.slider.area] {
+            let click = gtk::GestureClick::new();
+            click.set_button(3);
+            let tx = tx.clone();
+            click.connect_released(move |_, _, _, _| {
+                emit(&tx, Event::Stats(crate::stats::Action::Open))
+            });
+            edge.add_controller(click);
+        }
         result.refresh();
         result
     }
@@ -515,6 +524,7 @@ impl Slider {
         } else if !self.allowed.get() {
             summary.push_str("\nStopper available in Codex chats only");
         }
+        summary.push_str("\nRight-click for usage details  ·  Ctrl Shift P");
         self.area.set_focusable(b.enabled);
         self.area.set_cursor_from_name(Some(if b.enabled {
             "ns-resize"

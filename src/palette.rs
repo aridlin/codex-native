@@ -7,6 +7,7 @@ use std::{cell::Cell, rc::Rc};
 pub const COMMANDS: &[(&str, &str)] = &[
     ("/plan", "Explore a task before implementing it"),
     ("/default", "Return to the normal workflow"),
+    ("/usage", "Inspect allowance and token history"),
     ("/status", "See the model, folder and usage"),
     ("/model", "Choose a model and reasoning level"),
     ("/goal", "Set or manage a persistent goal"),
@@ -18,6 +19,7 @@ pub const COMMANDS: &[(&str, &str)] = &[
     ("/export", "Save this Codex chat as Markdown"),
     ("/sections", "Organize and filter Codex chats"),
     ("/skills", "Choose an installed skill"),
+    ("/resources", "Browse shared MCP resources"),
     ("/mcp", "Browse servers and tools"),
     ("/apps", "Mention a connected app"),
     ("/plugins", "Browse installed plugins and skills"),

@@ -1,4 +1,4 @@
-use super::{Action, Group, Kind};
+use super::{Action, Group, Kind, catalog::Source};
 use crate::{
     Client, Event, Sender, emit, icons,
     press::{self, Style},
@@ -76,13 +76,16 @@ impl Dialog {
         head.append(&title);
         let tabs = gtk::Box::new(H, 0);
         tabs.add_css_class("switcher");
+        let resources = gtk::ToggleButton::with_label("Resources");
         let mcp = gtk::ToggleButton::with_label("MCP servers");
+        resources.set_group(Some(&mcp));
         let apps = gtk::ToggleButton::with_label("Apps");
         let plugins = gtk::ToggleButton::with_label("Plugins");
         plugins.set_group(Some(&mcp));
         apps.set_group(Some(&mcp));
         for (tab, k) in [
             (&mcp, Kind::Mcp),
+            (&resources, Kind::Resources),
             (&plugins, Kind::Plugins),
             (&apps, Kind::Apps),
         ] {
@@ -104,7 +107,9 @@ impl Dialog {
                 &t,
                 Event::Tools(Action::Load(
                     id,
-                    if apps.is_active() {
+                    if resources.is_active() {
+                        Kind::Resources
+                    } else if apps.is_active() {
                         Kind::Apps
                     } else if plugins.is_active() {
                         Kind::Plugins
@@ -212,6 +217,8 @@ impl Dialog {
         self.filter
             .set_placeholder_text(Some(if kind == Kind::Plugins {
                 "Find a plugin or skill"
+            } else if kind == Kind::Resources {
+                "Find a resource, URI or template"
             } else {
                 "Search names and tool descriptions"
             }));
@@ -219,6 +226,8 @@ impl Dialog {
         self.details.append(&lines(
             if kind == Kind::Mcp {
                 "Loading server tools…"
+            } else if kind == Kind::Resources {
+                "Listing MCP resources and templates…"
             } else if kind == Kind::Plugins {
                 "Reading installed plugins and skills…"
             } else {
@@ -236,6 +245,8 @@ impl Dialog {
                 "Codex could not list installed apps."
             } else if kind == Kind::Plugins {
                 "Codex could not list installed plugins."
+            } else if kind == Kind::Resources {
+                "Codex could not list MCP resources."
             } else {
                 "Codex could not list MCP servers."
             },
@@ -255,13 +266,24 @@ impl Dialog {
         let q = self.filter.text().trim().to_lowercase();
         let unit = if kind == Kind::Plugins {
             "skills"
+        } else if kind == Kind::Resources {
+            "entries"
         } else {
             "tools"
+        };
+        // Resource summaries contain counts such as “3 templates”. Searching
+        // for templates should only match those rows, not their siblings.
+        let group_hit = |g: &Group| {
+            if kind == Kind::Resources {
+                q.is_empty() || g.name.to_lowercase().contains(&q)
+            } else {
+                g.matches(&q)
+            }
         };
         let hits: Vec<_> = groups
             .iter()
             .enumerate()
-            .filter(|(_, g)| g.matches(&q) || g.tools.iter().any(|t| t.matches(&q)))
+            .filter(|(_, g)| group_hit(g) || g.tools.iter().any(|t| t.matches(&q)))
             .collect();
         let active = selected
             .filter(|i| hits.iter().any(|(j, _)| i == j))
@@ -271,8 +293,8 @@ impl Dialog {
             hits.len(),
             groups.len(),
             match (kind, groups.len()) {
-                (Kind::Mcp, 1) => "server",
-                (Kind::Mcp, _) => "servers",
+                (Kind::Mcp | Kind::Resources, 1) => "server",
+                (Kind::Mcp | Kind::Resources, _) => "servers",
                 (Kind::Apps, 1) => "app",
                 (Kind::Apps, _) => "apps",
                 (Kind::Plugins, 1) => "plugin",
@@ -283,6 +305,8 @@ impl Dialog {
             "Some details are unavailable. Refresh to try again."
         } else if kind == Kind::Plugins {
             "Choose a skill to attach it to the draft.  ·  Ctrl+F to search"
+        } else if kind == Kind::Resources {
+            "Read opens a text preview. Templates are listed for reference only."
         } else {
             "Select a tool to insert its name in your draft.  ·  Ctrl+F to search"
         });
@@ -331,7 +355,7 @@ impl Dialog {
             self.details.append(&lines(
                 if !groups.is_empty() {
                     "No matches. Try another name or description."
-                } else if kind == Kind::Mcp {
+                } else if matches!(kind, Kind::Mcp | Kind::Resources) {
                     "Codex reported no MCP servers."
                 } else if kind == Kind::Plugins {
                     if partial {
@@ -369,6 +393,8 @@ impl Dialog {
             self.details.append(&lines(
                 if kind == Kind::Plugins {
                     "No skills listed for this chat. Check Apps and MCP servers for other tools."
+                } else if kind == Kind::Resources {
+                    "No MCP resources or templates listed by this server."
                 } else if g.enabled || kind == Kind::Mcp {
                     "No tools listed."
                 } else {
@@ -381,7 +407,7 @@ impl Dialog {
         // Large tool collections can contain hundreds of long descriptions.
         // Search all of them but lay out only the visible page.
         const PAGE: usize = 30;
-        let all = g.matches(&q);
+        let all = group_hit(g);
         let tools: Vec<_> = g
             .tools
             .iter()
@@ -424,7 +450,9 @@ impl Dialog {
             name.add_css_class("section");
             head.append(&name);
             head.append(&ui::label(
-                if !enabled {
+                if let Source::Resource(r) = &tool.source {
+                    r.action(enabled)
+                } else if !enabled {
                     "UNAVAILABLE"
                 } else if kind == Kind::Plugins {
                     "+ ATTACH"
@@ -434,6 +462,11 @@ impl Dialog {
                 "minor",
             ));
             content.append(&head);
+            if let Source::Resource(r) = &tool.source {
+                let uri = ui::short(&r.caption());
+                uri.add_css_class("minor");
+                content.append(&uri);
+            }
             if !tool.description.is_empty() {
                 let desc = lines(&tool.description, "minor");
                 desc.set_lines(3);
@@ -441,8 +474,20 @@ impl Dialog {
                 content.append(&desc);
             }
             b.set_child(Some(&content));
-            b.set_tooltip_text(Some(&format!("{}\n{}", tool.name, tool.description)));
-            action(&self.tx, &b, Action::Insert(serial, i, Some(j)));
+            if let Source::Resource(r) = &tool.source {
+                b.set_tooltip_text(Some(&format!(
+                    "{}\n{}\n{}",
+                    tool.name,
+                    r.caption(),
+                    tool.description
+                )));
+                if enabled {
+                    action(&self.tx, &b, Action::Read(serial, i, j));
+                }
+            } else {
+                b.set_tooltip_text(Some(&format!("{}\n{}", tool.name, tool.description)));
+                action(&self.tx, &b, Action::Insert(serial, i, Some(j)));
+            }
             self.details.append(&b);
         }
     }

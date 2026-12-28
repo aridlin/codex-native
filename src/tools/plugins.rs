@@ -1,7 +1,7 @@
 //! Installed summaries determine whether a plugin is available. The skills
 //! registry is the authority for skill names and paths in this chat folder.
 //! A projectless session can have plugin skills but no marketplace listing.
-use super::catalog::{Group, Tool, clean};
+use super::catalog::{Group, Source, Tool, clean};
 use crate::{items, string};
 use serde_json::Value;
 use std::{collections::HashMap, path::Path};
@@ -155,7 +155,7 @@ pub(super) fn skills(groups: &mut Vec<Group>, result: &Value, root: &str) -> boo
                 name: name.into(),
                 description,
                 enabled: skill["enabled"] == true,
-                skill_path: Some(path.into()),
+                source: Source::Skill(path.into()),
             })
         }
     }
@@ -172,7 +172,10 @@ pub(super) fn selection(group: &Group, index: Option<usize>) -> Option<(&str, &s
     if !group.enabled || !skill.enabled {
         return None;
     }
-    Some((&skill.name, skill.skill_path.as_deref()?))
+    let Source::Skill(path) = &skill.source else {
+        return None;
+    };
+    Some((&skill.name, path))
 }
 
 #[cfg(test)]

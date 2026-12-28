@@ -53,6 +53,8 @@ Click the green project strip before sending to work in a particular folder. Use
 | Find and save files from messages | Ctrl Shift J or `/artifacts` |
 | Find a tool or mention an app | Ctrl Shift M |
 | Inspect background commands | Ctrl Shift T |
+| See allowance, token activity and chat estimates | Ctrl Shift P or `/usage` |
+| Browse MCP resources | Ctrl Shift M → Resources or `/resources` |
 | Inspect delegated tasks | Ctrl Shift B or `/agents` |
 | Review the Git working tree | Ctrl Shift H or `/changes` |
 | Review this chat’s memory options | Ctrl Shift Y or `/memory` |
@@ -65,7 +67,9 @@ Click the green project strip before sending to work in a particular folder. Use
 | Recall an earlier prompt or return to the draft | Alt ↑ and Alt ↓, Esc to restore the draft |
 | Add a line | Shift Enter |
 | Preview a local file | Ctrl P |
-| Open Canvas | Ctrl Shift C |
+| Open or return to Canvas | Ctrl Shift C |
+| Switch Canvas documents | Ctrl Page Up or Ctrl Page Down with Preview focused |
+| Close one Canvas document | Ctrl W with Canvas focused |
 | Find and replace in Canvas | Ctrl H |
 | Save a copy from Canvas | Ctrl S |
 | Interrupt the current turn | Stop |
@@ -176,6 +180,8 @@ Type `/` at the start of an idle Codex message. Filter by typing more letters. C
 | `/model` | Choose saved defaults or change the current turn’s model and reasoning |
 | `/goal` or `/goal prepare the release` | Open the goal editor and review the objective before starting |
 | `/review` or `/review check the parser` | Choose the scope of an inline code review |
+| `/usage` | View the account’s daily token chart and the open chat’s usage estimates |
+| `/resources` | List MCP resources and preview selected text |
 | `/status` | Inspect the folder, model, reasoning, permissions, token counts, account allowance and chat limits |
 | `/diff` | Open the most recent available patch in the loaded conversation |
 | `/changes` | Browse staged, unstaged and untracked files in the current Git working tree |
@@ -227,6 +233,10 @@ Press **Ctrl Shift M** to keep your draft open while you search tool names and d
 
 ![Searching server tools in the native client](screenshots/tools.png)
 
+Choose [**Resources**](screenshots/resources.png) or type `/resources` to browse the MCP servers’ resource catalogs. Search by name, description or URI. The client requests content from the selected server only when you choose **Read**. Templates are listed for reference. It checks the first 64 response parts and shows up to 64 KiB of plain text for the selected URI, excluding binary data and metadata. **Copy text** puts the preview on your clipboard. The preview stays out of the conversation.
+
+![Reading an MCP text resource from an isolated local server](screenshots/resource.png)
+
 Select **Plugins** or type `/plugins` to browse installed plugins. Filter by plugin, skill or description. Choose an enabled skill to add it to the draft, then press **Send** when ready. Available skills depend on your chat folder. **Skills only** means the server returned plugin skills without their marketplace listing. The browser does not install plugins or change their settings.
 
 ![Searchable local plugin skills in the tools dialog](screenshots/plugins.png)
@@ -253,7 +263,9 @@ Press **Ctrl Shift H** or type **/changes** to inspect the Git working tree cont
 
 ![Git changes in the current working tree](screenshots/changes.png)
 
-The browser is read-only. It requires Git and coreutils, skips submodule contents, and limits snapshots to 10,000 entries and Git output to 2 MiB. It declines repositories with locally configured clean or process filters.
+Select an eligible file, choose **Stage** or **Unstage**, and review the confirmation. **Stage** replaces the staged version with the whole working file, including edits you previously left unstaged. **Unstage** removes all staged edits for that path. Unstaging a rename affects both paths. Working files and unrelated staged content stay in place. These actions create no commits. If the branch, file or selected staging entry has changed, refresh and review it again.
+
+Git changes requires Git and coreutils. It skips submodule contents, limits snapshots to 10,000 entries and Git output to 2 MiB, and declines repositories with locally configured clean or process filters. Conflict entries, special files and unsupported attributes remain available for inspection only. The staging limit is 16 MiB per working file.
 
 **Ctrl Shift R** or **/review** opens the code review picker. In a new chat without a project, choose a folder first. Select a target, check the project path and access level, then choose **Start review**. This asks the Codex server to run a review in the open conversation. Your unsent draft and files stay in the composer.
 
@@ -284,6 +296,14 @@ Expand a command group to inspect the command, output, duration and exit status 
 
 ## Usage and chat budgets
 
+Right-click the usage rail, select **Usage** in `/status`, or press **Ctrl Shift P** to open `/usage`. **Account** shows the allowance readings, the current chat’s stopper, token totals and daily activity. Hover over a bar or focus it and use ← →, Home or End. **Older** and **Newer** page through reported days using the same scale. Missing dates are omitted. Press **F5** for a fresh reading.
+
+![Daily activity with a weekly stopper and remaining allowance](screenshots/usage.png)
+
+**This chat** requests the saved Codex thread’s estimates and model breakdown. The server may report estimated credits, estimated USD or independent native dollar usage. These figures are separate. A dash means unavailable. Token counts are activity measurements and cannot predict a billing amount or the remaining account percentage. If the server does not supply this report, `/status` still shows the local token readings.
+
+![Chat estimates by model and reasoning level](screenshots/usage-chat.png)
+
 The **right edge** shows remaining account allowance. Dots mark ten percentage points. Hover for reset times. [Settings → Chat budgets](screenshots/settings.png) lets you choose which window appears on the right, and optionally show the other on the left. Auto defaults to one weekly bar on Pro. The bars use the windows actually reported by your account.
 
 Drag the right handle down from the current level to set the amount to **keep**. With 77% left, setting the stopper to 67% allows another 10 percentage points of shared usage. The orange marker stays at 67% as the bar falls. Type an exact floor in **Stop at % left**, or use arrow keys and Page Up or Page Down on the handle. Home, Delete or dragging to the bottom clears it. Esc cancels an active drag.
@@ -296,7 +316,7 @@ The optional **Token limit** in the same settings counts reported tokens for thi
 | Stop gracefully | Ask Codex to leave work safe and summarize. Interrupt after 60 seconds if necessary |
 | Finish current step | Ask Codex to finish only the current step. Interrupt after 20 seconds if necessary |
 
-The stopper follows the account window, so work in other chats can also trip it. The client checks incoming updates and refreshes the account reading every 15 seconds while a stopper is set. A missing reading for the saved window blocks further local sends until it returns or you clear the stopper.
+The stopper follows the account window, so work in other chats can also trip it. The client checks incoming updates and refreshes the account reading every 15 seconds while a stopper is set. A failed refresh, a request unanswered for 15 seconds or a missing reading for the saved window triggers the selected stop behavior and blocks further local sends until a reading returns or you clear the stopper. A wrap-up already requested keeps its deadline if a reading recovers. Explicitly changing the budget can cancel the deadline.
 
 Token tracking begins when enabled. Raising a cap keeps the count. Setting it to zero resets it. Without a baseline, the first reported model call starts the count. Floors, limits and counters persist per thread under `$XDG_STATE_HOME/codex-native/budgets`. Reports can lag, and an in-flight call or handoff may overshoot. This is a local stop control, so keep the window open. It cannot enforce a billing ceiling, control a separate client, stop phone-originated work or measure ChatGPT web chats.
 
@@ -330,7 +350,13 @@ Click a generated image, an embedded attachment or an image in **Chat files** to
 
 With the PDF pane focused, use **Page Up** and **Page Down**, **Home** and **End**, or **Ctrl L** to enter a page number. Press **+** or **−** to zoom, **0** to fit the page, **W** to fit the width or **R** to rotate clockwise. Drag to pan. Zoom and rotation carry over to the next page. Zoom enlarges the existing 1,440-pixel rendering, so fine print may soften at high magnification.
 
-Fenced code blocks offer copy and **Canvas** actions. Open a code block or start an empty local Canvas with **Ctrl Shift C**. Edit text with syntax highlighting, undo, redo and Save As. This editor does not run code or synchronize to hosted ChatGPT Canvas.
+Fenced code blocks offer copy and **Canvas** actions. Open a code block or press **Ctrl Shift C** to return to the last document or start a blank one. Edit text with syntax highlighting, undo, redo and Save As. This editor does not run code or synchronize to hosted ChatGPT Canvas.
+
+Use the document count to open the switcher, add a blank canvas or close one document. With the panel focused, use **Ctrl Page Up** and **Ctrl Page Down** to cycle or **Ctrl W** to close the selected canvas. Each document keeps its own cursor, selection and undo history. Hiding Preview with the top × retains your work. An orange dot indicates unsaved edits. Use **Save As** to keep a local copy before quitting.
+
+![Switching among three edited Canvas documents on a laptop](screenshots/canvases.png)
+
+A window can hold up to eight canvases. New documents can have up to 1,048,576 characters. Opening one also checks that the combined contents fit within 4,194,304 characters.
 
 Press **Ctrl F** with focus in a text preview or Canvas, or select its search icon. Search is case-insensitive and independent of the conversation search. Enter or F3 moves forward, Shift Enter or Shift F3 moves back and Esc closes Find. This works with extracted office text too. Queries are limited to 512 characters. Canvas search supports up to 1,048,576 characters.
 
@@ -448,5 +474,7 @@ The installed server stored and reordered synthetic chats in sections, returned 
 An isolated notification service checked questions, approval requests and completed tasks with a full-width Canvas. Alerts opened the correct chat without answering a question or granting permission. Returning to the latest message cleared the orange row and sent a single read receipt. File checks covered original image bytes, private copies, attachment changes, video playback and a six-page PDF.
 
 The Tasks check opened a question in another chat, let a simulated approval expire and verified that an old Stop confirmation could not interrupt the next turn. A separate local model check covered queue edits with attachments, pause and resume, cross-page reordering and rejected steering. Laptop tests checked duplicate prompts, older messages, generated images, pan, zoom and rotation.
+
+The usage checks used synthetic reports, including stale replies, mismatched thread IDs and a timed outage. Two temporary MCP servers exercised catalog paging, explicit reads, binary handling and clipboard text. Disposable Git repositories covered staging and unstaging, renames, partially staged edits and changes made while confirmation was open. Canvas checks included document switching, cursor and undo history, opening limits, private Save As and close confirmation.
 
 This is an independent project. OpenAI does not publish or support this client.

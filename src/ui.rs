@@ -564,6 +564,9 @@ impl Ui {
                     gdk::Key::G if mods.contains(gdk::ModifierType::SHIFT_MASK) => {
                         emit(&keys, Event::Goal(crate::goal::Action::Open))
                     }
+                    gdk::Key::P if mods.contains(gdk::ModifierType::SHIFT_MASK) => {
+                        emit(&keys, Event::Stats(crate::stats::Action::Open))
+                    }
                     gdk::Key::K if mods.contains(gdk::ModifierType::SHIFT_MASK) => {
                         emit(&keys, Event::Board(crate::board::Action::Open))
                     }

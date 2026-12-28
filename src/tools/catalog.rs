@@ -14,11 +14,17 @@ pub(super) struct Group {
     pub enabled: bool,
 }
 #[derive(Debug)]
+pub(super) enum Source {
+    Tool,
+    Skill(String),
+    Resource(super::resources::Resource),
+}
+#[derive(Debug)]
 pub(super) struct Tool {
     pub name: String,
     pub description: String,
     pub enabled: bool,
-    pub skill_path: Option<String>,
+    pub source: Source,
 }
 
 fn identifier(s: &str) -> bool {
@@ -48,13 +54,14 @@ impl Tool {
             name: name.to_string(),
             description: clean(&t["description"]),
             enabled: identifier(name) && t["isEnabled"].as_bool().unwrap_or(true),
-            skill_path: None,
+            source: Source::Tool,
         })
     }
     pub fn matches(&self, q: &str) -> bool {
         q.is_empty()
             || self.name.to_lowercase().contains(q)
             || self.description.to_lowercase().contains(q)
+            || matches!(&self.source,Source::Resource(r) if r.matches(q))
     }
 }
 impl Group {
@@ -157,11 +164,17 @@ impl Group {
             return None;
         }
         let name = match index {
-            Some(i) => Some(&self.tools.get(i).filter(|t| t.enabled)?.name),
+            Some(i) => Some(
+                &self
+                    .tools
+                    .get(i)
+                    .filter(|t| t.enabled && matches!(t.source, Source::Tool))?
+                    .name,
+            ),
             None => None,
         };
         match kind {
-            Kind::Plugins => None,
+            Kind::Plugins | Kind::Resources => None,
             Kind::Mcp => Some(format!("`mcp__{}__{}`", self.id, name?)),
             Kind::Apps => {
                 let label = if self.name.len() <= 80

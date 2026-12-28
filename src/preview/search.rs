@@ -284,8 +284,12 @@ impl Search {
         let start = b.iter_at_offset(hit.start);
         b.apply_tag(&self.tag, &start, &b.iter_at_offset(hit.end));
         if scroll {
-            b.move_mark(&self.mark, &start);
-            self.editor.scroll_to_mark(&self.mark, 0.05, true, 0.0, 0.5);
+            let name = "preview-match";
+            let mark = b
+                .mark(name)
+                .unwrap_or_else(|| b.create_mark(Some(name), &start, true));
+            b.move_mark(&mark, &start);
+            self.editor.scroll_to_mark(&mark, 0.05, true, 0.0, 0.5);
         }
     }
 }
@@ -410,6 +414,17 @@ fn schedule(s: &Pane, change: Change) {
     f.timer.replace(Some(id));
 }
 
+pub(super) fn watch_buffer(s: &Pane, buffer: &gtk::TextBuffer) {
+    let weak = Rc::downgrade(s);
+    buffer.connect_changed(move |b| {
+        if let Some(s) = weak.upgrade()
+            && s.editor.buffer() == *b
+        {
+            schedule(&s, Change::Editor);
+        }
+    });
+}
+
 pub(super) fn connect(s: &Pane, win: &gtk::ApplicationWindow) {
     let f = &s.search;
     // The copy button is available only for loaded text documents and Canvas.
@@ -466,12 +481,6 @@ pub(super) fn connect(s: &Pane, win: &gtk::ApplicationWindow) {
     f.field.connect_changed(move |_| {
         if let Some(s) = weak.upgrade() {
             schedule(&s, Change::Query);
-        }
-    });
-    let weak = Rc::downgrade(s);
-    s.editor.buffer().connect_changed(move |_| {
-        if let Some(s) = weak.upgrade() {
-            schedule(&s, Change::Editor);
         }
     });
     let keys = gtk::EventControllerKey::new();

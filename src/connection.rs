@@ -137,6 +137,7 @@ impl Client {
     }
     pub fn disconnected(&mut self, reason: &str) {
         self.board.close();
+        self.stats.close();
         self.children = Default::default();
         self.export.reset();
         self.sections.reset();

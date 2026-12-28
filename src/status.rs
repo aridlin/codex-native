@@ -123,6 +123,16 @@ impl Client {
         let heading = ui::label("CODEX   /   STATUS", "section");
         heading.set_hexpand(true);
         title.append(&heading);
+        let activity = key("USAGE", press::Style::Key);
+        let weak = window.downgrade();
+        let tx = self.active.tx.clone();
+        activity.connect_clicked(move |_| {
+            if let Some(window) = weak.upgrade() {
+                window.close();
+                crate::emit(&tx, crate::Event::Stats(crate::stats::Action::Open));
+            }
+        });
+        title.append(&activity);
         let close = key("CLOSE", press::Style::Primary);
         let weak = window.downgrade();
         close.connect_clicked(move |_| {

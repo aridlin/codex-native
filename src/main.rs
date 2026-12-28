@@ -18,6 +18,7 @@ mod pins;
 mod plans;
 mod recall;
 mod receipts;
+mod stats;
 mod status;
 mod suggestions;
 mod task_menu;
@@ -124,6 +125,8 @@ enum Event {
     Canvas(String, String),
     ReadImage(String, String, u32, u64),
     UsageTick(bool),
+    UsageTimeout(u64),
+    Stats(stats::Action),
     Manage(management::Action),
     Flow(flow::Action),
     Preferences,
@@ -226,6 +229,7 @@ enum Request {
     Compact,
     Account(u64),
     Usage(u64),
+    Stats(stats::Query),
     Image(u64, String),
     Models,
     List(u64, bool),
@@ -339,6 +343,7 @@ struct Client {
     active: Conversation,
     tasks: tasks::Tasks,
     board: board::State,
+    stats: stats::State,
     drafts: drafts::Drafts,
     export: export::State,
     sections: sections::State,
@@ -387,6 +392,7 @@ impl Client {
             sections: Default::default(),
             tasks: Default::default(),
             board: Default::default(),
+            stats: Default::default(),
             ui,
             prefs,
             server: Server::default(),
@@ -734,10 +740,11 @@ impl Client {
                 self.ui.prompt.buffer().set_text("");
                 self.terminals_open();
             }
-            Command::Mcp | Command::Apps | Command::Plugins => {
+            Command::Mcp | Command::Resources | Command::Apps | Command::Plugins => {
                 self.ui.prompt.buffer().set_text("");
                 self.tools_open(match cmd {
                     Command::Apps => tools::Kind::Apps,
+                    Command::Resources => tools::Kind::Resources,
                     Command::Plugins => tools::Kind::Plugins,
                     _ => tools::Kind::Mcp,
                 });
@@ -745,6 +752,10 @@ impl Client {
             Command::Model => {
                 self.ui.prompt.buffer().set_text("");
                 self.picker_action(model_picker::Action::Open);
+            }
+            Command::Usage => {
+                self.ui.prompt.buffer().set_text("");
+                self.stats_action(stats::Action::Open);
             }
             Command::Status => {
                 self.ui.prompt.buffer().set_text("");
@@ -1171,7 +1182,10 @@ impl Client {
         );
     }
     fn expire(&mut self, serial: u64) {
-        if self.active.handoff == Some(serial) && self.blocked() {
+        // A refreshed quota can recover while a wrap-up is in progress.
+        // Keep the promised deadline unless the user changes the budget
+        // or the turn ends (both clear the recorded handoff).
+        if self.active.handoff == Some(serial) {
             self.interrupt();
         }
     }
@@ -1190,6 +1204,7 @@ impl Client {
         }
         self.enforce();
         self.check_other_budgets();
+        self.refresh_stats_limits();
     }
     fn enforce(&mut self) {
         if !self.blocked() || self.active.handoff.is_some() || self.active.incoming {
@@ -1221,6 +1236,7 @@ impl Client {
         }
         self.draw_reviews();
         let serial = self.serial + 1;
+        self.active.flow.pause();
         self.active.handoff = Some(serial);
         self.request(Request::BudgetSteer(serial), "turn/steer", params);
         self.ui.message("Chat budget reached · wrapping up…", false);
@@ -1289,6 +1305,14 @@ impl Client {
             }
             Event::Canvas(lang, text) => self.ui.preview.canvas(lang, text),
             Event::BlankCanvas => self.ui.preview.reopen(),
+            Event::Stats(action) => self.stats_action(action),
+            Event::UsageTimeout(id) => {
+                if matches!(self.pending.get(&id), Some(Request::Usage(_)))
+                    && let Some(req) = self.pending.remove(&id)
+                {
+                    self.response(req, &Value::Null);
+                }
+            }
             Event::UsageTick(full) if full || self.uses_reserve() => self.usage_read(),
             Event::Manage(a) => self.manage(a),
             Event::Drafts => self.show_drafts(),
@@ -1469,6 +1493,8 @@ impl Client {
                         | Command::Export
                         | Command::Artifacts
                         | Command::Model
+                        | Command::Usage
+                        | Command::Resources
                         | Command::Status
                         | Command::Sections),
                     ) = commands::parse(&content(&self.ui.prompt))
@@ -1631,6 +1657,9 @@ impl Client {
         if let Request::Tools(op) = req {
             return self.tools_reply(op, v);
         }
+        if let Request::Stats(query) = req {
+            return self.stats_reply(query, v);
+        }
         if let Request::Export(op) = req {
             return self.export_reply(op, v);
         }
@@ -1686,20 +1715,25 @@ impl Client {
             Request::Account(n) | Request::Usage(n) if *n != self.login => return,
             Request::Usage(_) => {
                 let data = &v["result"];
-                if !data.is_null() {
-                    let was_blocked = self.blocked();
-                    self.ui.usage.snapshot(data);
-                    self.usage_changed(was_blocked);
-                    self.ui
-                        .account
-                        .set_tooltip_text(Some(&self.ui.usage.summary()));
-                    if self.identity.is_object()
-                        && data["accountId"].is_string()
-                        && self.identity["accountId"] != data["accountId"]
-                    {
-                        self.identity["accountId"] = data["accountId"].clone();
-                        self.desktop_read();
-                    }
+                // Unlike sparse notifications, a failed full read invalidates
+                // the previous quota. A chat with a stopper needs a reading.
+                let was_blocked = self.blocked();
+                self.ui.usage.snapshot(if v["error"].is_null() {
+                    data
+                } else {
+                    &Value::Null
+                });
+                self.usage_changed(was_blocked);
+                self.ui
+                    .account
+                    .set_tooltip_text(Some(&self.ui.usage.summary()));
+                if v["error"].is_null()
+                    && self.identity.is_object()
+                    && data["accountId"].is_string()
+                    && self.identity["accountId"] != data["accountId"]
+                {
+                    self.identity["accountId"] = data["accountId"].clone();
+                    self.desktop_read();
                 }
                 return;
             }
@@ -1791,6 +1825,7 @@ impl Client {
             | Request::Remote(_)
             | Request::SignIn(_)
             | Request::Adjust(_)
+            | Request::Stats(_)
             | Request::Usage(_)
             | Request::Image(..)
             | Request::Steer { .. } => {

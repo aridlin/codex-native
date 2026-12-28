@@ -1,6 +1,7 @@
-//! Local read-only preview and a separate, unsaved text canvas. No document is
+//! Local read-only preview and independent, in-memory canvases. No document is
 //! executed. All converters consume an open file descriptor, never a shell or
 //! a filename interpreted as a command, URL, wildcard or archive destination.
+mod canvas;
 mod image;
 mod pdf;
 pub(crate) use image::image_format;
@@ -273,6 +274,7 @@ struct State {
     status_row: gtk::Box,
     editor: gtk::TextView,
     search: search::Search,
+    canvases: canvas::Documents,
     scroll: gtk::ScrolledWindow,
     toolbar: gtk::Box,
     review: gtk::Box,
@@ -311,6 +313,52 @@ fn click(s: &Pane, b: &gtk::Button, op: impl Fn(&Pane) + 'static) {
     });
 }
 
+fn watch_buffer(s: &Pane, buffer: &gtk::TextBuffer) {
+    search::watch_buffer(s, buffer);
+    let weak = Rc::downgrade(s);
+    let timer = Rc::new(RefCell::new(None::<glib::SourceId>));
+    buffer.connect_changed(move |buffer| {
+        if let Some(id) = timer.borrow_mut().take() {
+            id.remove();
+        }
+        let Some(pane) = weak.upgrade() else { return };
+        if pane.editor.buffer() != *buffer {
+            return;
+        }
+        let b = buffer;
+        if b.char_count() == 0 || b.char_count() > 32768 {
+            return;
+        }
+        let weak = weak.clone();
+        let completed = timer.clone();
+        let changed = buffer.downgrade();
+        let id = glib::timeout_add_local_once(std::time::Duration::from_millis(150), move || {
+            completed.borrow_mut().take();
+            if let Some(pane) = weak.upgrade()
+                && changed.upgrade().as_ref() == Some(&pane.editor.buffer())
+            {
+                crate::syntax::apply(&pane.editor.buffer(), &pane.name.text());
+                pane.search.raise();
+            }
+        });
+        timer.replace(Some(id));
+    });
+    for prop in ["can-undo", "can-redo"] {
+        let weak = Rc::downgrade(s);
+        buffer.connect_notify_local(Some(prop), move |_, _| {
+            if let Some(s) = weak.upgrade() {
+                s.update_actions();
+            }
+        });
+    }
+    let weak = Rc::downgrade(s);
+    buffer.connect_modified_changed(move |_| {
+        if let Some(s) = weak.upgrade() {
+            s.update_actions();
+        }
+    });
+}
+
 impl Preview {
     pub fn new(window: &gtk::ApplicationWindow) -> Self {
         let css = gtk::CssProvider::new();
@@ -330,6 +378,8 @@ impl Preview {
         let name = ui::short("");
         name.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
         top.append(&name);
+        let preview = gtk::TextBuffer::new(None);
+        let canvases = canvas::Documents::new(&top, preview.clone());
         let close = icon("window-close-symbolic", "Hide panel");
         top.append(&close);
         root.append(&press::plate(&top, &top, press::Style::Field));
@@ -351,8 +401,9 @@ impl Preview {
             .top_margin(12)
             .bottom_margin(12)
             .build();
-        editor.buffer().set_enable_undo(true);
-        editor.buffer().set_max_undo_levels(120);
+        preview.set_enable_undo(false);
+        editor.set_buffer(Some(&preview));
+        editor.set_editable(false);
         let search = search::Search::new(&editor);
         root.append(&search.bar);
         root.append(&scroll);
@@ -390,6 +441,7 @@ impl Preview {
             status_row: line,
             editor,
             search,
+            canvases,
             scroll,
             toolbar,
             review,
@@ -430,7 +482,7 @@ impl Preview {
                 .as_ref()
                 .and_then(|p| p.extension()?.to_str().map(str::to_owned))
                 .unwrap_or_default();
-            s.write_canvas(
+            s.write_copy(
                 if matches!(
                     ext.to_ascii_lowercase().as_str(),
                     "odt" | "ott" | "ods" | "odp" | "docx" | "pptx"
@@ -462,44 +514,8 @@ impl Preview {
                 },
             );
         });
-        let buffer = s.editor.buffer();
-        let weak = Rc::downgrade(&s);
-        let timer = Rc::new(RefCell::new(None::<glib::SourceId>));
-        buffer.connect_changed(move |_| {
-            if let Some(id) = timer.borrow_mut().take() {
-                id.remove();
-            }
-            let Some(pane) = weak.upgrade() else { return };
-            let b = pane.editor.buffer();
-            if b.char_count() == 0 || b.char_count() > 32768 {
-                return;
-            }
-            let weak = weak.clone();
-            let completed = timer.clone();
-            let id =
-                glib::timeout_add_local_once(std::time::Duration::from_millis(150), move || {
-                    completed.borrow_mut().take();
-                    if let Some(pane) = weak.upgrade() {
-                        crate::syntax::apply(&pane.editor.buffer(), &pane.name.text());
-                        pane.search.raise();
-                    }
-                });
-            timer.replace(Some(id));
-        });
-        for prop in ["can-undo", "can-redo"] {
-            let weak = Rc::downgrade(&s);
-            buffer.connect_notify_local(Some(prop), move |_, _| {
-                if let Some(s) = weak.upgrade() {
-                    s.update_actions();
-                }
-            });
-        }
-        let weak = Rc::downgrade(&s);
-        buffer.connect_modified_changed(move |_| {
-            if let Some(s) = weak.upgrade() {
-                s.update_actions();
-            }
-        });
+        watch_buffer(&s, &s.editor.buffer());
+        canvas::connect(&s);
         let weak = Rc::downgrade(&s);
         let keys = gtk::EventControllerKey::new();
         keys.connect_key_pressed(move |_, k, _, mods| {
@@ -516,19 +532,8 @@ impl Preview {
         s.editor.add_controller(keys);
         let weak = Rc::downgrade(&s);
         window.connect_close_request(move |win| {
-            if let Some(s) = weak.upgrade()
-                && s.dirty()
-            {
-                s.root.set_visible(true);
-                let w = win.downgrade();
-                s.guard(move |_| {
-                    if let Some(w) = w.upgrade() {
-                        w.close();
-                    }
-                });
-                return glib::Propagation::Stop;
-            }
-            glib::Propagation::Proceed
+            weak.upgrade()
+                .map_or(glib::Propagation::Proceed, |s| s.quit_canvases(win))
         });
         Self(s)
     }
@@ -536,11 +541,7 @@ impl Preview {
         &self.0.root
     }
     pub fn reopen(&self) {
-        if self.0.epoch.get() == 0 || !self.0.editor.is_editable() {
-            self.canvas(String::new(), String::new());
-        } else {
-            self.0.root.set_visible(true);
-        }
+        self.0.reopen();
     }
     pub fn open(&self, path: PathBuf) {
         self.open_line(path, 0);
@@ -683,36 +684,11 @@ impl State {
         if self.prompting.get() || self.saving.get() {
             return;
         }
-        if !self.dirty() {
-            op(self);
-            return;
-        }
-        self.prompting.set(true);
-        let dialog = gtk::AlertDialog::builder()
-            .message("Discard canvas edits?")
-            .detail("Keep editing to save your changes with Save As.")
-            .buttons(["Keep editing", "Discard"])
-            .cancel_button(0)
-            .default_button(0)
-            .build();
-        let owner = self.clone();
-        dialog.choose(
-            self.window.upgrade().as_ref(),
-            None::<&gio::Cancellable>,
-            move |choice| {
-                owner.prompting.set(false);
-                if matches!(choice, Ok(1)) {
-                    owner.editor.buffer().set_modified(false);
-                    op(&owner);
-                } else {
-                    owner.root.set_visible(true);
-                    owner.editor.grab_focus();
-                }
-            },
-        );
+        op(self);
     }
     fn update_actions(&self) {
         let b = self.editor.buffer();
+        self.canvases.sync(&b);
         self.undo.set_sensitive(b.can_undo());
         self.redo.set_sensitive(b.can_redo());
         if self.editor.is_editable() {
@@ -725,6 +701,7 @@ impl State {
     }
     fn prepare(&self, name: &str, canvas: bool) -> u64 {
         self.search.close();
+        self.remember_canvas(!canvas);
         let generation = self.epoch.get() + 1;
         self.epoch.set(generation);
         if let Some(review) = self.review.first_child() {
@@ -750,7 +727,10 @@ impl State {
         self.editor.set_editable(canvas);
         self.editor.set_cursor_visible(canvas);
         self.scroll.set_child(Some(&self.editor));
-        self.set_text("");
+        if !canvas {
+            self.set_text("");
+            self.canvases.sync(&self.editor.buffer());
+        }
         self.status("Loading…");
         generation
     }
@@ -762,15 +742,6 @@ impl State {
         b.place_cursor(&b.start_iter());
         b.set_modified(false);
         self.scroll.vadjustment().set_value(0.0);
-    }
-    fn write_canvas(&self, lang: &str, text: &str) {
-        self.clear_browser();
-        self.file.take();
-        self.prepare(&file_name(lang), true);
-        self.set_text(&text.replace('\0', "�"));
-        self.copy.set_visible(true);
-        self.update_actions();
-        self.editor.grab_focus();
     }
     fn render(self: &Pane, turn_page: Option<u32>, line: usize) {
         let Some(path) = self.file.borrow().clone() else {
@@ -846,7 +817,7 @@ impl State {
         });
     }
     fn save_as(self: &Pane) {
-        if self.saving.replace(true) {
+        if self.prompting.get() || !self.editor.is_editable() || self.saving.replace(true) {
             return;
         }
         let s = self.clone();
@@ -869,7 +840,7 @@ impl State {
                                 s.editor.buffer().set_modified(false);
                             }
                             if let Some(name) = target.basename() {
-                                s.name.set_text(&name.to_string_lossy());
+                                s.saved_name(&name.to_string_lossy());
                             }
                             s.status(if s.dirty() {
                                 "Earlier version saved · unsaved edits"

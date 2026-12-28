@@ -199,6 +199,7 @@ impl Client {
     }
     pub fn change_account(&mut self) {
         self.board.close();
+        self.stats.close();
         self.export.reset();
         self.sections.reset();
         self.ui.history_search.reset();
@@ -464,6 +465,7 @@ impl Client {
     }
     pub fn navigate(&mut self, row: Option<Value>) {
         self.board.close();
+        self.stats.close();
         if !self.can_navigate() {
             self.reselect();
             return;
@@ -576,6 +578,7 @@ impl Client {
     }
     pub fn reveal(&mut self, web: bool, id: &str, query: Option<String>) {
         self.board.close();
+        self.stats.close();
         if !self.can_navigate() {
             self.tasks.reveal_pending = Some((web, id.into(), query));
             return;

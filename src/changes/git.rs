@@ -1,5 +1,6 @@
-//! Small, read-only worktree snapshots. Preserve raw Git paths through lookup.
+//! Small worktree snapshots. Preserve raw Git paths through lookup.
 //! Only labels are escaped for presentation. Never parse a filename from a diff.
+pub(super) mod index;
 use crate::{explorer, patch};
 use std::{
     ffi::{OsStr, OsString},
@@ -21,6 +22,9 @@ const NO_REPO: &str = "Open a folder in a Git working tree to see changes.";
 const OVERFLOW: &str = "More than 10,000 entries. Narrow the changes and refresh.";
 
 fn git(root: &Path, args: &[&str], paths: &[&Path]) -> Result<Vec<u8>> {
+    run(root, args, paths, Stdio::null())
+}
+fn run(root: &Path, args: &[&str], paths: &[&Path], input: Stdio) -> Result<Vec<u8>> {
     let mut cmd = Command::new("/usr/bin/timeout");
     cmd.args([
         "-k",
@@ -40,7 +44,7 @@ fn git(root: &Path, args: &[&str], paths: &[&Path]) -> Result<Vec<u8>> {
     .env("GIT_NO_LAZY_FETCH", "1")
     .env("GIT_ALLOW_PROTOCOL", "")
     .current_dir(root)
-    .stdin(Stdio::null())
+    .stdin(input)
     .stdout(Stdio::piped())
     .stderr(Stdio::null());
     for setting in [
@@ -124,12 +128,24 @@ impl Group {
         }
     }
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Entry {
     pub group: Group,
     pub status: char,
     pub path: PathBuf,
     pub old: Option<PathBuf>,
+    // Include both object IDs and modes in equality. A row can stay "MM"
+    // across unrelated versions of either the staged or committed file.
+    record: Option<Record>,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Record {
+    xy: [u8; 2],
+    head_mode: String,
+    staged_mode: String,
+    work_mode: String,
+    head_object: String,
+    staged_object: String,
 }
 impl Entry {
     pub fn title(&self) -> String {
@@ -145,6 +161,7 @@ pub(super) struct Snapshot {
     pub root: PathBuf,
     pub branch: String,
     pub entries: Vec<Entry>,
+    pub head: String,
 }
 
 pub(super) fn label(path: &Path) -> String {
@@ -180,9 +197,14 @@ fn path(raw: &[u8]) -> Result<PathBuf> {
 }
 fn parse(root: PathBuf, bytes: &[u8]) -> Result<Snapshot> {
     let mut branch = String::new();
+    let mut head = String::new();
     let mut entries = Vec::new();
     let mut records = bytes.split(|&v| v == 0);
     while let Some(record) = records.next() {
+        if let Some(oid) = record.strip_prefix(b"# branch.oid ") {
+            head = String::from_utf8_lossy(oid).into_owned();
+            continue;
+        }
         if let Some(name) = record.strip_prefix(b"# branch.head ") {
             branch = label(Path::new(OsStr::from_bytes(name)));
             continue;
@@ -216,6 +238,7 @@ fn parse(root: PathBuf, bytes: &[u8]) -> Result<Snapshot> {
                 status,
                 path: filename,
                 old: None,
+                record: None,
             });
         } else {
             let original = if kind == b'2' {
@@ -225,6 +248,15 @@ fn parse(root: PathBuf, bytes: &[u8]) -> Result<Snapshot> {
             };
             let [x, y] = fields[1] else {
                 return Err(FAILURE);
+            };
+            let field = |i: usize| String::from_utf8_lossy(fields[i]).into_owned();
+            let state = Record {
+                xy: [*x, *y],
+                head_mode: field(3),
+                staged_mode: field(4),
+                work_mode: field(5),
+                head_object: field(6),
+                staged_object: field(7),
             };
             for (group, status) in [(Group::Staged, *x as char), (Group::Worktree, *y as char)] {
                 if status == '.' {
@@ -240,6 +272,7 @@ fn parse(root: PathBuf, bytes: &[u8]) -> Result<Snapshot> {
                     status,
                     path: filename.clone(),
                     old,
+                    record: Some(state.clone()),
                 });
             }
         }
@@ -251,6 +284,7 @@ fn parse(root: PathBuf, bytes: &[u8]) -> Result<Snapshot> {
     Ok(Snapshot {
         root,
         branch,
+        head,
         entries,
     })
 }

@@ -288,6 +288,12 @@ def exercise(app, screen, home):
             assert size.width <= 850 and size.height <= 565
             if command == "mcp":
                 assert expect("mcpServerStatus/list", 2)["cursor"] == "page-two"
+            elif command == "resources":
+                assert expect("mcpServerStatus/list", 4)["cursor"] == "page-two"
+                assert not seen("mcpServer/resource/read")
+            elif command == "usage":
+                # Local profiles can see their limits without an account RPC.
+                assert not seen("account/usage/read")
             elif command == "apps":
                 assert expect("app/read", 1)["appIds"] == ["paper-demo"]
             elif command == "terminals":
@@ -360,7 +366,9 @@ def exercise(app, screen, home):
         dict(type="mention", name="src/print.rs", path=str(home / "src/print.rs")),
     ]
     assert dialog("status", "Codex status") > empty_height  # expanded token table
+    dialog("usage", "Codex usage")
     dialog("mcp", "Codex tools")
+    dialog("resources", "Codex tools")
     dialog("apps", "Codex tools")
     dialog("plugins", "Codex tools")
     dialog("sections", "Codex sections")

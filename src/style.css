@@ -206,3 +206,14 @@ button.task-entry.unread-task {background:#382617; border-left-color:#ffa35d;}
 button.task-entry.unread-task:hover,button.task-entry.unread-task:focus-visible {background:#57371e;}
 button.task-interrupt {border:1px solid #754632; color:#ff9281;}
 button.task-interrupt:hover,button.task-interrupt:focus-visible {background:#57371e;}
+button.usage-tab {padding:4px 14px; border:1px solid #216c41;}
+button.usage-tab.current {background:#86ee76; color:#031c10; font-weight:700;}
+.stats-cell,.stats-limits {background:#092c1a; border-left:3px solid #216c41; padding:7px 10px;}
+.stats-limits {border-left-color:#86ee76;}
+.stats-number {font-size:16px; font-weight:700;}
+.selected-day {color:#ffb36b; font-weight:700;}
+button.day-bucket {background:#031c10; padding:2px; border:1px solid transparent;}
+button.day-bucket:hover {background:#155835;}
+.usage-chart {background:#031c10; padding:0 3px 4px;}
+button.usage-page:disabled {color:#77977e;}
+button.day-bucket:focus-visible {border-color:#ffb36b;}

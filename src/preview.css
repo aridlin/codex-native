@@ -63,3 +63,14 @@
 .preview .pdf button.text-button:hover, .preview .pdf button.text-button:focus-visible { border-color:#f4f1d9; }
 .transcript button.preview-image { padding:0; min-height:0; min-width:0; }
 .transcript button.preview-image:hover, .transcript button.preview-image:focus-visible { outline:2px solid #86ee76; outline-offset:-2px; }
+.canvas-switcher > button { border-left:2px solid #86ee76; background:#103922; padding:2px 6px; }
+.canvas-switcher > button:hover,.canvas-switcher > button:checked { background:#155835; }
+.canvas-switcher > button label,.canvas-list .canvas-add label { color:#86ee76; font-size:13px; font-weight:700; }
+.canvas-switcher.changed > button { border-left-color:#ffb36b; }
+.canvas-switcher.changed > button label,.canvas-list .canvas-dirty { color:#ffb36b; font-size:12px; font-weight:700; }
+.canvas-list { min-width:304px; background:#031c10; padding:7px; }
+.canvas-list .canvas-row { background:#092c1a; border-left:3px solid #216c41; }
+.canvas-list .canvas-row.current { border-left-color:#86ee76; background:#103922; }
+.canvas-list .canvas-row:hover,.canvas-list .canvas-row:focus-visible { background:#155835; }
+.canvas-list .canvas-add { border:1px solid #216c41; }
+.canvas-list .canvas-add:disabled label { color:#799d82; }

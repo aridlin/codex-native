@@ -129,6 +129,10 @@ impl Client {
                 "account/rateLimits/read",
                 json!({"excludeResetCreditDetails":true}),
             );
+            let (id, tx) = (self.serial, self.active.tx.clone());
+            glib::timeout_add_local_once(Duration::from_secs(15), move || {
+                emit(&tx, Event::UsageTimeout(id))
+            });
         }
     }
     pub fn desktop_read(&mut self) {

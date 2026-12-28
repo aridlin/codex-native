@@ -3,6 +3,7 @@
 mod catalog;
 mod dialog;
 mod plugins;
+mod resources;
 use crate::{Client, Event, Phase, Request as Rpc, emit};
 use catalog::Group;
 use gtk::prelude::*;
@@ -11,6 +12,7 @@ use serde_json::{Value, json};
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
     Mcp,
+    Resources,
     Apps,
     Plugins,
 }
@@ -22,6 +24,8 @@ pub enum Action {
     Filter(u64),
     Close(u64),
     Select(u64, usize),
+    Read(u64, usize, usize),
+    Dismiss(u64),
     Page(u64, usize, usize),
     Insert(u64, usize, Option<usize>),
 }
@@ -31,6 +35,7 @@ pub struct Request {
 }
 enum Query {
     Mcp,
+    Read,
     Installed,
     Details(usize),
     Plugins,
@@ -39,13 +44,14 @@ enum Query {
 impl Kind {
     fn query(self) -> Query {
         match self {
-            Self::Mcp => Query::Mcp,
+            Self::Mcp | Self::Resources => Query::Mcp,
             Self::Apps => Query::Installed,
             Self::Plugins => Query::Plugins,
         }
     }
 }
 struct Session {
+    preview: Option<resources::Preview>,
     dialog: dialog::Dialog,
     kind: Kind,
     thread: Option<String>,
@@ -77,6 +83,7 @@ impl Client {
         }
         let dialog = dialog::Dialog::new(self, self.serial + 1, kind);
         self.active.tools.0 = Some(Session {
+            preview: None,
             dialog,
             kind,
             thread: self.active.id.clone().filter(|_| self.active.attached),
@@ -109,8 +116,13 @@ impl Client {
                     "skills/list"
                 }
             }
+            Query::Read => return, // Reads use the exact catalog entry chosen below.
             Query::Mcp => {
-                args["detail"] = json!("toolsAndAuthOnly");
+                args["detail"] = json!(if s.kind == Kind::Resources {
+                    "full"
+                } else {
+                    "toolsAndAuthOnly"
+                });
                 args["limit"] = json!(40);
                 if let Some(c) = s.seen.last() {
                     args["cursor"] = json!(c)
@@ -139,15 +151,20 @@ impl Client {
         let Some(s) = self.active.tools.0.as_mut() else {
             return;
         };
-        if s.serial != req.serial
-            || !s.dialog.window.is_visible()
-            || s.epoch != self.tasks.navigation
-            || !self.foreground
-        {
+        if !s.dialog.window.is_visible() || s.epoch != self.tasks.navigation || !self.foreground {
             return;
         }
         let result = &v["result"];
         match req.query {
+            Query::Read => {
+                if let Some(preview) = &s.preview
+                    && preview.serial == req.serial
+                {
+                    preview.complete(result);
+                }
+                return;
+            }
+            _ if s.serial != req.serial => return,
             Query::Plugins => {
                 s.partial = plugins::installed(&mut s.groups, result);
                 return self.tools_query(Query::Skills);
@@ -160,19 +177,27 @@ impl Client {
                 s.partial |= plugins::skills(&mut s.groups, result, &s.root);
             }
             Query::Mcp | Query::Installed => {
-                let field = if s.kind == Kind::Mcp { "data" } else { "apps" };
+                let field = if s.kind == Kind::Apps { "apps" } else { "data" };
                 if let Some(rows) = result[field].as_array() {
                     let free = 1024usize.saturating_sub(s.groups.len());
                     s.partial |= rows.len() > free;
-                    s.groups.extend(
-                        rows.iter()
-                            .take(free)
-                            .filter_map(|row| Group::parse(s.kind, row)),
-                    );
+                    if s.kind == Kind::Resources {
+                        s.partial |= resources::append(
+                            &mut s.groups,
+                            &rows[..free.min(rows.len())],
+                            s.thread.is_some(),
+                        );
+                    } else {
+                        s.groups.extend(
+                            rows.iter()
+                                .take(free)
+                                .filter_map(|row| Group::parse(s.kind, row)),
+                        );
+                    }
                     if s.kind == Kind::Apps && !s.groups.is_empty() {
                         return self.tools_query(Query::Details(0));
                     }
-                    if s.kind == Kind::Mcp
+                    if matches!(s.kind, Kind::Mcp | Kind::Resources)
                         && let Some(cursor) =
                             result["nextCursor"].as_str().filter(|s| !s.is_empty())
                     {
@@ -216,6 +241,9 @@ impl Client {
                 }
             }
         }
+        if s.kind == Kind::Resources {
+            resources::finish(&mut s.groups);
+        }
         s.groups
             .sort_by_cached_key(|g| (!g.enabled, g.name.to_lowercase()));
         s.loaded = true;
@@ -237,7 +265,11 @@ impl Client {
                 return;
             }
             Action::Filter(id) | Action::Load(id, _) => id,
-            Action::Insert(_, _, _) | Action::Page(..) | Action::Select(_, _) => 0,
+            Action::Insert(..)
+            | Action::Page(..)
+            | Action::Select(..)
+            | Action::Read(..)
+            | Action::Dismiss(_) => 0,
         };
         let Some(s) = self.active.tools.0.as_mut() else {
             return;
@@ -254,7 +286,50 @@ impl Client {
             return;
         }
         match a {
+            Action::Dismiss(serial) => {
+                if s.preview.as_ref().is_some_and(|p| p.serial == serial) {
+                    s.preview = None;
+                }
+            }
+            Action::Read(serial, i, j)
+                if s.loaded
+                    && s.serial == serial
+                    && s.kind == Kind::Resources
+                    && s.preview.is_none() =>
+            {
+                let Some(group) = s.groups.get(i) else {
+                    return;
+                };
+                if self.active.id.as_ref().filter(|_| self.active.attached) != s.thread.as_ref() {
+                    s.dialog
+                        .message("The thread connection changed. Reopen Resources.");
+                    return;
+                }
+                let Some((entry, resource, params)) =
+                    resources::selection(group, j, s.thread.as_deref())
+                else {
+                    return;
+                };
+                let serial = self.serial + 1;
+                s.preview = Some(resources::Preview::open(
+                    &s.dialog.window,
+                    &self.active.tx,
+                    serial,
+                    group,
+                    entry,
+                    resource,
+                ));
+                self.request(
+                    Rpc::Tools(Request {
+                        serial,
+                        query: Query::Read,
+                    }),
+                    "mcpServer/resource/read",
+                    params,
+                );
+            }
             Action::Load(_, kind) => {
+                s.preview = None;
                 s.kind = kind;
                 s.loaded = false;
                 s.partial = false;
@@ -268,7 +343,9 @@ impl Client {
             Action::Page(serial, i, start) if s.loaded && s.serial == serial => {
                 s.render(Some(i), start)
             }
-            Action::Insert(serial, i, tool) if s.loaded && s.serial == serial => {
+            Action::Insert(serial, i, tool)
+                if s.loaded && s.serial == serial && s.kind != Kind::Resources =>
+            {
                 let Some(g) = s.groups.get(i) else { return };
                 if !matches!(self.active.phase, Phase::Idle | Phase::Running)
                     || !self.ui.prompt.is_editable()

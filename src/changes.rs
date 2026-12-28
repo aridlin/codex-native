@@ -1,5 +1,6 @@
 //! Current repository state, distinct from edits recorded in the chat.
 mod git;
+use git::index::Edit;
 
 use crate::{Client, Event, emit, icons, press, ui};
 use gtk::{
@@ -67,7 +68,12 @@ impl Client {
         branch.add_css_class("title");
         let refresh = key("REFRESH", press::Style::Key);
         refresh.set_tooltip_text(Some("Refresh worktree  ·  F5"));
+        let stage = gtk::Button::new();
+        let action = ui::label("STAGE", "action");
+        press::key(&stage, &action, press::Style::Key);
+        stage.set_sensitive(false);
         top.append(&branch);
+        top.append(&stage);
         top.append(&refresh);
         body.append(&top);
 
@@ -136,7 +142,7 @@ impl Client {
 
         let bottom = gtk::Box::new(H, 8);
         let close = key("CLOSE", press::Style::Key);
-        let status = ui::short("Read only");
+        let status = ui::short("");
         status.add_css_class("minor");
         let copy = icons::button("edit-copy-symbolic");
         copy.set_tooltip_text(Some("Copy repository-relative path"));
@@ -154,6 +160,8 @@ impl Client {
             folder,
             refresh,
             branch,
+            stage,
+            action,
             filter,
             store,
             count,
@@ -164,6 +172,15 @@ impl Client {
             listing: RefCell::default(),
             selected: RefCell::default(),
             epoch: Cell::default(),
+        });
+        let link = Rc::downgrade(&dialog);
+        let weak = window.downgrade();
+        dialog.stage.connect_clicked(move |_| {
+            if let Some(d) = link.upgrade()
+                && let Some(w) = weak.upgrade()
+            {
+                d.confirm(&w);
+            }
         });
         let link = Rc::downgrade(&dialog);
         dialog.refresh.connect_clicked(move |_| {
@@ -199,8 +216,8 @@ impl Client {
         let link = Rc::downgrade(&dialog);
         dialog.copy.connect_clicked(move |b| {
             if let Some(d) = link.upgrade()
-                && let Some((path, _)) = d.selected.borrow().as_ref()
-                && let Some(text) = path.to_str()
+                && let Some(s) = d.selected.borrow().as_ref()
+                && let Some(text) = s.path.to_str()
             {
                 b.clipboard().set_text(text);
                 d.status.set_text("Copied relative path");
@@ -212,10 +229,10 @@ impl Client {
         dialog.open.connect_clicked(move |_| {
             if let Some(d) = link.upgrade()
                 && let Some(w) = weak.upgrade()
-                && let Some((_, raw)) = d.selected.take()
+                && let Some(s) = d.selected.take()
             {
                 w.close();
-                emit(&tx, Event::Diff(raw));
+                emit(&tx, Event::Diff(s.raw));
             }
         });
         let weak = window.downgrade();
@@ -266,6 +283,8 @@ struct Dialog {
     folder: PathBuf,
     refresh: gtk::Button,
     branch: gtk::Label,
+    stage: gtk::Button,
+    action: gtk::Label,
     filter: gtk::SearchEntry,
     store: gio::ListStore,
     count: gtk::Label,
@@ -274,8 +293,13 @@ struct Dialog {
     copy: gtk::Button,
     open: gtk::Button,
     listing: RefCell<Option<git::Snapshot>>,
-    selected: RefCell<Option<(PathBuf, String)>>,
+    selected: RefCell<Option<Selection>>,
     epoch: Cell<u64>,
+}
+struct Selection {
+    path: PathBuf,
+    raw: String,
+    edit: Option<Edit>,
 }
 impl Dialog {
     fn next(&self) -> u64 {
@@ -285,12 +309,16 @@ impl Dialog {
     }
     fn clear(&self) {
         self.selected.take();
+        self.action.set_text("STAGE");
+        self.stage.set_sensitive(false);
+        self.stage.set_tooltip_text(None);
         self.open.set_sensitive(false);
         self.copy.set_sensitive(false);
         while let Some(w) = self.preview.first_child() {
             self.preview.remove(&w)
         }
-        self.status.set_text("Read only");
+        self.status.set_text("");
+        self.status.set_tooltip_text(None);
     }
     fn note(&self, msg: &str) {
         self.clear();
@@ -303,6 +331,9 @@ impl Dialog {
         self.preview.append(&label);
     }
     fn reload(self: &Rc<Self>) {
+        self.reload_with(None);
+    }
+    fn reload_with(self: &Rc<Self>, notice: Option<String>) {
         let n = self.next();
         self.listing.take();
         self.store.remove_all();
@@ -330,6 +361,10 @@ impl Dialog {
                     d.branch.set_tooltip_text(Some(&root));
                     d.listing.replace(Some(snapshot));
                     d.populate();
+                    if let Some(notice) = notice {
+                        d.status.set_text(&notice);
+                        d.status.set_tooltip_text(Some(&notice));
+                    }
                 }
                 Err(message) => {
                     d.branch.set_text("Unavailable");
@@ -373,7 +408,12 @@ impl Dialog {
             return;
         };
         let entry = value.borrow::<git::Entry>().clone();
-        let Some(root) = self.listing.borrow().as_ref().map(|s| s.root.clone()) else {
+        let Some((root, branch, head)) = self
+            .listing
+            .borrow()
+            .as_ref()
+            .map(|s| (s.root.clone(), s.branch.clone(), s.head.clone()))
+        else {
             return;
         };
         let n = self.next();
@@ -384,15 +424,17 @@ impl Dialog {
             if link.upgrade().is_none_or(|d| d.epoch.get() != n) {
                 return;
             }
-            let result =
-                gio::spawn_blocking(move || git::diff(&root, &entry).map(|pair| (entry, pair)))
-                    .await
-                    .unwrap_or(Err("Unable to prepare this diff."));
+            let result = gio::spawn_blocking(move || {
+                let edit = Edit::prepare(&root, &branch, &head, &entry);
+                git::diff(&root, &entry).map(|pair| (entry, pair, edit))
+            })
+            .await
+            .unwrap_or(Err("Unable to prepare this diff."));
             let Some(d) = link.upgrade().filter(|d| d.epoch.get() == n) else {
                 return;
             };
             match result {
-                Ok((entry, (raw, review))) => {
+                Ok((entry, (raw, review), edit)) => {
                     d.clear();
                     d.status.set_text(&format!(
                         "{}   ·   {}",
@@ -400,11 +442,141 @@ impl Dialog {
                         review.summary()
                     ));
                     d.copy.set_sensitive(entry.path.to_str().is_some());
-                    d.selected.replace(Some((entry.path, raw)));
+                    d.action.set_text(if entry.group == git::Group::Staged {
+                        "UNSTAGE"
+                    } else {
+                        "STAGE"
+                    });
+                    d.stage.set_sensitive(edit.is_ok());
+                    let tip = match &edit {
+                        Ok(edit) if edit.unstaging() => "Unstage the selected file…",
+                        Ok(_) => "Stage the selected file…",
+                        Err(msg) => {
+                            d.status.set_text(msg);
+                            d.status.set_tooltip_text(Some(msg));
+                            *msg
+                        }
+                    };
+                    d.stage.set_tooltip_text(Some(tip));
+                    d.selected.replace(Some(Selection {
+                        path: entry.path,
+                        raw,
+                        edit: edit.ok(),
+                    }));
                     d.open.set_sensitive(true);
                     d.preview.append(&review.widget());
                 }
                 Err(msg) => d.note(msg),
+            }
+        });
+    }
+
+    fn confirm(self: &Rc<Self>, parent: &gtk::Window) {
+        let selected = self.selected.borrow();
+        let Some(edit) = selected.as_ref().and_then(|s| s.edit.as_ref()) else {
+            return;
+        };
+        let window = gtk::Window::builder()
+            .transient_for(parent)
+            .destroy_with_parent(true)
+            .modal(true)
+            .default_width(480)
+            .title("Confirm Git change")
+            .build();
+        let body = gtk::Box::new(V, 14);
+        body.set_margin_start(22);
+        body.set_margin_end(22);
+        body.set_margin_top(16);
+        body.set_margin_bottom(28);
+        let caption = if edit.unstaging() { "UNSTAGE" } else { "STAGE" };
+        body.append(&ui::label(&format!("GIT   /   {caption} FILE?"), "section"));
+        let text = ui::label(&edit.detail(), "catalog-note");
+        text.set_wrap(true);
+        text.set_width_chars(1);
+        text.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        body.append(
+            &gtk::ScrolledWindow::builder()
+                .hscrollbar_policy(gtk::PolicyType::Never)
+                .propagate_natural_height(true)
+                .max_content_height(205)
+                .child(&text)
+                .build(),
+        );
+        let footer = gtk::Box::new(H, 8);
+        let cancel = key("CANCEL", press::Style::Key);
+        footer.append(&cancel);
+        footer.append(&ui::short(""));
+        let yes = key(caption, press::Style::Key);
+        footer.append(&yes);
+        body.append(&footer);
+        window.set_child(Some(&press::plate(&body, &body, press::Style::Paper)));
+        let weak = window.downgrade();
+        cancel.connect_clicked(move |_| {
+            if let Some(w) = weak.upgrade() {
+                w.close();
+            }
+        });
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = window.downgrade();
+        keys.connect_key_pressed(move |_, k, _, _| {
+            if k == gdk::Key::Escape
+                && let Some(w) = weak.upgrade()
+            {
+                w.close();
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        window.add_controller(keys);
+        let epoch = self.epoch.get();
+        let link = Rc::downgrade(self);
+        let weak = window.downgrade();
+        yes.connect_clicked(move |_| {
+            if let Some(w) = weak.upgrade()
+                && w.is_visible()
+            {
+                w.close();
+                if let Some(d) = link.upgrade().filter(|d| d.epoch.get() == epoch) {
+                    d.apply();
+                }
+            }
+        });
+        window.present();
+        cancel.grab_focus();
+    }
+    fn apply(self: &Rc<Self>) {
+        let Some(Selection {
+            path,
+            raw,
+            edit: Some(edit),
+        }) = self.selected.take()
+        else {
+            return;
+        };
+        let n = self.next();
+        self.listing.take();
+        self.store.remove_all();
+        self.refresh.set_sensitive(false);
+        self.filter.set_sensitive(false);
+        self.note("Checking the selected file and updating the staging area…");
+        self.count.set_text("");
+        let notice = format!("{}   ·   {}", edit.result_label(), git::label(&path));
+        let link = Rc::downgrade(self);
+        glib::MainContext::default().spawn_local(async move {
+            let result = gio::spawn_blocking(move || edit.apply(&raw))
+                .await
+                .unwrap_or(Err("Refresh to check the staging area."));
+            if let Some(d) = link.upgrade().filter(|d| d.epoch.get() == n) {
+                d.filter.set_sensitive(true);
+                match result {
+                    Ok(()) => d.reload_with(Some(notice)),
+                    Err(msg) => {
+                        d.refresh.set_sensitive(true);
+                        d.note(msg);
+                        d.status.set_text("Refresh to review changes");
+                    }
+                }
             }
         });
     }
