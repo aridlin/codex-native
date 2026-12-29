@@ -28,9 +28,24 @@ public final class Main extends Activity {
     private int page;
     private byte[] download;
     private Preview preview;
+    private Followups queue;
+    private TextView queueButton;
+    void closedQueue(Followups panel){
+        if(panel==queue){queue=null;openPending();}
+    }
+    void queueRequest(JSONObject request){
+        if(queue==null || !selected.equals(request.optString("page")))return;
+        if(awaiting){toast("Wait for the laptop to confirm delivery");return;}
+        command(request);
+    }
+    private void openQueue(){
+        if(!connected || busy || awaiting){toast("Waiting for the desktop");return;}
+        if(queue==null){queue=new Followups(this,ui);queue.start();}
+    }
     void closedPreview(Preview p){if(preview==p)preview=null;}
     @Override public void onDestroy(){
         if(preview!=null)preview.dismiss();
+        if(queue!=null)queue.close();
         super.onDestroy();
     }
     void saveFile(String name,byte[] bytes){
@@ -110,7 +125,15 @@ public final class Main extends Activity {
         }
         if(pair!=null)row.addView(ui.key("LINK",false,this::manage));
         ui.add(root,row);
-        status=ui.label("",12,GREEN);ui.add(root,status);
+        status=ui.label("",12,GREEN);
+        if(page==2){
+            LinearLayout task=ui.box(true);
+            status.setMaxLines(2);status.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            ui.fill(task,status);
+            queueButton=ui.key("QUEUE ›",false,this::openQueue);
+            queueButton.setVisibility(View.GONE);
+            task.addView(queueButton);ui.add(root,task);
+        }else ui.add(root,status);
         status(connected?"●  CONNECTED":"○  OFFLINE",connected);
         alertLink=ui.key("ALERT   /   OPEN OTHER CHAT   ›",false,this::followAlert);
         alertLink.setTextColor(ALERT);
@@ -382,7 +405,7 @@ public final class Main extends Activity {
     }
     private void openPending(){openPending(false);}
     private void openPending(boolean switchNow){
-        if(preview!=null || !connected || !started || busy || pendingChat.isEmpty() || drafts==null || !drafts.ready)return;
+        if(queue!=null || preview!=null || !connected || !started || busy || pendingChat.isEmpty() || drafts==null || !drafts.ready)return;
         String id=pendingChat;
         if(!id.equals(currentThread) && (awaiting || (!switchNow && hasDraft()))){
             alertLink.setVisibility(View.VISIBLE);
@@ -399,6 +422,11 @@ public final class Main extends Activity {
     }
     private void display(JSONObject req,JSONObject data) {
         if(data.optBoolean("unchanged"))return;
+        if("followups".equals(req.optString("op"))){
+            if(queue!=null)queue.reply(req,data);
+            else if(data.has("error"))toast(data.optString("error"));
+            return;
+        }
         if(data.has("error")){
             if(req.optString("op").equals("new") || req.optString("op").equals("open"))requestedDraft=null;
             if(req.has("ticket")){
@@ -406,6 +434,8 @@ public final class Main extends Activity {
                 deliveryNote(data.optString("error"),true);persistNow();
             }else if(!req.optString("op").equals("state"))toast(data.optString("error"));
             else if(page==2){
+                if(queue!=null)queue.changed(null);
+                queueButton.setVisibility(View.GONE);
                 status("CHAT CLOSED   /   GO BACK",false);
                 if(awaiting) deliveryNote("Check the laptop before retrying. Your text is still here.",true);
                 awaiting=false;submitted=null;unconfirmed=false;
@@ -493,7 +523,17 @@ public final class Main extends Activity {
                 requestedModel=null;
             }
         }
-        status("●  "+phase+(data.optBoolean("queued")?"  + QUEUED":"")+"   /   "+model,true);
+        JSONObject info=data.optJSONObject("queueInfo");
+        if(queue!=null)queue.changed(info);
+        queueButton.setVisibility(info==null?View.GONE:View.VISIBLE);
+        if(info!=null){
+            int count=info.optInt("count");
+            boolean paused=count>0 && !info.optBoolean("armed");
+            queueButton.setText((paused?"PAUSED ":"QUEUE ")+(count>0?count+" ":"")+"›");
+            queueButton.setTextColor(paused?ALERT:GREEN);
+            queueButton.setContentDescription("Manage queued messages, "+count);
+        }
+        status("●  "+phase+(info==null && data.optBoolean("queued")?"  + QUEUED":"")+"   /   "+model,true);
         JSONArray files=data.optJSONArray("files");
         java.util.Map<String,Runnable> previews=new java.util.HashMap<>();
         String pageId=selected;

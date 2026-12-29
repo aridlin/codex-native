@@ -33,6 +33,7 @@ pub struct Tasks {
     closed: Vec<tabbing::Closed>,
     // with_hidden temporarily parks the primary page outside pages.
     parked_connection: bool,
+    parked_queue_bytes: usize,
     pub refresh_chat_cache: bool,
     pub sync_chat_controls: bool,
     pub refresh_recent: bool,
@@ -133,11 +134,13 @@ impl Client {
         self.tasks.by_thread(id).is_some() || self.drafts.has(false, Some(id))
     }
     pub fn other_queue_bytes(&self) -> usize {
-        self.tasks
-            .pages
-            .values()
-            .map(|h| h.task.flow.bytes(None))
-            .sum()
+        self.tasks.parked_queue_bytes.saturating_add(
+            self.tasks
+                .pages
+                .values()
+                .map(|h| h.task.flow.bytes(None))
+                .sum(),
+        )
     }
     pub fn uses_reserve(&self) -> bool {
         self.active.budget.reserve.is_some()
@@ -342,6 +345,9 @@ impl Client {
         let parent = host.map(|w| std::mem::replace(&mut self.ui.window, w));
         let state = (self.foreground, self.popout, self.tasks.parked_connection);
         self.tasks.parked_connection |= self.web.started();
+        // The foreground page temporarily leaves both active and pages.
+        let parked = self.tasks.parked_queue_bytes;
+        self.tasks.parked_queue_bytes = parked.saturating_add(self.active.flow.bytes(None));
         self.foreground = false;
         self.popout = parent.is_some();
         std::mem::swap(&mut self.web, &mut slot.web);
@@ -355,6 +361,7 @@ impl Client {
             self.ui.window = window;
         }
         std::mem::swap(&mut self.web, &mut slot.web);
+        self.tasks.parked_queue_bytes = parked;
         self.tasks.pages.insert(key, slot);
     }
     pub fn check_other_budgets(&mut self) {

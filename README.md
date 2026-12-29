@@ -941,7 +941,7 @@ Only enable the tool for sites you trust. The browser checks labels and form typ
 
 ### Android companion
 
-[Download the Android APK](https://github.com/aridlin/codex-native/releases/download/v0.50.0/codex-native-android.apk) · [APK checksum](https://github.com/aridlin/codex-native/releases/download/v0.50.0/codex-native-android.apk.sha256) · [Relay setup and Android build](companion/README.md)
+[Download the Android APK](https://github.com/aridlin/codex-native/releases/download/v0.52.0/codex-native-android.apk) · [APK checksum](https://github.com/aridlin/codex-native/releases/download/v0.52.0/codex-native-android.apk.sha256) · [Relay setup and Android build](companion/README.md)
 
 The independent companion requires Android 10 or newer and a Linux computer configured for the private relay. The public download does not contain a relay host key. Open Codex Native on Linux, sign in through Codex, then choose **Remote → Android / Codex Native → Pair phone**. Scan the QR using a camera that supports app links or paste the invitation into the companion. Tap **Connect laptop**. Confirm **Match & pair** on Linux only if the six digits match. The invitation expires after five minutes. Treat the link and QR as private.
 
@@ -952,6 +952,18 @@ Choose **Model** in an idle chat to set the composer and new-chat defaults on th
 With both apps on v0.47.0 or later, the phone waits for Codex to confirm a send or steer. Queue confirms that the laptop added the item to its queue. You can keep typing while you wait. If delivery is uncertain, check the chat before retrying. You can edit the text and retry after confirmation if the original laptop draft and attachment are unchanged. The phone never resends automatically.
 
 The companion covers recent Codex conversations, new tasks, live replies, Plan, Steer, Queue, Stop, regular questions and approval decisions. The phone shows up to 80 recent message rows with a size cap. It can attach one file per message or save an available project file or image from the chat, up to 6 MiB each. Uploads stay in the laptop’s private `codex-native/phone-files` data folder so saved conversations can still reference them. Use the desktop for confidential fields, detailed tools, full history, larger files and ChatGPT plan conversations.
+
+#### Manage the laptop queue from Android
+
+With v0.52.0 or later on both devices, open an existing Codex chat and tap **Queue ›** beside the status. The phone shows the same follow-ups as Linux, six at a time. **Add** puts plain text in a paused queue. **Edit** keeps existing attachments. Move a message earlier or later, or remove it. Use the regular composer to queue a new attachment during a task.
+
+When idle, choose **Run only this** to send one message or **Start all** to process the list in order. During a task, **Pause queue** holds future messages without stopping the current task. **Resume** lets the queue continue after a successful turn. **Steer now** offers a queued message to the running task.
+
+If the queue or task changes on the laptop, tap **Reload** and check the new order. Close the laptop queue editor before making changes from the phone. For messages over 64 KiB the phone shows an excerpt. Use the desktop to edit or send those messages individually.
+
+| Paused follow-ups | Running task |
+| --- | --- |
+| ![Edit and reorder queued messages on Android](screenshots/android-queue.png) | ![Pause or steer a queued message during a task](screenshots/android-steer.png) |
 
 #### Preview files on Android
 

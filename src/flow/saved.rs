@@ -157,8 +157,14 @@ impl State {
                 Draft::plain(*serial, text.clone(), false)
             })
             .collect();
-        self.queues
-            .insert(thread.to_owned(), Queue { jobs, index: 0 });
+        self.queues.insert(
+            thread.to_owned(),
+            Queue {
+                jobs,
+                index: 0,
+                revision: 0,
+            },
+        );
         self.pause();
         Ok(())
     }

@@ -3,6 +3,7 @@
 //! Keep these jobs in this window. Start via the normal checked turn/start
 //! path or explicitly steer one job into the current local turn.
 mod manager;
+mod phone;
 mod resume;
 mod saved;
 pub mod server_queue;
@@ -330,11 +331,17 @@ impl QueuedSteer {
 }
 #[derive(Default)]
 struct Queue {
+    revision: u64,
     jobs: Vec<Draft>,
     index: usize,
 }
 impl Queue {
+    fn edit(&mut self, index: usize, text: String) {
+        self.jobs[index].text = text;
+        self.revision += 1;
+    }
     fn remove(&mut self, i: usize) -> Draft {
+        self.revision += 1;
         let draft = self.jobs.remove(i);
         if self.index > i || self.index == self.jobs.len() {
             self.index = self.index.saturating_sub(1);
@@ -346,6 +353,7 @@ impl Queue {
         if n < self.jobs.len() {
             if reorder {
                 self.jobs.swap(self.index, n);
+                self.revision += 1;
             }
             self.index = n;
         }
@@ -386,6 +394,7 @@ impl State {
             self.armed = Some(thread);
         }
         q.jobs.push(draft);
+        q.revision += 1;
         q.index = q.jobs.len() - 1;
     }
     pub fn queued(&self, id: &str) -> bool {
@@ -731,7 +740,7 @@ impl Client {
                 } else if (!text.trim().is_empty() || !draft.labels.is_empty())
                     && let Some(q) = self.active.flow.queues.get_mut(&id)
                 {
-                    q.jobs[i].text = text;
+                    q.edit(i, text);
                 }
             }
             return;
@@ -1186,6 +1195,7 @@ mod tests {
     #[test]
     fn move_browse_and_remove_keep_selection_in_bounds() {
         let mut q = Queue {
+            revision: 0,
             jobs: vec![draft(1), draft(2), draft(3)],
             index: 0,
         };
@@ -1222,6 +1232,7 @@ mod tests {
         s.queues.insert(
             "a".into(),
             Queue {
+                revision: 0,
                 jobs: vec![draft(1), draft(2), draft(3)],
                 index: 1,
             },
