@@ -60,7 +60,7 @@ The test also checks orange unread markers through the outgoing read receipts. D
 
 ## Chat tabs
 
-`tabs.py` opens three drafts with Ctrl+T and cycles through them with Ctrl+Tab and Ctrl+Shift+Tab. It uses Ctrl+Shift+W to pop out the third draft, edits it in the new window and docks it with the same shortcut. The test reads the selected text through the private X11 clipboard and verifies that all three drafts survive on a single backend connection without starting or resuming any chats. It checks Ctrl+1, Ctrl+2, an out-of-range tab number and Ctrl+9. Closing immediately after a detached edit must save three drafts with private permissions and ignore a fourth with only spaces.
+`tabs.py` opens three drafts with Ctrl+T, tiles the window from 1120 × 700 to 620 × 460 in one step and checks the actual window size, minimum size hints and selected draft. It cycles through the drafts with Ctrl+Tab and Ctrl+Shift+Tab. It uses Ctrl+Shift+W to pop out the third draft, edits it in the new window and docks it with the same shortcut. The test reads the selected text through the private X11 clipboard and verifies that all three drafts survive on a single backend connection without starting or resuming any chats. It checks Ctrl+1, Ctrl+2, an out-of-range tab number and Ctrl+9. Closing immediately after a detached edit must save three drafts with private permissions and ignore a fourth with only spaces.
 
 ## Native chat transport
 

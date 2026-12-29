@@ -266,6 +266,9 @@ fn key(name: &str, style: Style, tx: &Sender, action: fn() -> Action) -> gtk::Bu
 pub struct Remote {
     pub phone: crate::companion::Phone,
     pub button: gtk::Button,
+    marker: gtk::Label,
+    caption: gtk::Label,
+    handset: gtk::DrawingArea,
     tx: Sender,
     window: gtk::Window,
     name: gtk::Label,
@@ -302,7 +305,17 @@ pub struct Remote {
 
 impl Remote {
     pub fn new(parent: &gtk::ApplicationWindow, tx: &Sender) -> Self {
-        let button = gtk::Button::with_label("○ REMOTE");
+        let button = gtk::Button::new();
+        button.update_property(&[gtk::accessible::Property::Label("Remote")]);
+        let marker = label("○", "section");
+        let caption = label("REMOTE", "section");
+        let handset = crate::icons::icon("phone");
+        handset.set_visible(false);
+        let title = gtk::Box::new(Horizontal, 7);
+        title.append(&marker);
+        title.append(&caption);
+        title.append(&handset);
+        button.set_child(Some(&title));
         button.add_css_class("section");
         let sender = tx.clone();
         button.connect_clicked(move |_| emit(&sender, Event::Remote(Action::Open)));
@@ -428,6 +441,9 @@ impl Remote {
         let remote = Self {
             phone,
             button,
+            marker,
+            caption,
+            handset,
             window,
             tx: tx.clone(),
             connection,
@@ -465,6 +481,16 @@ impl Remote {
         remote
     }
 
+    pub fn compact_button(&self) -> impl Fn(bool) + Clone + use<> {
+        let (caption, handset) = (self.caption.downgrade(), self.handset.downgrade());
+        move |compact| {
+            if let (Some(caption), Some(handset)) = (caption.upgrade(), handset.upgrade()) {
+                caption.set_visible(!compact);
+                handset.set_visible(compact);
+            }
+        }
+    }
+
     fn on(&self) -> bool {
         self.restarting
             || self.pending.unwrap_or(
@@ -494,7 +520,7 @@ impl Remote {
         } else {
             self.host.text()
         };
-        self.button.set_label(&format!("{mark} REMOTE"));
+        self.marker.set_text(mark);
         self.button
             .set_tooltip_text(Some(&format!("Phone access · {description}")));
         self.connection.set_text(if self.pending.is_some() {

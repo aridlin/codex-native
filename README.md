@@ -103,13 +103,19 @@ Click the green project strip before sending to work in a particular folder. Use
 | Save a copy from Canvas | Ctrl S |
 | Interrupt the current turn | Stop |
 
-The sidebar folds away below 980 pixels. In an open chat up to 820 pixels tall, the folder menu in the title bar holds project, sandbox, review, model and reasoning controls. The message field shares a row with its actions. The app remembers your model, the reasoning level for each model, and review choice. New chats keep browser access off and start in Read only. Only your messages use bubbles. Select the command count to inspect the individual steps. **Ctrl F** searches loaded messages, code and collapsed commands. Load older turns to include them. Empty Backspace is ignored and the GTK error bell is disabled for this process.
+The sidebar folds away below 980 pixels. In an open chat up to 820 pixels tall or under 740 pixels wide, the folder menu in the title bar holds project, sandbox, review, model and reasoning controls. The message field shares a row with its actions. The app remembers your model, the reasoning level for each model, and review choice. New chats keep browser access off and start in Read only. Only your messages use bubbles. Select the command count to inspect the individual steps. **Ctrl F** searches loaded messages, code and collapsed commands. Load older turns to include them. Empty Backspace is ignored and the GTK error bell is disabled for this process.
+
+Below 820 pixels wide, open the file tree menu next to the flag for Canvas, file previews, the chat folder and files from messages. **Browse folder** appears when the chat has a working folder. Below 740 pixels, the phone icon opens Remote. Its status mark stays visible.
+
+![The compact file menu in a 620 × 460 tiled window](screenshots/tiled-files.png)
 
 During a local task, **Model & Reasoning** in the compact menu opens the turn picker when available. Change **Read only** or **Workspace write** and review settings between tasks in the same conversation. Pause an active goal first. Choose a specific model to see supported reasoning levels.
 
 The view follows streaming replies and late-loading media until you scroll up. Long multiline replies render in smaller selectable pieces while streaming. Full formatting returns on completion. While you read, it keeps the visible message in place as older pages or images load. [**NEW ↓**](screenshots/new-reply.png) means more reply or plan text arrived. Click it or scroll to the bottom to resume following.
 
 ![Chat view on an 850-pixel-wide laptop window](screenshots/laptop.png)
+
+![Steer, Queue and Stop during a task at 620 × 460](screenshots/tiled-task.png)
 
 The [message field](screenshots/wrapped-draft.png) grows as you type or paste, including when a line wraps. For longer prompts, click the diagonal arrows in the message field or press **Ctrl Shift Enter**. The editor takes over the conversation area. The counter shows lines and characters. **Enter** adds a line. Click **Send** when ready, or use **Done** or **Esc** to return with the same draft, attachments and undo history. While Codex is working, you can still steer, queue, answer questions and review requests. If the task finishes while the transcript is covered, the chat stays orange until you see the result.
 

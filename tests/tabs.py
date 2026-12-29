@@ -104,6 +104,17 @@ def exercise(app, screen, home, _mock):
             key(char)
         draft(word)
 
+    # A compositor can tile the window in a single step. The previous
+    # sidebar and titlebar must not push the window back to their minimum.
+    for width, height in [(1120, 700), (620, 460), (850, 565)]:
+        main.configure(width=width, height=height)
+        screen.sync()
+        wait(lambda: main.get_geometry().width == width, "window resize")
+        draft("pond")
+        geom = main.get_geometry()
+        assert (geom.width, geom.height) == (width, height), (geom.width, geom.height)
+        assert main.get_wm_normal_hints().min_width <= 620
+
     # Three tabs distinguish forward and reverse, including wraparound.
     for mods, expected in [(ctrl, "meadow"), (both, "pond"), (both, "garden"), (ctrl, "pond")]:
         key("Tab", mods)

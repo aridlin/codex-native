@@ -8,6 +8,7 @@ use gtk::{
 use std::{cell::Cell, path::PathBuf, rc::Rc};
 
 mod draft;
+mod responsive;
 
 type Layout = Rc<dyn Fn(i32, i32)>;
 
@@ -308,21 +309,23 @@ impl Ui {
         let blank = icon("document-new-symbolic", "Open Canvas  ·  Ctrl+Shift+C");
         let p = preview.clone();
         blank.connect_clicked(move |_| p.reopen());
-        header.append(&blank);
         let open = icon("document-open-symbolic", "Preview a file  ·  Ctrl+P");
         on(&open, tx, || Event::ChoosePreview);
-        header.append(&open);
         let explore = icon("workspace-tree", "Browse chat files  ·  Ctrl+Shift+E");
         on(&explore, tx, || Event::Explore);
         explore.set_visible(false);
-        header.append(&explore);
+        let file_tools = responsive::files(&header, [&blank, &open, &explore], tx);
         header.append(&workspaces.button);
         header.append(&sign_in.button);
         header.append(&remote.button);
         let controls = gtk::WindowControls::new(gtk::PackType::End);
         header.append(&controls);
         let handle = gtk::WindowHandle::new();
-        handle.set_child(Some(&plate(&header, &header, Style::Header)));
+        handle.set_child(Some(&responsive::pane(&plate(
+            &header,
+            &header,
+            Style::Header,
+        ))));
         window.set_titlebar(Some(&handle));
         let body = gtk::Box::new(V, 0);
         let tabs = crate::tabs::Bar::new(tx);
@@ -488,7 +491,7 @@ impl Ui {
         let column = gtk::Box::new(V, 0);
         column.append(&notices);
         column.append(&main);
-        root.set_child(Some(&column));
+        root.set_child(Some(&responsive::column(&column, &main)));
         main.bind_property("margin-start", &notices, "margin-start")
             .sync_create()
             .build();
@@ -597,13 +600,18 @@ impl Ui {
         let top = header.downgrade();
         let wordmark = brand.downgrade();
         let goal_caption = goal_label.downgrade();
+        let compact_remote = remote.compact_button();
         window.connect_realize(move |w| {
             let current = current.clone();
             let top = top.clone();
             let wordmark = wordmark.clone();
             let goal_caption = goal_caption.clone();
+            let files = file_tools.clone();
+            let remote = compact_remote.clone();
             if let Some(surface) = w.surface() {
                 surface.connect_layout(move |_, width, height| {
+                    files(width);
+                    remote(width < 740);
                     if let Some(wordmark) = wordmark.upgrade() {
                         wordmark.set_visible(width >= 950);
                     }
@@ -1220,6 +1228,8 @@ impl Page {
         let placeholder = label("Ask Codex anything", "placeholder");
         placeholder.set_can_target(false);
         placeholder.set_margin_start(6);
+        placeholder.set_margin_end(38);
+        placeholder.set_ellipsize(gtk::pango::EllipsizeMode::End);
         placeholder.set_margin_top(4);
         placeholder.set_valign(gtk::Align::Start);
         overlay.add_overlay(&placeholder);
@@ -1470,8 +1480,17 @@ impl Page {
                 let editing = header
                     .upgrade()
                     .is_some_and(|b| b.property::<bool>("visible"));
+                let tight = win
+                    .surface()
+                    .is_some_and(|s| s.width() > 0 && s.width() < 740);
+                if tight {
+                    col.add_css_class("split-chat");
+                } else {
+                    col.remove_css_class("split-chat");
+                }
                 let slim = h > 0
-                    && (h <= 820 && (editing || panel.property::<bool>("visible")) || h < 520);
+                    && ((h <= 820 || tight) && (editing || panel.property::<bool>("visible"))
+                        || h < 520);
                 if compact.get() != slim {
                     close_field_popups(meta.upcast_ref());
                     close_field_popups(selectors.upcast_ref());

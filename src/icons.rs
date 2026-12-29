@@ -155,6 +155,16 @@ fn draw(c: &Context, name: &str) {
             c.set_line_width(1.9);
             path(&[(-2.5, -5.), (2.5, 0.), (-2.5, 5.)]);
         }
+        "phone" => {
+            c.move_to(5., 1.5);
+            c.line_to(11., 1.5);
+            c.arc(11., 3., 1.5, -PI / 2., 0.);
+            c.arc(11., 13., 1.5, 0., PI / 2.);
+            c.arc(5., 13., 1.5, PI / 2., PI);
+            c.arc(5., 3., 1.5, PI, PI * 1.5);
+            c.close_path();
+            line(7., 12., 9., 12.);
+        }
         "expand-draft" => {
             path(&[(8.5, 2.), (14., 2.), (14., 7.5)]);
             line(14., 2., 9., 7.);
@@ -301,6 +311,7 @@ mod tests {
                 "globe",
                 "mail-attachment-symbolic",
                 "expand-draft",
+                "phone",
                 "preferences-system-symbolic",
             ] {
                 let p = render(id, scale);
