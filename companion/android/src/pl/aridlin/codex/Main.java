@@ -29,7 +29,45 @@ public final class Main extends Activity {
     private byte[] download;
     private Preview preview;
     private Followups queue;
-    private TextView queueButton;
+    private TextView queueButton,limitButton;
+    private JSONObject budget;
+    private JSONArray allowance;
+    private Limits limits;
+    private void openLimits(){
+        if(!connected || busy || awaiting){toast("Waiting for the desktop");return;}
+        if(page==1){
+            StringBuilder details=new StringBuilder();
+            for(int i=0;allowance!=null && i<allowance.length();i++){
+                if(i>0)details.append("\n");
+                details.append(allowance.optJSONObject(i).optString("detail"));
+            }
+            new AlertDialog.Builder(this).setTitle("Account allowance").setMessage(details+"\n\nOpen a chat to set its limits.")
+                    .setPositiveButton("Close",null).show();
+        }else if(page==2 && limits==null && budget!=null)limits=new Limits(this,ui,budget);
+    }
+    void closeLimits(Limits panel){
+        if(panel==limits){limits=null;openPending();}
+    }
+    void applyLimits(Limits panel,JSONObject req){
+        if(panel==limits && selected.equals(req.optString("page")))command(req);
+    }
+    private void showLimits(JSONObject state,JSONArray windows){
+        budget=state;allowance=windows;
+        if(limits!=null)limits.changed(state);
+        boolean home=page==1;
+        if(home?(windows==null || windows.length()==0):budget==null){
+            limitButton.setVisibility(View.GONE);return;
+        }
+        limitButton.setVisibility(View.VISIBLE);
+        JSONObject reserve=home?null:state.optJSONObject("reserve");
+        JSONObject w=Limits.reading(windows,reserve);
+        boolean blocked=!home && state.optBoolean("blocked");
+        String label=w==null?"LIMITS":w.optInt("left")+"%";
+        limitButton.setText(blocked?"LIMIT":label+(home?" LEFT":" ›"));
+        limitButton.setTextColor(blocked?ALERT:GREEN);
+        limitButton.setContentDescription((home?"Account allowance":"Chat budget")+
+            (blocked?", limit reached":"")+(w==null?"":", "+w.optString("detail")));
+    }
     void closedQueue(Followups panel){
         if(panel==queue){queue=null;openPending();}
     }
@@ -46,6 +84,7 @@ public final class Main extends Activity {
     @Override public void onDestroy(){
         if(preview!=null)preview.dismiss();
         if(queue!=null)queue.close();
+        if(limits!=null)limits.close();
         super.onDestroy();
     }
     void saveFile(String name,byte[] bytes){
@@ -126,10 +165,16 @@ public final class Main extends Activity {
         if(pair!=null)row.addView(ui.key("LINK",false,this::manage));
         ui.add(root,row);
         status=ui.label("",12,GREEN);
-        if(page==2){
+        budget=null;allowance=null;
+        if(page>0){
             LinearLayout task=ui.box(true);
             status.setMaxLines(2);status.setEllipsize(android.text.TextUtils.TruncateAt.END);
             ui.fill(task,status);
+            limitButton=ui.key("LIMITS",false,this::openLimits);
+            limitButton.setVisibility(View.GONE);
+            LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-2,-2);
+            lp.setMargins(ui.d(4),0,ui.d(4),0);
+            task.addView(limitButton,lp);
             queueButton=ui.key("QUEUE ›",false,this::openQueue);
             queueButton.setVisibility(View.GONE);
             task.addView(queueButton);ui.add(root,task);
@@ -405,7 +450,7 @@ public final class Main extends Activity {
     }
     private void openPending(){openPending(false);}
     private void openPending(boolean switchNow){
-        if(queue!=null || preview!=null || !connected || !started || busy || pendingChat.isEmpty() || drafts==null || !drafts.ready)return;
+        if(limits!=null || queue!=null || preview!=null || !connected || !started || busy || pendingChat.isEmpty() || drafts==null || !drafts.ready)return;
         String id=pendingChat;
         if(!id.equals(currentThread) && (awaiting || (!switchNow && hasDraft()))){
             alertLink.setVisibility(View.VISIBLE);
@@ -422,6 +467,16 @@ public final class Main extends Activity {
     }
     private void display(JSONObject req,JSONObject data) {
         if(data.optBoolean("unchanged"))return;
+        if("budget".equals(req.optString("op"))){
+            if(data.has("error")){toast(data.optString("error"));return;}
+            if(!data.has("budget")){toast("Budget change not confirmed. Check the laptop.");return;}
+            JSONObject next=data.optJSONObject("budget");
+            if(limits!=null && limits.matches(req))limits.close();
+            showLimits(next,next.optJSONArray("windows"));
+            toast(!data.optBoolean("saved")?"Applied until the desktop closes. Could not save.":
+                next.optBoolean("blocked")?"Chat limit reached":"Chat limits updated");
+            return;
+        }
         if("followups".equals(req.optString("op"))){
             if(queue!=null)queue.reply(req,data);
             else if(data.has("error"))toast(data.optString("error"));
@@ -435,6 +490,7 @@ public final class Main extends Activity {
             }else if(!req.optString("op").equals("state"))toast(data.optString("error"));
             else if(page==2){
                 if(queue!=null)queue.changed(null);
+                showLimits(null,null);
                 queueButton.setVisibility(View.GONE);
                 status("CHAT CLOSED   /   GO BACK",false);
                 if(awaiting) deliveryNote("Check the laptop before retrying. Your text is still here.",true);
@@ -486,6 +542,7 @@ public final class Main extends Activity {
         body.removeAllViews();
         if(page==1){
             getWindow().clearFlags(WindowManager.LayoutParams.FLAG_SECURE);
+            showLimits(null,data.optJSONArray("allowance"));
             recent=data.optJSONArray("chats");
             renderHome();
             scroll.post(()->scroll.scrollTo(0,offset));
@@ -523,6 +580,8 @@ public final class Main extends Activity {
                 requestedModel=null;
             }
         }
+        JSONObject caps=data.optJSONObject("budget");
+        showLimits(caps,caps==null?null:caps.optJSONArray("windows"));
         JSONObject info=data.optJSONObject("queueInfo");
         if(queue!=null)queue.changed(info);
         queueButton.setVisibility(info==null?View.GONE:View.VISIBLE);
@@ -727,6 +786,7 @@ public final class Main extends Activity {
     }
     private void submit(String op){
         if(!connected || busy || awaiting){toast("Waiting for the desktop");return;}
+        if(budget!=null && budget.optBoolean("blocked")){openLimits();return;}
         if(loadingFile || (!blob.isEmpty() && payload.isEmpty())){
             toast("Wait for the file or remove it first");return;
         }

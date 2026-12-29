@@ -941,7 +941,7 @@ Only enable the tool for sites you trust. The browser checks labels and form typ
 
 ### Android companion
 
-[Download the Android APK](https://github.com/aridlin/codex-native/releases/download/v0.52.0/codex-native-android.apk) · [APK checksum](https://github.com/aridlin/codex-native/releases/download/v0.52.0/codex-native-android.apk.sha256) · [Relay setup and Android build](companion/README.md)
+[Download the Android APK](https://github.com/aridlin/codex-native/releases/download/v0.53.0/codex-native-android.apk) · [APK checksum](https://github.com/aridlin/codex-native/releases/download/v0.53.0/codex-native-android.apk.sha256) · [Relay setup and Android build](companion/README.md)
 
 The independent companion requires Android 10 or newer and a Linux computer configured for the private relay. The public download does not contain a relay host key. Open Codex Native on Linux, sign in through Codex, then choose **Remote → Android / Codex Native → Pair phone**. Scan the QR using a camera that supports app links or paste the invitation into the companion. Tap **Connect laptop**. Confirm **Match & pair** on Linux only if the six digits match. The invitation expires after five minutes. Treat the link and QR as private.
 
@@ -952,6 +952,20 @@ Choose **Model** in an idle chat to set the composer and new-chat defaults on th
 With both apps on v0.47.0 or later, the phone waits for Codex to confirm a send or steer. Queue confirms that the laptop added the item to its queue. You can keep typing while you wait. If delivery is uncertain, check the chat before retrying. You can edit the text and retry after confirmation if the original laptop draft and attachment are unchanged. The phone never resends automatically.
 
 The companion covers recent Codex conversations, new tasks, live replies, Plan, Steer, Queue, Stop, regular questions and approval decisions. The phone shows up to 80 recent message rows with a size cap. It can attach one file per message or save an available project file or image from the chat, up to 6 MiB each. Uploads stay in the laptop’s private `codex-native/phone-files` data folder so saved conversations can still reference them. Use the desktop for confidential fields, detailed tools, full history, larger files and ChatGPT plan conversations.
+
+#### Set chat limits from Android
+
+With v0.53.0 or later on both devices, the chat list shows the remaining account allowance for the laptop’s preferred window. Tap the percentage to see all reported windows. Open a chat and tap its percentage beside **Queue** to set either or both limits.
+
+- Select a window. Drag the orange stopper to the percentage you want to keep. With 67% left, setting 57% leaves ten percentage points before this chat stops. **−1** and **+1** fine-tune the position. **Clear** removes the stopper.
+- Set an optional token cap for this chat. Changing an existing cap keeps the count. Clearing the field and applying resets the count.
+- Choose **Apply limits** and confirm. The laptop uses the stop behavior selected in **Settings → Chat budgets**. Reaching either limit blocks further turns. Lower the stopper, increase the cap or clear the relevant limit to continue.
+
+All chats share the account allowance. Another task can move the meter, and readings can arrive after a limit has been crossed. A missing reading keeps a saved stopper in force. If the task or usage changes while editing, tap **Reload** and review the current values before applying.
+
+| Weekly budget | Stopper reached |
+| --- | --- |
+| ![Android budget with ten percentage points available](screenshots/android-budget.png) | ![Android chat paused at the five-hour stopper](screenshots/android-stopper.png) |
 
 #### Manage the laptop queue from Android
 

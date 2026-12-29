@@ -120,7 +120,7 @@ impl Client {
                 chats.push(json!({"id":id,"name":inbox::full_name(r)}))
             }
         }
-        json!({"chats":chats})
+        json!({"chats":chats,"allowance":self.phone_allowance()})
     }
     pub(super) fn phone_request(&mut self, req: &Value) -> Result<Value> {
         let page = string(&req["page"]);
@@ -201,10 +201,11 @@ impl Client {
                     .and_then(|m| m["displayName"].as_str())
                     .unwrap_or("DEFAULT");
                 return Ok(
-                    json!({"thread":c.id,"picker":self.phone_picker(),"delivery":c.phone_delivery.state(),"name":self.ui.title.text().as_str(),"phase":phase,"model":model,"messages":c.log.phone_messages(),"files":c.log.phone_files(&req["seenImages"]),"queueInfo":self.phone_queue_info(),"queued":c.id.as_ref().is_some_and(|id|c.flow.queued(id)),"turn":c.turn.as_deref().unwrap_or(""),"review":c.reviews.phone_review(),"question":self.ui.questions.phone_question()}),
+                    json!({"budget":self.phone_budget(),"thread":c.id,"picker":self.phone_picker(),"delivery":c.phone_delivery.state(),"name":self.ui.title.text().as_str(),"phase":phase,"model":model,"messages":c.log.phone_messages(),"files":c.log.phone_files(&req["seenImages"]),"queueInfo":self.phone_queue_info(),"queued":c.id.as_ref().is_some_and(|id|c.flow.queued(id)),"turn":c.turn.as_deref().unwrap_or(""),"review":c.reviews.phone_review(),"question":self.ui.questions.phone_question()}),
                 );
             }
             "followups" => return self.phone_followups(req),
+            "budget" => return self.phone_set_budget(req),
             "download" => {
                 let (name, bytes) = c
                     .log

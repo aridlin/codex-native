@@ -1325,17 +1325,19 @@ impl Client {
             "Stopper reached · drag it lower or to the bottom to clear"
         }
     }
-    fn save_budget(&self) {
+    fn save_budget(&self) -> bool {
         if let Some(id) = &self.active.id
             && let Err(e) = self.active.budget.save(id)
         {
             self.ui
                 .message(&format!("Chat budget only applied in memory · {e}"), true);
+            return false;
         }
+        true
     }
-    fn limit(&mut self, limit: Option<u64>, reserve: Option<usage::Reserve>) {
+    fn limit(&mut self, limit: Option<u64>, reserve: Option<usage::Reserve>) -> bool {
         if self.active.budget.limit == limit && self.active.budget.reserve == reserve {
-            return;
+            return true;
         }
         let blocked = self.blocked();
         self.active.budget.set(limit);
@@ -1353,8 +1355,9 @@ impl Client {
                 );
             }
         }
-        self.save_budget();
+        let saved = self.save_budget();
         self.enforce();
+        saved
     }
     fn interrupt(&mut self) {
         if !self.active.incoming {
@@ -1584,7 +1587,9 @@ impl Client {
                 self.server.send(json!({"id":id,"result":result}));
                 self.ui.message("Working…", false);
             }
-            Event::Reserve(r) if !self.web.active => self.limit(self.active.budget.limit, r),
+            Event::Reserve(r) if !self.web.active => {
+                self.limit(self.active.budget.limit, r);
+            }
             Event::BudgetSettings(epoch, mode, reserve, limit, display) => {
                 self.settings = budget::Settings { mode, display };
                 if self.tasks.navigation != epoch {

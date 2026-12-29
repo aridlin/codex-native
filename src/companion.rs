@@ -1,5 +1,6 @@
 //! Independent of the official ChatGPT Remote preference. One Android phone per
 //! signed-in desktop account + workspace. No remote listener on the laptop.
+mod allowance;
 mod commands;
 mod delivery;
 pub(crate) use commands::Messages;

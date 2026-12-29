@@ -346,6 +346,7 @@ struct Budget {
 }
 
 struct Settings {
+    dialog: gtk::glib::WeakRef<gtk::Window>,
     current: RefCell<Result<Location, String>>,
     changed: RefCell<Option<OnChange>>,
     budget: Cell<Budget>,
@@ -378,6 +379,7 @@ impl Workspaces {
             gtk::STYLE_PROVIDER_PRIORITY_APPLICATION + 2,
         );
         let settings = Rc::new(Settings {
+            dialog: Default::default(),
             current: RefCell::new(Location::load()),
             changed: RefCell::new(None),
             tx: tx.clone(),
@@ -400,6 +402,12 @@ impl Workspaces {
             }
         });
         Self { button, settings }
+    }
+    pub fn editing_settings(&self) -> bool {
+        self.settings
+            .dialog
+            .upgrade()
+            .is_some_and(|w| w.is_visible())
     }
     // The open dialog keeps its own draft so token notifications cannot
     // reset an in-progress edit.
@@ -685,6 +693,7 @@ fn dialog(parent: &gtk::ApplicationWindow, state: Rc<Settings>) {
         .default_width(510)
         .resizable(false)
         .build();
+    state.dialog.set(Some(&win));
     let shell = gtk::Box::new(Vertical, 10);
     shell.set_margin_start(22);
     shell.set_margin_end(22);

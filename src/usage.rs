@@ -155,6 +155,12 @@ impl Meter {
             .and_then(|w| w.minutes)
             .unwrap_or(-(id as i64) - 1)
     }
+    pub fn ordered(self, mode: u32) -> impl Iterator<Item = (i64, Window)> {
+        let first = main_slot(self.values, self.pro, mode);
+        [first, 1 - first]
+            .into_iter()
+            .filter_map(move |i| Some((self.key(i), self.values[i]?)))
+    }
     pub fn right(&self, mode: u32) -> Option<(Window, i64)> {
         let id = main_slot(self.values, self.pro, mode);
         Some((self.values[id]?, self.key(id)))
@@ -231,6 +237,9 @@ impl Usage {
         parent.add_overlay(&self.account);
         parent.add_overlay(&self.slider.area);
         parent.add_overlay(&self.slider.tip);
+    }
+    pub fn dragging(&self) -> bool {
+        self.slider.drag.get().is_some()
     }
     pub fn meter(&self) -> Meter {
         self.meter.get()
