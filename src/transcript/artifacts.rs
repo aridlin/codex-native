@@ -59,6 +59,8 @@ impl Entry {
 #[derive(Default)]
 struct Index {
     items: BTreeMap<Key, Entry>,
+    posters: BTreeMap<Key, String>,
+    stamp: std::cell::OnceCell<String>,
     images: usize,
     sequence: u64,
     pages: u64,
@@ -73,7 +75,14 @@ impl Drop for Index {
     }
 }
 impl Index {
+    fn file_id(&self, key: Key) -> String {
+        let stamp = self
+            .stamp
+            .get_or_init(|| glib::uuid_string_random().to_string());
+        format!("{stamp}-{}-{}", key.0, key.1.0)
+    }
     fn insert(&mut self, key: Key, entry: Entry) {
+        self.posters.remove(&key);
         if let Source::Local(path) = &entry.source
             && let Some((&previous, _)) = self
                 .items
@@ -94,10 +103,13 @@ impl Index {
                 break;
             };
             self.images -= self.items.remove(&key).unwrap().bytes();
+            self.posters.remove(&key);
             self.limited = true;
         }
         if self.items.len() > MAX_FILES {
-            self.images -= self.items.pop_last().unwrap().1.bytes();
+            let (last, item) = self.items.pop_last().unwrap();
+            self.images -= item.bytes();
+            self.posters.remove(&last);
             self.limited = true;
         }
     }
@@ -127,6 +139,21 @@ impl Slot {
         match &entry.source {
             Source::Embedded(data) => Some(Event::PreviewImage(entry.name.clone(), data.clone())),
             Source::Local(_) => None,
+        }
+    }
+    pub fn poster(&self, encoded: String) {
+        if let Some(index) = self.index.upgrade() {
+            let mut index = index.borrow_mut();
+            if index
+                .items
+                .get(&self.key)
+                .is_some_and(|e| !e.mine && matches!(e.source, Source::Embedded(_)))
+            {
+                index.posters.insert(self.key, encoded);
+                if index.posters.len() > 8 {
+                    index.posters.pop_last();
+                }
+            }
         }
     }
     pub fn path(&self, path: &Path, caption: &str) {
@@ -200,8 +227,32 @@ impl Files {
             }
         }
     }
-    pub fn phone_files(&self, cwd: Option<&Path>) -> serde_json::Value {
-        serde_json::Value::Array(self.index.borrow().items.iter().filter(|(_,e)| Self::shareable(e,cwd)).take(40).map(|((page,Reverse(seq)),e)|serde_json::json!({"id":format!("{page}-{seq}"),"name":e.name})).collect())
+    pub fn phone_files(&self, cwd: Option<&Path>, seen: &serde_json::Value) -> serde_json::Value {
+        let index = self.index.borrow();
+        let mut posters = 0;
+        let entries = index
+            .items
+            .iter()
+            .filter(|(_, e)| Self::shareable(e, cwd))
+            .take(40)
+            .map(|(&key, e)| {
+                let id = index.file_id(key);
+                let mut row =
+                    serde_json::json!({"id":id,"name":e.name,"caption":e.caption,"user":e.mine});
+                if posters < 4
+                    && let Some(data) = index.posters.get(&key)
+                    && let Some(cache) = seen.as_array()
+                {
+                    posters += 1;
+                    row["inline"] = true.into();
+                    if !cache.iter().take(8).any(|s| s.as_str() == Some(&id)) {
+                        row["poster"] = data.as_str().into();
+                    }
+                }
+                row
+            })
+            .collect();
+        serde_json::Value::Array(entries)
     }
     pub fn phone_download(&self, cwd: Option<&Path>, id: &str) -> Option<(String, Vec<u8>)> {
         use std::io::Read;
@@ -210,7 +261,7 @@ impl Files {
         let (_, entry) = index
             .items
             .iter()
-            .find(|((page, Reverse(seq)), _)| id == format!("{page}-{seq}"))?;
+            .find(|(key, _)| id == index.file_id(**key))?;
         if !Self::shareable(entry, cwd) {
             return None;
         }
@@ -614,6 +665,58 @@ mod tests {
         let first = index.items.first_key_value().unwrap().1;
         assert!(first.matches("manual"));
         assert!(!first.mine);
+    }
+    #[test]
+    fn phone_file_ids_expire_with_the_index_and_do_not_disclose_paths() {
+        let files = Files::default();
+        files.slot(true).path(Path::new("/uploads/sample.txt"), "");
+        files
+            .slot(false)
+            .path(Path::new("/project/sample.txt"), "Result");
+        files
+            .slot(false)
+            .path(Path::new("/outside/hidden.jpg"), "Secret");
+        let list = files.phone_files(Some(Path::new("/project")), &serde_json::Value::Null);
+        assert_eq!(list.as_array().unwrap().len(), 2);
+        assert_eq!(list[0]["caption"], "Result");
+        assert_eq!(list[0]["user"], false);
+        assert_eq!(list[1]["user"], true);
+        assert_ne!(list[0]["id"], list[1]["id"]);
+        assert!(!list.to_string().contains('/'));
+        let img = Files::default();
+        img.slot(false).image(b"GIF89atest".to_vec());
+        assert!(
+            img.phone_download(None, list[1]["id"].as_str().unwrap())
+                .is_none()
+        );
+    }
+    #[test]
+    fn phone_posters_are_opt_in_bounded_and_cached() {
+        let files = Files::default();
+        for _ in 0..10 {
+            let s = files.slot(false);
+            s.image(b"GIF89atest".to_vec());
+            s.poster("jpeg".into());
+        }
+        let private = files.slot(true);
+        private.image(b"GIF89atest".to_vec());
+        private.poster("invalid".into());
+        assert_eq!(files.index.borrow().posters.len(), 8);
+        let base = files.phone_files(None, &serde_json::Value::Null);
+        assert!(!base.to_string().contains("poster"));
+        let first = files.phone_files(None, &serde_json::json!([]));
+        assert!(first[0]["poster"].is_null());
+        let shown: Vec<_> = first
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|v| v["poster"] == "jpeg")
+            .map(|v| v["id"].clone())
+            .collect();
+        assert_eq!(shown.len(), 4);
+        let next = files.phone_files(None, &shown.into());
+        assert!(!next.to_string().contains("poster"));
+        assert_eq!(next[1]["inline"], true);
     }
     #[test]
     fn stale_images_and_deceptive_names_are_excluded() {

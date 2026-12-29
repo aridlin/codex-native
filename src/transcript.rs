@@ -660,8 +660,8 @@ impl Transcript {
     pub(crate) fn phone_messages(&self) -> Value {
         self.phone.list()
     }
-    pub(crate) fn phone_files(&self) -> Value {
-        self.media.phone_files()
+    pub(crate) fn phone_files(&self, seen: &Value) -> Value {
+        self.media.phone_files(seen)
     }
     pub(crate) fn phone_download(&self, id: &str) -> Option<(String, Vec<u8>)> {
         self.media.phone_download(id)

@@ -16,6 +16,25 @@ final class Link {
     private final Pair pair;
     private final BlockingQueue<JSONObject> commands=new ArrayBlockingQueue<>(1);
     private final Thread worker;
+    private final android.util.LruCache<String,android.graphics.Bitmap> posters=new android.util.LruCache<>(8);
+    static android.graphics.Bitmap poster(String id){
+        return active==null?null:active.posters.get(id);
+    }
+    private void images(JSONObject response){
+        org.json.JSONArray files=response.optJSONArray("files");
+        for(int i=0;files!=null && i<files.length();i++){
+            JSONObject row=files.optJSONObject(i);
+            if(row==null || !row.has("poster"))continue;
+            String encoded=row.optString("poster");
+            row.remove("poster");
+            if(encoded.length()>90000)continue;
+            try{
+                byte[] jpeg=android.util.Base64.decode(encoded,2);
+                android.graphics.Bitmap image=Preview.bitmap(jpeg,512);
+                if(image!=null)posters.put(row.getString("id"),image);
+            }catch(Exception e){/* The original file is still available. */}
+        }
+    }
     private volatile boolean closed,interactive;
     private volatile Tunnel live;
     private volatile String page="",cursor="";
@@ -117,10 +136,12 @@ final class Link {
                         String selected=page;
                         boolean visible=interactive;
                         JSONObject req=action!=null?action:visible?
-                            Main.msg("state","page",selected,"incremental",prior==ticket,"since",cursor):
+                            Main.msg("state","page",selected,"incremental",prior==ticket,"since",cursor,
+                                     "seenImages",new org.json.JSONArray(posters.snapshot().keySet())):
                             Main.msg("alerts","since",cursor);
                         prior=ticket;
                         JSONObject answer=t.exchange(req);
+                        if(visible && action==null)images(answer);
                         JSONObject feed=answer.optJSONObject("alerts");
                         if(feed!=null){
                             cursor=feed.optString("cursor");

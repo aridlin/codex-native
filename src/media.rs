@@ -324,6 +324,29 @@ fn decode(data: &[u8], small: bool) -> Option<(Pixels, Option<animation::Info>)>
     ))
 }
 
+// Use the bounded first frame already decoded on the image worker. Only
+// embedded Codex images get an inline phone poster. Local files stay on tap.
+fn phone_poster(p: &Pixels) -> Option<String> {
+    use gtk::gdk_pixbuf::{Colorspace, InterpType, Pixbuf};
+    let frame = Pixbuf::from_bytes(
+        &p.bytes,
+        Colorspace::Rgb,
+        p.alpha,
+        8,
+        p.width,
+        p.height,
+        p.stride as i32,
+    );
+    let scale = (512. / f64::from(p.width))
+        .min(320. / f64::from(p.height))
+        .min(1.0);
+    let w = (f64::from(p.width) * scale).round().max(1.) as i32;
+    let h = (f64::from(p.height) * scale).round().max(1.) as i32;
+    let thumb = frame.scale_simple(w, h, InterpType::Bilinear)?;
+    let bytes = thumb.save_to_bufferv("jpeg", &[("quality", "75")]).ok()?;
+    (bytes.len() <= 64 * 1024).then(|| glib::base64_encode(&bytes).to_string())
+}
+
 fn texture(p: Pixels) -> gdk::Texture {
     let format = if p.alpha {
         gdk::MemoryFormat::R8g8b8a8
@@ -367,11 +390,13 @@ fn raster(
                     && bytes.len() <= MAX_BYTES
                     && let Some(pixels) = decode(&bytes, small)
                 {
-                    return Some((pixels, None));
+                    return Some((pixels, None, None));
                 }
             }
             let bytes = image_data(&data?)?;
-            Some((decode(&bytes, small)?, Some(bytes)))
+            let pixels = decode(&bytes, small)?;
+            let poster = if small { None } else { phone_poster(&pixels.0) };
+            Some((pixels, Some(bytes), poster))
         })
         .await
         .ok()
@@ -379,12 +404,15 @@ fn raster(
         let Some(holder) = weak.upgrade() else {
             return;
         };
-        let Some(((p, gif), original)) = pixels else {
+        let Some(((p, gif), original, poster)) = pixels else {
             holder.append(&hint("Inline image unavailable"));
             return;
         };
         if let Some(bytes) = original {
             slot.image(bytes);
+            if let Some(poster) = poster {
+                slot.poster(poster);
+            }
         }
         let height = p.height;
         let poster = texture(p);
@@ -540,8 +568,8 @@ pub(super) struct Context {
 }
 
 impl Context {
-    pub fn phone_files(&self) -> serde_json::Value {
-        self.files.phone_files(self.cwd.as_deref())
+    pub fn phone_files(&self, seen: &Value) -> serde_json::Value {
+        self.files.phone_files(self.cwd.as_deref(), seen)
     }
     pub fn phone_download(&self, id: &str) -> Option<(String, Vec<u8>)> {
         self.files.phone_download(self.cwd.as_deref(), id)

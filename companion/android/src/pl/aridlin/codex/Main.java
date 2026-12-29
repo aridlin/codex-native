@@ -27,6 +27,19 @@ public final class Main extends Activity {
     private String previous="",phase="",turn="",fileName="",payload="",pendingLink="";
     private int page;
     private byte[] download;
+    private Preview preview;
+    void closedPreview(Preview p){if(preview==p)preview=null;}
+    @Override public void onDestroy(){
+        if(preview!=null)preview.dismiss();
+        super.onDestroy();
+    }
+    void saveFile(String name,byte[] bytes){
+        download=bytes;
+        String mime=android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(
+            name.substring(name.lastIndexOf('.')+1).toLowerCase(java.util.Locale.ROOT));
+        startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+            .setType(mime==null?"application/octet-stream":mime).putExtra(Intent.EXTRA_TITLE,name),2);
+    }
     private Drafts drafts;
     private EditText search;
     private JSONArray recent=new JSONArray();
@@ -72,6 +85,7 @@ public final class Main extends Activity {
         }
     }
     @Override public void onStop(){
+        if(preview!=null)preview.pause();
         saveDraft();started=false;Link.detach(this);connected=false;busy=false;
         super.onStop();
     }
@@ -368,7 +382,7 @@ public final class Main extends Activity {
     }
     private void openPending(){openPending(false);}
     private void openPending(boolean switchNow){
-        if(!connected || !started || busy || pendingChat.isEmpty() || drafts==null || !drafts.ready)return;
+        if(preview!=null || !connected || !started || busy || pendingChat.isEmpty() || drafts==null || !drafts.ready)return;
         String id=pendingChat;
         if(!id.equals(currentThread) && (awaiting || (!switchNow && hasDraft()))){
             alertLink.setVisibility(View.VISIBLE);
@@ -399,9 +413,11 @@ public final class Main extends Activity {
             return;
         }
         if(data.has("file")){
-            download=android.util.Base64.decode(data.optString("file"),2);
-            startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                .setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE,data.optString("name")),2);return;
+            String name=data.optString("name");
+            byte[] bytes=android.util.Base64.decode(data.optString("file"),2);
+            if(req.optBoolean("view"))preview=new Preview(this,ui,name,bytes);
+            else saveFile(name,bytes);
+            return;
         }
         if(data.has("open")){
             if(req.optBoolean("fromAlert") && (hasDraft() || awaiting)){
@@ -478,22 +494,32 @@ public final class Main extends Activity {
             }
         }
         status("●  "+phase+(data.optBoolean("queued")?"  + QUEUED":"")+"   /   "+model,true);
+        JSONArray files=data.optJSONArray("files");
+        java.util.Map<String,Runnable> previews=new java.util.HashMap<>();
+        String pageId=selected;
+        for(int i=0;files!=null && i<files.length();i++){
+            JSONObject file=files.optJSONObject(i);
+            String name=file.optString("name"),id=file.optString("id");
+            if(file.optBoolean("user") || Preview.kind(name).equals("FILE"))continue;
+            if(previews.containsKey(name))previews.put(name,null);
+            else previews.put(name,()->command(msg("download","page",pageId,"file",id,"view",true)));
+        }
         JSONArray rows=data.optJSONArray("messages");
         for(int i=0;rows!=null && i<rows.length();i++){
             JSONObject row=rows.optJSONObject(i);
             boolean mine=row.optBoolean("user");
+            if(!mine){
+                ui.add(body,ui.label("CODEX",13,GREEN));
+                Rich.reply(ui,body,row.optString("text"),previews);
+                continue;
+            }
             TextView t=ui.label(row.optString("text"),16,INK);
             t.setTypeface(Typeface.MONOSPACE);t.setTextIsSelectable(true);t.setLineSpacing(0,1.15f);
-            if(mine){t.setBackground(ui.new Plate(false,false));ui.pad(t,14,12);}
-            else ui.add(body,ui.label("CODEX",13,GREEN));
+            t.setBackground(ui.new Plate(false,false));ui.pad(t,14,12);
             ui.add(body,t);
-            if(mine)((LinearLayout.LayoutParams)t.getLayoutParams()).leftMargin=ui.d(28);
+            ((LinearLayout.LayoutParams)t.getLayoutParams()).leftMargin=ui.d(28);
         }
-        JSONArray files=data.optJSONArray("files");
-        for(int i=0;files!=null && i<files.length();i++){
-            JSONObject file=files.optJSONObject(i);
-            ui.add(body,ui.key("↓   "+file.optString("name"),false,()->command(msg("download","page",selected,"file",file.optString("id")))));
-        }
+        for(int i=0;files!=null && i<files.length();i++)fileCard(files.optJSONObject(i));
         JSONObject review=data.optJSONObject("review");
         if(review!=null){
             ui.add(body,ui.label(review.optString("title"),15,ALERT));
@@ -509,6 +535,29 @@ public final class Main extends Activity {
         JSONObject question=data.optJSONObject("question");
         if(question!=null)ui.add(body,ui.key("ANSWER QUESTION   ›",true,()->ask(question)));
         scroll.post(()->scroll.scrollTo(0,bottom?body.getHeight():offset));
+    }
+
+    private void fileCard(JSONObject file){
+        String name=file.optString("name"),id=file.optString("id"),kind=Preview.kind(name);
+        String caption=file.optString("caption");
+        String pageId=selected;
+        Runnable view=()->command(msg("download","page",pageId,"file",id,"view",true));
+        LinearLayout card=ui.box(false);card.setBackground(ui.new Plate(false,false));ui.pad(card,10,8);
+        Bitmap poster=file.optBoolean("inline")?Link.poster(id):null;
+        if(poster!=null){
+            ImageView image=new ImageView(this);
+            image.setImageBitmap(poster);image.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            image.setContentDescription("Preview "+name);image.setOnClickListener(v->view.run());
+            card.addView(image,new LinearLayout.LayoutParams(-1,ui.d(176)));
+        }
+        String owner=file.has("user")?(file.optBoolean("user")?"YOU   /   ":"CODEX   /   "):"";
+        ui.add(card,ui.label(owner+kind,12,GREEN));
+        TextView title=ui.label(caption.isEmpty()?name:caption+"  ·  "+name,15,INK);
+        title.setMaxLines(3);title.setEllipsize(android.text.TextUtils.TruncateAt.MIDDLE);ui.add(card,title);
+        LinearLayout buttons=ui.box(true);
+        if(!kind.equals("FILE"))ui.fill(buttons,ui.key("PREVIEW",false,view));
+        ui.fill(buttons,ui.key("↓  SAVE",false,()->command(msg("download","page",pageId,"file",id))));
+        card.addView(buttons);ui.add(body,card);
     }
 
     private void chooseModel(){
