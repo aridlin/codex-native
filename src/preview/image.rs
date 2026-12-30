@@ -114,7 +114,7 @@ fn parse(mut bytes: Vec<u8>) -> Option<Raster> {
     }
     bytes.drain(..bytes.len() - (4 * w * h) as usize);
     // Cairo uses premultiplied ARGB32 in native byte order.
-    for p in bytes.chunks_exact_mut(4) {
+    for p in bytes.as_chunks_mut::<4>().0 {
         let a = u16::from(p[3]);
         if a != 255 {
             for c in &mut p[..3] {
