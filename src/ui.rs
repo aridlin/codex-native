@@ -1237,7 +1237,7 @@ impl Page {
         overlay.set_hexpand(true);
         line.append(&overlay);
         composer.append(&line);
-        let shell = plate(&composer, &prompt, Style::Field);
+        let shell = press::composer_plate(&composer, &prompt);
         col.append(&shell);
         let editor = draft::Editor::new(shell, &composer, &overlay, &scroll, &prompt, tx);
         let tools = gtk::Box::new(H, 6);

@@ -446,6 +446,23 @@ pub fn plate(
     }
     stack
 }
+
+pub fn composer_plate(content: &gtk::Box, prompt: &gtk::TextView) -> gtk::Overlay {
+    let shell = plate(content, prompt, Style::Field);
+    // The transparent text view can leave one-pixel caret fragments above and
+    // below the glyphs on partial repaints. Redraw the Cairo backing plate
+    // when the caret moves, leaving blinking and editing to GTK.
+    if let Some(background) = shell.child() {
+        let background = background.downgrade();
+        prompt.buffer().connect_cursor_position_notify(move |_| {
+            if let Some(background) = background.upgrade() {
+                background.queue_draw();
+            }
+        });
+    }
+    shell
+}
+
 pub fn key(button: &gtk::Button, inner: &impl IsA<gtk::Widget>, style: Style) {
     button.add_css_class("press-key");
     if style == Style::Primary {
