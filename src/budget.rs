@@ -53,14 +53,21 @@ impl Settings {
     fn parse(v: &Value) -> Self {
         Self {
             mode: v["mode"].as_u64().filter(|n| *n <= 2).unwrap_or(0) as u32,
-            display: v["display"].as_u64().filter(|n| *n <= 4).unwrap_or(0) as u32,
+            // Older versions had separate single- and dual-window choices.
+            display: match v["display"].as_u64() {
+                Some(1 | 2) => 1,
+                Some(3 | 4) => 2,
+                _ => 0,
+            },
         }
     }
     pub fn load() -> Self {
         Self::parse(&read(&prefs()))
     }
     pub fn save(&self) -> Result<(), String> {
-        write(&prefs(), json!({"mode":self.mode,"display":self.display}))
+        // Preserve the on-disk short-window code for older clients.
+        let display = if self.display == 2 { 3 } else { self.display };
+        write(&prefs(), json!({"mode":self.mode,"display":display}))
     }
     pub fn handoff(&self) -> Option<(u64, &'static str)> {
         match self.mode {
@@ -206,7 +213,10 @@ mod tests {
         for (m, t) in [(1, 60), (2, 20)] {
             let s = Settings::parse(&json!({"mode":m,"max":25000,"display":3}));
             assert_eq!(s.handoff().unwrap().0, t);
-            assert_eq!(s.display, 3);
+            assert_eq!(s.display, 2);
+        }
+        for (old, expected) in [(0, 0), (1, 1), (2, 1), (3, 2), (4, 2), (5, 0)] {
+            assert_eq!(Settings::parse(&json!({"display":old})).display, expected);
         }
     }
 }

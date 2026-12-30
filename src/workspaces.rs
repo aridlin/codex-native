@@ -508,20 +508,15 @@ impl BudgetFields {
         page.add_css_class("budget-page");
         stack.add_titled(&page, Some("budget"), "Chat budgets");
         page.append(&label("THIS CODEX CHAT", "section"));
-        let display = gtk::DropDown::from_strings(&[
-            "Auto (weekly on Pro)",
-            "Weekly only",
-            "Both · weekly on right",
-            "Short window only",
-            "Both · short on right",
-        ]);
-        display.set_selected(initial.display.min(4));
+        let display =
+            gtk::DropDown::from_strings(&["Auto (weekly on Pro)", "Weekly", "Short window"]);
+        display.set_selected(initial.display.min(2));
         display.set_tooltip_text(Some(
-            "Bars show the percentage left. The right bar carries this chat's stopper.",
+            "Left shows time until reset. Right shows allowance and this chat’s stopper.",
         ));
         budget_row(
             &page,
-            "Account windows",
+            "Account window",
             &press::plate(&display, &display, Style::Field),
         );
         let reserve = spin(0, 100, initial.meter.reserve.map_or(0, |r| r.left as u64));
@@ -576,7 +571,7 @@ impl BudgetFields {
         let refresh = explain.clone();
         let field = reserve.clone();
         display.connect_selected_notify(move |d| {
-            // Showing a second rail must not silently clear the current floor.
+            // Keep the stopper if the new choice still selects its window.
             let keep = initial.meter.reserve.filter(|r| {
                 d.selected() == initial.display
                     || initial

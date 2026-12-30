@@ -1,5 +1,5 @@
-// The right edge is the remaining account window. Its stopper is an absolute
-// percentage to preserve while this conversation is running.
+// Both edges follow the same account window. Time remaining goes on the
+// left, allowance and the conversation's reserve on the right.
 use crate::{Event, Sender, emit};
 use gtk::{
     accessible::{Property, State},
@@ -38,6 +38,15 @@ impl Window {
     pub fn left(self) -> u32 {
         100u32.saturating_sub(self.used)
     }
+    fn countdown(self, now: i64) -> Option<Countdown> {
+        let seconds = self.reset?.saturating_sub(now).max(0);
+        let percent = self
+            .minutes
+            .filter(|&m| m > 0)
+            .map(|minutes| (100. * seconds as f64 / (minutes as f64 * 60.)).min(100.));
+        Some(Countdown { seconds, percent })
+    }
+
     pub fn detail(self, fallback: &str) -> String {
         let duration = match self.minutes {
             Some(10080) => "Weekly".to_owned(),
@@ -58,6 +67,32 @@ impl Window {
         line
     }
 }
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct Countdown {
+    seconds: i64,
+    percent: Option<f64>,
+}
+
+impl Countdown {
+    fn caption(self) -> String {
+        if self.seconds == 0 {
+            return "Reset due".into();
+        }
+        if self.seconds < 60 {
+            return "Resets in less than a minute".into();
+        }
+        let minutes = (self.seconds as u64).div_ceil(60);
+        let (d, h, m) = (minutes / 1440, minutes / 60 % 24, minutes % 60);
+        match (d, h) {
+            (0, 0) => format!("Resets in {m} min"),
+            (0, _) => format!("Resets in {h}h {m:02}m"),
+            _ => format!("Resets in {d}d {h}h {m:02}m"),
+        }
+    }
+}
+
+const BAR_WIDTH: i32 = 16;
 
 type Readings = [Option<Window>; 2];
 
@@ -114,15 +149,11 @@ fn main_slot(values: Readings, pro: bool, mode: u32) -> usize {
         (None, Some(second)) if second < 10080 => 0,
         _ => 1,
     };
-    if matches!(mode, 1 | 2) || (mode == 0 && pro) {
+    if mode == 1 || (mode == 0 && pro) {
         weekly
     } else {
         1 - weekly
     }
-}
-
-fn show_both(mode: u32, pro: bool) -> bool {
-    matches!(mode, 2 | 4) || (mode == 0 && !pro)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -188,40 +219,36 @@ impl Meter {
 pub struct Usage {
     meter: Cell<Meter>,
     mode: Cell<u32>,
-    left: Rc<Cell<Option<Window>>>,
-    account: gtk::DrawingArea,
+    left: Rc<Cell<Option<Countdown>>>,
+    reset_bar: gtk::DrawingArea,
     slider: Rc<Slider>,
 }
 impl Usage {
     pub fn new(tx: &Sender) -> Self {
         let area = gtk::DrawingArea::new();
-        area.set_content_width(11);
+        area.set_content_width(BAR_WIDTH);
         area.set_halign(gtk::Align::Start);
         area.set_valign(gtk::Align::Fill);
         area.set_accessible_role(gtk::AccessibleRole::Meter);
         area.update_property(&[
-            Property::Label("Account allowance remaining"),
+            Property::Label("Time until account reset"),
+            Property::Orientation(gtk::Orientation::Vertical),
             Property::ValueMin(0.),
             Property::ValueMax(100.),
         ]);
-        let left = Rc::new(Cell::new(None::<Window>));
+        let left = Rc::new(Cell::new(None::<Countdown>));
         let state = left.clone();
         area.set_draw_func(move |_, c, w, h| {
-            if let Some(v) = state.get() {
-                draw(c, w, h, Some(v.left() as f64), v.left() <= 5, false);
-            } else {
-                c.set_source_rgb(0.012, 0.11, 0.063);
-                let _ = c.paint();
-            }
+            draw(c, w, h, state.get().and_then(|t| t.percent), false, false);
         });
         let result = Self {
             meter: Cell::default(),
             mode: Cell::default(),
             left,
-            account: area,
+            reset_bar: area,
             slider: Slider::new(tx),
         };
-        for edge in [&result.account, &result.slider.area] {
+        for edge in [&result.reset_bar, &result.slider.area] {
             let click = gtk::GestureClick::new();
             click.set_button(3);
             let tx = tx.clone();
@@ -234,7 +261,7 @@ impl Usage {
         result
     }
     pub fn mount(&self, parent: &gtk::Overlay) {
-        parent.add_overlay(&self.account);
+        parent.add_overlay(&self.reset_bar);
         parent.add_overlay(&self.slider.area);
         parent.add_overlay(&self.slider.tip);
     }
@@ -298,37 +325,46 @@ impl Usage {
             lines.push("Right · no reading for this window".into());
         }
         if let Some(w) = m.values[1 - right] {
-            let tag = if self.left.get().is_some() {
-                "Left"
-            } else {
-                "Other"
-            };
-            lines.push(format!("{tag} · {}", w.detail("Codex")));
+            lines.push(format!("Other · {}", w.detail("Codex")));
         }
         lines.join("\n")
     }
+
+    // Use the existing usage clock even when no new quota report has arrived.
+    // Request a fresh reading once at the deadline, never infer a refill.
+    pub fn tick(&self) -> bool {
+        let (_, account) = self.meter().current(self.mode.get());
+        self.refresh_reset(account, glib::real_time() / 1_000_000)
+    }
+
+    fn refresh_reset(&self, account: Option<Window>, now: i64) -> bool {
+        let next = account.and_then(|w| w.countdown(now));
+        let previous = self.left.replace(next);
+        let text = next.map_or_else(|| "Reset time unavailable".to_owned(), Countdown::caption);
+        let tip = match account {
+            Some(w) => format!("{text}\n{}", w.detail("Codex")),
+            None => text.clone(),
+        };
+        self.reset_bar.set_tooltip_text(Some(&tip));
+        self.reset_bar
+            .update_property(&[Property::ValueText(&text)]);
+        if let Some(percent) = next.and_then(|t| t.percent) {
+            self.reset_bar
+                .update_property(&[Property::ValueNow(percent)]);
+        } else {
+            self.reset_bar
+                .reset_property(gtk::AccessibleProperty::ValueNow);
+        }
+        if previous != next {
+            self.reset_bar.queue_draw();
+        }
+        previous.is_some_and(|t| t.seconds > 0) && next.is_some_and(|t| t.seconds == 0)
+    }
+
     fn refresh(&self) {
         let m = self.meter();
         let (i, account) = m.current(self.mode.get());
-        let second = if show_both(self.mode.get(), m.pro) {
-            m.values[1 - i]
-        } else {
-            None
-        };
-        self.left.set(second);
-        self.account.set_can_target(second.is_some());
-        self.account
-            .set_tooltip_text(second.map(|_| self.summary()).as_deref());
-        if let Some(v) = second {
-            self.account.update_property(&[
-                Property::ValueNow(f64::from(v.left())),
-                Property::ValueText(&v.detail("Other")),
-            ]);
-        } else {
-            self.account
-                .reset_property(gtk::AccessibleProperty::ValueNow);
-        }
-        self.account.queue_draw();
+        self.refresh_reset(account, glib::real_time() / 1_000_000);
         let b = Budget {
             value: account,
             window: m.reserve.map_or_else(|| m.key(i), |r| r.window),
@@ -395,7 +431,7 @@ struct Slider {
 impl Slider {
     fn new(tx: &Sender) -> Rc<Self> {
         let area = gtk::DrawingArea::new();
-        area.set_content_width(16);
+        area.set_content_width(BAR_WIDTH);
         area.set_halign(gtk::Align::End);
         area.set_valign(gtk::Align::Fill);
         area.set_accessible_role(gtk::AccessibleRole::Slider);
@@ -726,6 +762,57 @@ mod tests {
     }
 
     #[test]
+    fn reset_meter_counts_down_independently_of_usage() {
+        let w = Window {
+            used: 93,
+            minutes: Some(300),
+            reset: Some(20_000),
+        };
+        let at = |now| w.countdown(now).unwrap();
+        assert_eq!(at(1).percent, Some(100.));
+        assert_eq!(at(2_000).percent, Some(100.));
+        assert_eq!(at(11_000).percent, Some(50.));
+        assert_eq!(at(11_000).caption(), "Resets in 2h 30m");
+        assert_eq!(at(19_999).caption(), "Resets in less than a minute");
+        assert_eq!(at(20_000).percent, Some(0.));
+        assert_eq!(at(20_001).caption(), "Reset due");
+        assert_eq!(w.left(), 7);
+        assert!(Window { reset: None, ..w }.countdown(0).is_none());
+        let unknown = Window { minutes: None, ..w }.countdown(19_940).unwrap();
+        assert_eq!(unknown.percent, None);
+        assert_eq!(unknown.caption(), "Resets in 1 min");
+    }
+
+    #[test]
+    fn countdown_follows_the_stopper_across_swapped_slots() {
+        let week = Window {
+            used: 20,
+            minutes: Some(10080),
+            reset: Some(302_500),
+        };
+        let short = Window {
+            used: 80,
+            minutes: Some(300),
+            reset: Some(4_600),
+        };
+        let mut m = Meter {
+            values: [Some(short), Some(week)],
+            ..Meter::default()
+        };
+        let current = |m: Meter| m.current(0).1.and_then(|w| w.countdown(100));
+        assert_eq!(current(m).unwrap().percent, Some(25.));
+        m.reserve = Some(Reserve {
+            window: 10080,
+            left: 10,
+        });
+        assert_eq!(current(m).unwrap().caption(), "Resets in 3d 12h 00m");
+        m.values.swap(0, 1);
+        assert_eq!(current(m).unwrap().percent, Some(50.));
+        m.values[0] = None;
+        assert_eq!(current(m), None);
+    }
+
+    #[test]
     fn marks_run_upward_from_zero_to_full() {
         assert_eq!(position(510, 0), 505.);
         assert_eq!(position(510, 30), 355.);
@@ -775,11 +862,6 @@ mod tests {
     }
     #[test]
     fn auto_prefers_the_weekly_window_on_pro_in_either_slot() {
-        assert!(show_both(0, false));
-        assert!(!show_both(0, true));
-        assert!(show_both(2, true));
-        assert!(!show_both(1, false));
-        assert!(!show_both(3, false));
         let short = Some(Window {
             used: 17,
             minutes: Some(300),
@@ -794,11 +876,10 @@ mod tests {
             assert_eq!(windows[main_slot(windows, true, 0)], week);
             assert_eq!(windows[main_slot(windows, false, 0)], short);
             assert_eq!(windows[main_slot(windows, false, 1)], week);
-            assert_eq!(windows[main_slot(windows, true, 2)], week);
-            assert_eq!(windows[main_slot(windows, true, 3)], short);
+            assert_eq!(windows[main_slot(windows, true, 2)], short);
         }
         assert_eq!(main_slot([None, short], true, 1), 1);
-        assert_eq!(main_slot([week, None], false, 3), 0);
+        assert_eq!(main_slot([week, None], false, 2), 0);
     }
 
     #[test]

@@ -631,7 +631,9 @@ Right-click the usage rail, select **Usage** in `/status`, or press **Ctrl Shift
 
 ![Chat estimates by model and reasoning level](screenshots/usage-chat.png)
 
-The **right edge** shows remaining account allowance. Dots mark ten percentage points. Hover for reset times. [Settings → Chat budgets](screenshots/settings.png) lets you choose which window appears on the right, and optionally show the other on the left. Auto defaults to one weekly bar on Pro. The bars use the windows actually reported by your account.
+The **left edge** shows how much time remains until reset. The **right edge** shows how much allowance remains in the same window. Both bars drain from the top. Each dot marks ten percentage points. Hover over the left bar for the countdown and local reset time. If the server omits the duration or reset time, the bar stays unfilled.
+
+Choose **Auto**, **Weekly** or **Short window** in [Settings → Chat budgets](screenshots/settings.png). Auto prefers the weekly window on Pro and the shorter window otherwise. A saved stopper keeps both bars on its window. Right-click either edge to see all reported windows.
 
 Drag the right handle down from the current level to set the amount to **keep**. With 77% left, setting the stopper to 67% allows another 10 percentage points of shared usage. The orange marker stays at 67% as the bar falls. Type an exact floor in **Stop at % left**, or use arrow keys and Page Up or Page Down on the handle. Home, Delete or dragging to the bottom clears it. Esc cancels an active drag.
 

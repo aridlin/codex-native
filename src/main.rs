@@ -1548,7 +1548,12 @@ impl Client {
                     self.response(req, &Value::Null);
                 }
             }
-            Event::UsageTick(full) if full || self.uses_reserve() => self.usage_read(),
+            Event::UsageTick(full) => {
+                let reset_due = self.ui.usage.tick();
+                if full || reset_due || self.uses_reserve() {
+                    self.usage_read();
+                }
+            }
             Event::Manage(a) => self.manage(a),
             Event::Select(action) => self.batch_action(action),
             Event::Drafts => self.show_drafts(),
