@@ -355,6 +355,7 @@ impl Ui {
         window.set_child(Some(&paper));
         let sidebar = gtk::Box::new(V, 8);
         sidebar.add_css_class("sidebar");
+        sidebar.add_css_class("history-rail");
         sidebar.set_width_request(220);
         sidebar.set_halign(gtk::Align::Start);
         sidebar.set_hexpand(false);

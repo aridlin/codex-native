@@ -460,8 +460,8 @@ impl Preview {
         let save = action("SAVE AS");
         let copy = icon("edit-copy-symbolic", "Copy text");
         let edit = action("EDIT COPY");
-        let files = icon("folder-open-symbolic", "Open in Files");
-        let external = icon("document-open-symbolic", "Open externally…");
+        let files = icon("folder-symbolic", "Open in Files");
+        let external = icon("text-x-generic-symbolic", "Open externally…");
         let spacer = gtk::Box::new(H, 0);
         spacer.set_hexpand(true);
         for b in [&undo, &redo, &copy, &search.button] {
@@ -549,6 +549,25 @@ impl Preview {
             let Some(path) = s.file.borrow().clone() else {
                 return;
             };
+            let Ok(path) = std::path::absolute(path) else {
+                s.status("Could not resolve the file path.");
+                return;
+            };
+            // A running Files instance handles the selection in its tab bar.
+            // On first launch Files also handles concurrent requests.
+            if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR")
+                && !dir.is_empty()
+                && let Ok(channel) = std::os::unix::net::UnixDatagram::unbound()
+                && channel.set_nonblocking(true).is_ok()
+                && channel
+                    .send_to(
+                        path.as_os_str().as_encoded_bytes(),
+                        PathBuf::from(dir).join("pl.aridlin.files.sock"),
+                    )
+                    .is_ok()
+            {
+                return;
+            }
             let local = glib::home_dir().join(".local/bin/aridlin-files");
             let launcher = if local.is_file() {
                 local
