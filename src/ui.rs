@@ -343,7 +343,9 @@ impl Ui {
         split.set_shrink_start_child(false);
         split.set_shrink_end_child(false);
         split.set_vexpand(true);
-        body.append(&split);
+        let workspace = gtk::Overlay::new();
+        workspace.set_child(Some(&split));
+        body.append(&workspace);
         let foot = gtk::Box::new(V, 0);
         body.append(&foot);
         let account = label("Connecting…", "account");
@@ -356,7 +358,7 @@ impl Ui {
         sidebar.set_width_request(220);
         sidebar.set_halign(gtk::Align::Start);
         sidebar.set_hexpand(false);
-        root.add_overlay(&sidebar);
+        workspace.add_overlay(&sidebar);
         let new = gtk::Button::new();
         new.add_css_class("new");
         let row = gtk::Box::new(H, 10);
@@ -530,27 +532,16 @@ impl Ui {
             }
         });
         main.set_margin_start(236);
-        let side = sidebar.downgrade();
         let container = root.downgrade();
         let panes = split.downgrade();
-        let prior = Rc::new(Cell::new(false));
         preview.widget().connect_visible_notify(move |panel| {
-            let (Some(side), Some(container), Some(panes)) =
-                (side.upgrade(), container.upgrade(), panes.upgrade())
-            else {
+            let (Some(container), Some(panes)) = (container.upgrade(), panes.upgrade()) else {
                 return;
             };
-            if panel.is_visible() {
-                prior.set(side.is_visible());
-                side.set_visible(false);
-                let width = panes.width();
-                container.set_visible(width >= 950);
-                if width >= 950 {
-                    panes.set_position(width - (width * 37 / 100).clamp(360, 580));
-                }
-            } else {
-                container.set_visible(true);
-                side.set_visible(prior.get() && !side.has_css_class("drawer"));
+            let width = panes.width();
+            container.set_visible(!panel.is_visible() || width >= 950);
+            if panel.is_visible() && width >= 950 {
+                panes.set_position(width - (width * 37 / 100).clamp(360, 580));
             }
         });
         let bar = sidebar.downgrade();
@@ -572,7 +563,7 @@ impl Ui {
                 if let Some(area) = area.upgrade() {
                     area.set_visible(!previewing || width >= 950);
                 }
-                let narrow = width < 980 || previewing;
+                let narrow = width < 980;
                 if narrow != compact.replace(narrow) {
                     if narrow {
                         bar.add_css_class("drawer");

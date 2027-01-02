@@ -321,6 +321,7 @@ struct State {
     pdf: pdf::Viewer,
     edit: gtk::Button,
     external: gtk::Button,
+    files: gtk::Button,
     file: RefCell<Option<PathBuf>>,
     epoch: Cell<u64>,
     review_id: Cell<u64>,
@@ -459,6 +460,7 @@ impl Preview {
         let save = action("SAVE AS");
         let copy = icon("edit-copy-symbolic", "Copy text");
         let edit = action("EDIT COPY");
+        let files = icon("folder-open-symbolic", "Open in Files");
         let external = icon("document-open-symbolic", "Open externally…");
         let spacer = gtk::Box::new(H, 0);
         spacer.set_hexpand(true);
@@ -468,7 +470,7 @@ impl Preview {
         let add = action("QUOTE");
         toolbar.append(&add);
         toolbar.append(&spacer);
-        for b in [&external, &edit, &save] {
+        for b in [&files, &external, &edit, &save] {
             toolbar.append(b);
         }
         root.append(&toolbar);
@@ -499,6 +501,7 @@ impl Preview {
             pdf,
             edit,
             external,
+            files: files.clone(),
             file: RefCell::default(),
             epoch: Cell::new(0),
             review_id: Cell::new(0),
@@ -542,6 +545,23 @@ impl Preview {
             );
         });
         click(&s, &s.save, |s| s.save_as());
+        click(&s, &files, |s| {
+            let Some(path) = s.file.borrow().clone() else {
+                return;
+            };
+            let local = glib::home_dir().join(".local/bin/aridlin-files");
+            let launcher = if local.is_file() {
+                local
+            } else {
+                PathBuf::from("aridlin-files")
+            };
+            if let Err(error) = gio::Subprocess::newv(
+                &[launcher.as_os_str(), path.as_os_str()],
+                gio::SubprocessFlags::NONE,
+            ) {
+                s.status(&format!("Could not open Aridlin Files: {error}"));
+            }
+        });
         click(&s, &s.external, |s| {
             let Some(path) = s.file.borrow().clone() else {
                 return;
@@ -792,6 +812,8 @@ impl State {
             b.set_visible(false);
         }
         self.external.set_visible(!canvas);
+        self.files
+            .set_visible(!canvas && self.file.borrow().is_some());
         for b in [&self.undo, &self.redo, &self.save] {
             b.set_visible(canvas);
         }
