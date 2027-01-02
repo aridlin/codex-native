@@ -17,6 +17,7 @@ mod explorer;
 mod export;
 mod goal;
 mod history_search;
+mod modal;
 mod palette;
 mod patch;
 mod pins;
@@ -2940,6 +2941,7 @@ fn main() -> glib::ExitCode {
         .application_id("io.github.aridlin.CodexNative")
         .flags(gtk::gio::ApplicationFlags::NON_UNIQUE)
         .build();
+    app.connect_startup(|_| modal::install());
     app.connect_activate(|app| {
         let (channel, mut rx) = mpsc::unbounded();
         let tx = Sender { channel, page: 0 };
